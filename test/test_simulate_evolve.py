@@ -202,7 +202,7 @@ def weighted_multi_test():
         # tournament_size = t_sizes[i]
         # num_tournament_winners = t_winners[i]
         for run_num in range(num_runs):
-            fitness_over_time, solutions_over_time = weighted_evolutionary_algorithm(fitness_function=fitness_noise, 
+            fitness_over_time, solutions_over_time, _ = weighted_evolutionary_algorithm(fitness_function=fitness_noise, 
                                                                             release=release,
                                                                             query=query,
                                                                             total_generations=total_generations,
@@ -250,5 +250,5 @@ def pareto_rank_visual():
     plt.scatter(xs, ys, marker="o", color='g')
     plt.show()
 
-multi_obj_test()
-# weighted_multi_test()
+# multi_obj_test()
+weighted_multi_test()

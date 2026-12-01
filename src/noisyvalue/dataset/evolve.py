@@ -138,11 +138,14 @@ def query_qty(release, qty, rng=None):
     return Query(subpop=tuple(all_possible[i] for i in selection))
 
 
-def fitness_noise(release, query, genome):
+def fitness_noise(release, query, genome, self):
     counts = [release.slices[i].count for i, g in enumerate(genome) if g]
     total = NoisyFloat.lift(sum(counts), accept=NoisyValue)
     samples = sample_noisy_values(total, n=100)[0]
     return np.var(samples.draws)
+
+def fitness_age(release, query, genome, self):
+    return self.fitnesses['age']
 
 # TODO: Is this even possible?
 def slice_penalty(slices):
@@ -153,7 +156,7 @@ def slice_penalty(slices):
         total_penalty += np.max(samples.draws)
     return total_penalty
     
-def fitness_coverage(release, query, genome):
+def fitness_coverage(release, query, genome, self):
     phenotype_include = [set(release.slices[i].subpop) for i,g in enumerate(genome) if g == 1]
     phenotype_exclude = [set(release.slices[i].subpop) for i,g in enumerate(genome) if g == -1]
     penalty = 0
@@ -194,11 +197,15 @@ class Individual:
         self.fitness = self.fitness_function(self.release, self.query, self.genome)
     def eval_pareto_fitness(self):
         for name, fitness_func in self.objectives.items():
-            self.fitnesses[name] = fitness_func(self.release, self.query, self.genome)
+            self.fitnesses[name] = fitness_func(self.release, self.query, self.genome, self)
     def eval_weighted_fitness(self):
+        self.fitness = 0
         weight = 1 / len(self.fitnesses)
-        for _, fitness_func in self.objectives.items():
-            self.fitness += weight * fitness_func(self.release, self.query, self.genome)
+        weights = {"noise": 0.1,
+                   "coverage": 0.9}
+        for key, fitness_func in self.objectives.items():
+            self.fitness += weights[key] * fitness_func(self.release, self.query, self.genome, self)
+            self.fitnesses[key] = fitness_func(self.release, self.query, self.genome, self)
         
 
 def evolutionary_algorithm(fitness_function=None, release=synthetic_release_disjoint(n_vals=3), query=Query(subpop=()),total_generations=100, num_parents=10, num_children=10, num_elements_to_mutate=1, crossover=False, tournament_size=4, num_tournament_winners=2, rng=None):
@@ -345,7 +352,7 @@ def get_sparsity(front, release, query, objectives={"noise":fitness_noise, "cove
 
 # Referencing NSGA-II pseudocode from textbook
 # TODO: num_tournament_winners is not used, as textbook uses size of 2 and 1 winner always
-def pareto_evolutionary_algorithm(fitness_function=None, release=synthetic_release_disjoint(n_vals=3), query=Query(subpop=()),total_generations=100, num_parents=10, num_children=10, genome_length=10, num_elements_to_mutate=1, crossover=False, tournament_size=4, num_tournament_winners=2, archive_size=10, objectives={"noise": fitness_noise, "coverage": fitness_coverage}, rng=None):
+def pareto_evolutionary_algorithm(fitness_function=None, release=synthetic_release_disjoint(n_vals=3), query=Query(subpop=()),total_generations=100, num_parents=10, num_children=10, genome_length=10, num_elements_to_mutate=1, crossover=False, tournament_size=4, num_tournament_winners=2, archive_size=10, objectives={"noise": fitness_noise, "coverage": fitness_coverage}, rng=None, use_old_mut=False):
     rng = util.generator(rng)
     # initialize record keeping
     solution = None # best genome so far
@@ -409,12 +416,13 @@ def pareto_evolutionary_algorithm(fitness_function=None, release=synthetic_relea
                     if index not in loci_indices:
                         loci_indices.append(index)
                 for loci in loci_indices:
-                    options = [-1, 0, 1]
-                    bit = this_child.genome[loci]
-                    options.remove(bit)
-                    this_child.genome[loci] = rng.choice(options)
-                    # Old method
-                    # this_child.genome[loci] = ((this_child.genome[loci] + 2) % 3) - 1 # flip the bit at the chosen location
+                    if use_old_mut:
+                        this_child.genome[loci] = ((this_child.genome[loci] + 2) % 3) - 1 # flip the bit at the chosen location
+                    else:
+                        options = [-1, 0, 1]
+                        bit = this_child.genome[loci]
+                        options.remove(bit)
+                        this_child.genome[loci] = rng.choice(options)
             new_children.extend((child1,child2)) # add children to the new_children list
 
         # the assessement procedure
@@ -481,6 +489,7 @@ def weighted_evolutionary_algorithm(fitness_function=None, release=synthetic_rel
     solution_fitness = 999999 # fitness of best genome so far
     fitness_over_time = np.zeros(total_generations)
     solutions_over_time = np.zeros((total_generations,genome_length))
+    individuals_over_time = np.zeros(total_generations, dtype=Individual)
 
     # the initialization proceedure
     population = [] # keep population of individuals in a list
@@ -511,7 +520,11 @@ def weighted_evolutionary_algorithm(fitness_function=None, release=synthetic_rel
                     if index not in loci_indices:
                         loci_indices.append(index)
                 for loci in loci_indices:
-                    this_child.genome[loci] = (this_child.genome[loci] + 1) % 2 # flip the bit at the chosen location
+                    options = [-1, 0, 1]
+                    bit = this_child.genome[loci]
+                    options.remove(bit)
+                    this_child.genome[loci] = rng.choice(options)
+                    # this_child.genome[loci] = (this_child.genome[loci] + 1) % 2 # flip the bit at the chosen location
             new_children.extend((child1,child2)) # add children to the new_children list
 
         # the assessement procedure
@@ -536,7 +549,127 @@ def weighted_evolutionary_algorithm(fitness_function=None, release=synthetic_rel
             solution = population[0].genome # update best solution records
             solution_fitness = population[0].fitness
             solution_generation = generation_num # possibly unnecessary?
+            solution_indiv = population[0]
         fitness_over_time[generation_num] = solution_fitness # record the fitness of the current best over evolutionary time
         solutions_over_time[generation_num,:] = solution
+        individuals_over_time[generation_num] = solution_indiv
 
-    return fitness_over_time, solutions_over_time
+    return fitness_over_time, solutions_over_time, individuals_over_time
+
+
+def age_pareto_evolutionary_algorithm(fitness_function=None, release=synthetic_release_disjoint(n_vals=3), query=Query(subpop=()),total_generations=100, num_parents=10, num_children=10, genome_length=10, num_elements_to_mutate=1, crossover=False, tournament_size=4, num_tournament_winners=2, archive_size=10, objectives={"noise": fitness_noise, "coverage": fitness_coverage, "age": fitness_age}, rng=None, use_old_mut=False):
+    rng = util.generator(rng)
+    # initialize record keeping
+    solution = None # best genome so far
+    solution_fitness = 999999 # fitness of best genome so far
+    fitness_over_time = []
+    solutions_over_time = np.zeros((total_generations,genome_length))
+    best_front = []
+    ranks = []
+    fronts_over_time = []
+    pop_over_time =[]
+
+    # the initialization proceedure
+    population = [] # keep population of individuals in a list
+    for i in range(num_parents): # only create parents for initialization (the mu in mu+lambda)
+        population.append(Individual(fitness_function, genome_length, release, query, fitnesses={ "noise": 0,"coverage": 0, "age": 1 }, objectives=objectives, rng=rng)) # generate new random individuals as parents
+
+    archive = []
+
+    for generation_num in range(total_generations): # repeat
+        # get population fitness
+        for i in range(len(population)):
+            population[i].eval_pareto_fitness() # evaluate the fitness of each parent
+        
+        # Combine population and archive
+        population = list(set(population).union(archive))
+
+        # Get pareto front
+        best_front = pareto_front(population, objectives)
+
+        # Compute all ranks (turn this into property of Individual)
+        ranks = get_ranks(population, release, query, objectives)
+
+        archive = []
+        for front_rank in ranks:
+            front = get_sparsity(front_rank, release, query, objectives)
+            rank_by_sparsity = sorted(front, key=lambda x: x.sparsity, reverse=True)
+            if len(archive) + len(front_rank) >= archive_size: # Last front rank to load into archive
+                sparsest = rank_by_sparsity[0:archive_size - len(archive)]
+                archive = list(set(archive).union(sparsest))
+                break
+            else:
+                archive = list(set(archive).union(front_rank)) # Add entire rank!
+
+        # "Breeding" step
+        breeding_pop = archive
+        new_children = [] # keep children separate for now (lambda in mu+lambda)
+        while len(new_children) < num_children:
+            # inheretance
+            [parent1, parent2] = rng.choice(breeding_pop, size=2) # pick 2 random parents
+            child1 = parent1.clone() # initialize children as perfect copies of their parents
+            child2 = parent2.clone()
+            max_age = max(parent1.fitnesses['age'], parent2.fitnesses['age'])
+            child1.fitnesses['age'] = max_age
+            child2.fitnesses['age'] = max_age
+
+            # crossover (for a later deliverable)
+            # N/A
+
+            # mutation
+            for this_child in [child1, child2]:
+                loci_indices = []
+                while len(loci_indices) < num_elements_to_mutate:
+                    index = rng.integers(genome_length) # randomly select the location in the child bit string to mutate
+                    if index not in loci_indices:
+                        loci_indices.append(index)
+                for loci in loci_indices:
+                    if use_old_mut:
+                        this_child.genome[loci] = ((this_child.genome[loci] + 2) % 3) - 1 # flip the bit at the chosen location
+                    else:
+                        options = [-1, 0, 1]
+                        bit = this_child.genome[loci]
+                        options.remove(bit)
+                        this_child.genome[loci] = rng.choice(options)
+            new_children.extend((child1,child2)) # add children to the new_children list
+
+        # the assessement procedure
+        for i in range(len(new_children)):
+            new_children[i].eval_pareto_fitness() # assign fitness to each child
+
+        # "Inject" a new random individual
+        population.append(Individual(fitness_function, genome_length, release, query, fitnesses={ "noise": 0,"coverage": 0, "age": 1 }, objectives=objectives, rng=rng))
+        
+        # Selection
+        breeding_pop += new_children # combine parents with new children (the + in mu+lambda)
+        new_population = []
+        while len(new_population) < num_parents:
+            best = breeding_pop[rng.integers(len(breeding_pop))] # start with random best
+            for i in range(2, tournament_size):
+                next = breeding_pop[rng.integers(len(breeding_pop))]
+                if next.rank < best.rank:
+                    best = next
+                elif next.rank == best.rank:
+                    if next.sparsity > best.sparsity:
+                        best = next
+            new_population.append(best)
+
+        population = new_population
+        # Increase age after each generation
+        for i in range(len(population)):
+            population[i].fitnesses['age'] += 1 
+
+        best_front = pareto_front(population, objectives)
+        fronts_over_time.append(best_front)
+
+        # record keeping
+        if population[0].fitness < solution_fitness: # if the new parent is the best found so far
+            solution = population[0].genome # update best solution records
+            solution_fitness = population[0].fitness
+            solution_generation = generation_num # possibly unnecessary?
+        # solutions_over_time[generation_num,:] = solution
+        
+        fitness_over_time.append([(x.fitnesses["noise"], x.fitnesses["coverage"]) for x in best_front])
+        pop_over_time.append(population)
+
+    return fronts_over_time, fitness_over_time, pop_over_time

@@ -128,14 +128,17 @@ class CoverProblem:
 
 # ── objectives in `evolve`'s (release, query, genome) signature ─────────────
 
-def coverage_objective(problem, query, genome):
+def coverage_objective(problem, query, genome, self):
     """`evolve`-compatible coverage objective; the query lives in the problem."""
     return int(problem.coverage(genome))
 
 
-def noise_objective(problem, query, genome):
+def noise_objective(problem, query, genome, self):
     """`evolve`-compatible noise objective; the query lives in the problem."""
     return float(problem.noise(genome))
+
+def age_objective(problem, query, genome, self):
+    return self.fitnesses['age']
 
 
 # ── from `evolve`'s synthetic releases ──────────────────────────────────────
