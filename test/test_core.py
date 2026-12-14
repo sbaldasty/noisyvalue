@@ -604,3 +604,14 @@ def test_noisy_min_and_noisy_max_mixing_ints_and_floats_gives_float():
     out = nv.noisy_min(nv.NoisyInt.lift(4), 3.5)
     assert isinstance(out, NoisyFloat) and float(out) == 3.5
     assert float(nv.noisy_max(3.5, nv.NoisyInt.lift(4))) == 4.0
+
+
+@pytest.mark.parametrize("make", [
+    lambda: NoisyFloat.gaussian(0, -1, rng=0),
+    lambda: NoisyFloat.laplace(0, 0, rng=0),
+    lambda: NoisyInt.discrete_gaussian(-2, rng=0),
+    lambda: NoisyInt.discrete_laplace(1, low=5, high=4, rng=0),
+])
+def test_constructor_draw_refuses_invalid_parameters(make):
+    with pytest.raises(ValueError, match="cannot draw"):
+        make()

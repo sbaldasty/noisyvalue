@@ -118,14 +118,25 @@ class NoiseNode(Node):
     def param_symbols(self):
         return {s for p in self.params for s in p.free_symbols}
 
-    def sympy_rv(self):
-        raise NotImplementedError
+    def float_params(self):
+        """This node's parameters as floats, in declaration order (`±oo`
+        becomes `±inf`).  Only defined for concrete parameters, i.e. a node
+        with no dependencies.
+        """
+        return tuple(float(p) for p in self.params)
 
-    def sample(self, rng, size=None, resolved=None):
+    def sympy_rv(self):
         raise NotImplementedError
 
     @classmethod
     def sample_arrays(cls, rng, *param_arrays):
+        """Draw one value per element of the broadcast parameter arrays.
+
+        The parameters come in declaration order and broadcast against each
+        other; the result has their broadcast shape, as floats, with NaN
+        wherever a parameter combination is invalid.  A single draw is the
+        0-d case: `node.sample_arrays(rng, *node.float_params())`.
+        """
         raise NotImplementedError
 
     @classmethod
@@ -137,6 +148,42 @@ class NoiseNode(Node):
             else:
                 raise TypeError(f"Missing parameter: {p.name}")
         return cls(params, deps)
+
+
+def _float_arrays(*arrays):
+    return np.broadcast_arrays(*(np.asarray(a, dtype=float) for a in arrays))
+
+
+def _sample_grouped(rng, draw, valid, *param_arrays):
+    """`sample_arrays` for a law whose draws can't vectorize over its
+    parameters (e.g. a pmf tabulated per parameter combination).
+
+    Each distinct parameter combination is drawn in one call,
+    `draw(rng, *params, size=count)`; combinations failing `valid(*params)`
+    yield NaN.  So the cost scales with the number of distinct combinations,
+    not the number of draws: one for independent noise, few for a lattice
+    location fed by an integer-valued parent.
+    """
+    params = _float_arrays(*param_arrays)
+    shape = params[0].shape
+    rows = np.stack([p.reshape(-1) for p in params], axis=1)
+    result = np.full(rows.shape[0], np.nan)
+    if rows.shape[0] == 0:
+        return result.reshape(shape)
+    if np.all(rows == rows[0]):
+        combo = tuple(float(x) for x in rows[0])
+        if valid(*combo):
+            result[:] = draw(rng, *combo, size=rows.shape[0])
+        return result.reshape(shape)
+    combos, inverse = np.unique(rows, axis=0, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    order = np.argsort(inverse, kind="stable")
+    splits = np.cumsum(np.bincount(inverse, minlength=len(combos)))[:-1]
+    for combo, idx in zip(combos, np.split(order, splits)):
+        combo = tuple(float(x) for x in combo)
+        if valid(*combo):
+            result[idx] = draw(rng, *combo, size=len(idx))
+    return result.reshape(shape)
 
 
 class GaussianNode(NoiseNode):
@@ -154,29 +201,13 @@ class GaussianNode(NoiseNode):
     def sympy_rv(self):
         return Normal(Name.fresh(), self.loc, self.scale)
 
-    def sample(self, rng, size=None, resolved=()):
-        loc = float(self.loc.subs(resolved))
-        scale = float(self.scale.subs(resolved))
-        low = LocationScaleLatticeNode.resolve_bound(self.low, resolved)
-        high = LocationScaleLatticeNode.resolve_bound(self.high, resolved)
-        return self._draw(rng, loc, scale, low, high, size)
-
-    @staticmethod
-    def _draw(rng, loc, scale, low, high, size=None):
-        if low == -np.inf and high == np.inf:
-            return rng.normal(loc, scale, size=size)
-        a, b = (low - loc) / scale, (high - loc) / scale
-        return scipy.stats.truncnorm.rvs(
-            a, b, loc=loc, scale=scale, size=size, random_state=rng)
-
     @classmethod
     def sample_arrays(cls, rng, loc, scale, low, high):
-        loc = np.asarray(loc, dtype=float)
-        scale = np.asarray(scale, dtype=float)
-        low = np.asarray(low, dtype=float)
-        high = np.asarray(high, dtype=float)
+        loc, scale, low, high = _float_arrays(loc, scale, low, high)
         valid = np.isfinite(loc) & (scale > 0) & (low <= high)
-        unbounded = valid & (low == -np.inf) & (high == np.inf)
+        unbounded = valid & np.isneginf(low) & np.isposinf(high)
+        if np.all(unbounded):
+            return np.asarray(rng.normal(loc, scale), dtype=float)
         result = np.full(loc.shape, np.nan, dtype=float)
         if np.any(unbounded):
             result[unbounded] = rng.normal(loc[unbounded], scale[unbounded])
@@ -189,10 +220,7 @@ class GaussianNode(NoiseNode):
         return result
 
     def quantile(self, u):
-        loc = float(self.loc)
-        scale = float(self.scale)
-        low = LocationScaleLatticeNode.resolve_bound(self.low, ())
-        high = LocationScaleLatticeNode.resolve_bound(self.high, ())
+        loc, scale, low, high = self.float_params()
         a = -np.inf if low == -np.inf else (low - loc) / scale
         b = np.inf if high == np.inf else (high - loc) / scale
         return scipy.stats.truncnorm.ppf(u, a, b, loc=loc, scale=scale)
@@ -227,28 +255,9 @@ class LaplaceNode(NoiseNode):
         u = np.asarray(u, dtype=float)
         return loc - scale * np.sign(u - 0.5) * np.log1p(-2.0 * np.abs(u - 0.5))
 
-    def sample(self, rng, size=None, resolved=()):
-        loc = float(self.loc.subs(resolved))
-        scale = float(self.scale.subs(resolved))
-        low = LocationScaleLatticeNode.resolve_bound(self.low, resolved)
-        high = LocationScaleLatticeNode.resolve_bound(self.high, resolved)
-        return self._draw(rng, loc, scale, low, high, size)
-
-    @classmethod
-    def _draw(cls, rng, loc, scale, low, high, size=None):
-        if low == -np.inf and high == np.inf:
-            return rng.laplace(loc, scale, size=size)
-        lo_cdf = 0.0 if low == -np.inf else cls._cdf(low, loc, scale)
-        hi_cdf = 1.0 if high == np.inf else cls._cdf(high, loc, scale)
-        u = rng.uniform(lo_cdf, hi_cdf, size=size)
-        return cls._ppf(u, loc, scale)
-
     @classmethod
     def sample_arrays(cls, rng, loc, scale, low, high):
-        loc = np.asarray(loc, dtype=float)
-        scale = np.asarray(scale, dtype=float)
-        low = np.asarray(low, dtype=float)
-        high = np.asarray(high, dtype=float)
+        loc, scale, low, high = _float_arrays(loc, scale, low, high)
         valid = np.isfinite(loc) & (scale > 0) & (low <= high)
         safe_loc = np.where(valid, loc, 0.0)
         safe_scale = np.where(valid, scale, 1.0)
@@ -261,10 +270,7 @@ class LaplaceNode(NoiseNode):
         return np.where(valid, result, np.nan)
 
     def quantile(self, u):
-        loc = float(self.loc)
-        scale = float(self.scale)
-        low = LocationScaleLatticeNode.resolve_bound(self.low, ())
-        high = LocationScaleLatticeNode.resolve_bound(self.high, ())
+        loc, scale, low, high = self.float_params()
         lo_cdf = 0.0 if low == -np.inf else float(self._cdf(low, loc, scale))
         hi_cdf = 1.0 if high == np.inf else float(self._cdf(high, loc, scale))
         u = np.asarray(u, dtype=float)
@@ -279,21 +285,10 @@ class BinomialNode(NoiseNode):
     def sympy_rv(self):
         return rv(Name.fresh(), BinomialDistribution, self.trials, self.prob, check=False)
 
-    def sample(self, rng, size=None, resolved=()):
-        try:
-            trials = int(self.trials.subs(resolved))
-            prob = float(self.prob.subs(resolved))
-        except (TypeError, ValueError):
-            return np.nan if size is None else np.full(size, np.nan, dtype=float)
-        if trials < 0 or not np.isfinite(prob) or prob < 0.0 or prob > 1.0:
-            return np.nan if size is None else np.full(size, np.nan, dtype=float)
-        return rng.binomial(trials, prob, size=size)
-
     @classmethod
     def sample_arrays(cls, rng, n, p):
-        n = np.asarray(n, dtype=float)
-        p = np.asarray(p, dtype=float)
-        valid = (n >= 0) & np.isfinite(p) & (p >= 0) & (p <= 1)
+        n, p = _float_arrays(n, p)
+        valid = np.isfinite(n) & (n >= 0) & np.isfinite(p) & (p >= 0) & (p <= 1)
         result = np.asarray(rng.binomial(
             np.where(valid, n, 0).astype(int),
             np.where(valid, p, 0.5)), dtype=float)
@@ -321,21 +316,9 @@ class LocationScaleLatticeNode(NoiseNode):
         raise NotImplementedError
 
     @staticmethod
-    def resolve_bound(value, resolved):
-        # Bounds are almost always already-concrete numbers (±oo included),
-        # so skip the sympy substitution when there is nothing to resolve.
-        if value.free_symbols:
-            value = value.subs(resolved)
-        return float(value)
-
-    def sample(self, rng, size=None, resolved=()):
-        loc = float(self.loc.subs(resolved))
-        scale = float(self.scale.subs(resolved))
-        low = self.resolve_bound(self.low, resolved)
-        high = self.resolve_bound(self.high, resolved)
-        if not np.isfinite(loc) or not np.isfinite(scale) or scale <= 0 or low > high:
-            return np.nan if size is None else np.full(size, np.nan, dtype=float)
-        return self._draw(rng, loc, scale, low, high, size)
+    def _valid(loc, scale, low, high):
+        return bool(np.isfinite(loc) and np.isfinite(scale) and scale > 0
+                    and low <= high)
 
     @classmethod
     def _draw(cls, rng, loc, scale, low, high, size=None):
@@ -360,26 +343,7 @@ class LocationScaleLatticeNode(NoiseNode):
 
     @classmethod
     def sample_arrays(cls, rng, loc, scale, low, high):
-        loc = np.asarray(loc, dtype=float)
-        scale = np.asarray(scale, dtype=float)
-        low = np.asarray(low, dtype=float)
-        high = np.asarray(high, dtype=float)
-        n = loc.shape[0]
-        if (np.all(loc == loc[0]) and np.all(scale == scale[0])
-                and np.all(low == low[0]) and np.all(high == high[0])):
-            l, s, lo, hi = float(loc[0]), float(scale[0]), float(low[0]), float(high[0])
-            if not np.isfinite(l) or not np.isfinite(s) or s <= 0 or lo > hi:
-                return np.full(n, np.nan, dtype=float)
-            return cls._draw(rng, l, s, lo, hi, size=n).astype(float)
-        result = np.empty(n, dtype=float)
-        for i in range(n):
-            l, s = float(loc[i]), float(scale[i])
-            lo, hi = float(low[i]), float(high[i])
-            if not np.isfinite(l) or not np.isfinite(s) or s <= 0 or lo > hi:
-                result[i] = np.nan
-            else:
-                result[i] = float(cls._draw(rng, l, s, lo, hi))
-        return result
+        return _sample_grouped(rng, cls._draw, cls._valid, loc, scale, low, high)
 
 
 class DiscreteGaussianNode(LocationScaleLatticeNode):
@@ -449,13 +413,6 @@ class CensoredLatticeNode(NoiseNode):
         """log P(noise <= x), vectorized over x."""
         raise NotImplementedError
 
-    def _resolved(self, resolved):
-        cutoff = float(self.cutoff.subs(resolved))
-        scale = float(self.scale.subs(resolved))
-        low = LocationScaleLatticeNode.resolve_bound(self.low, resolved)
-        high = LocationScaleLatticeNode.resolve_bound(self.high, resolved)
-        return cutoff, scale, low, high
-
     @classmethod
     def _pmf(cls, cutoff, scale, low, high):
         # beyond the noise node's own grid width the shoulder carries no
@@ -469,16 +426,10 @@ class CensoredLatticeNode(NoiseNode):
         pmf = np.exp(log_pmf)
         return k, pmf / pmf.sum()
 
-    @classmethod
-    def _valid(cls, cutoff, scale, low, high):
-        return (np.isfinite(cutoff) and np.isfinite(scale) and scale > 0
-                and np.isfinite(low) and low <= high)
-
-    def sample(self, rng, size=None, resolved=()):
-        cutoff, scale, low, high = self._resolved(resolved)
-        if not self._valid(cutoff, scale, low, high):
-            return np.nan if size is None else np.full(size, np.nan, dtype=float)
-        return self._draw(rng, cutoff, scale, low, high, size)
+    @staticmethod
+    def _valid(cutoff, scale, low, high):
+        return bool(np.isfinite(cutoff) and np.isfinite(scale) and scale > 0
+                    and np.isfinite(low) and low <= high)
 
     @classmethod
     def _draw(cls, rng, cutoff, scale, low, high, size=None):
@@ -487,22 +438,10 @@ class CensoredLatticeNode(NoiseNode):
 
     @classmethod
     def sample_arrays(cls, rng, cutoff, scale, low, high):
-        cutoff = np.asarray(cutoff, dtype=float)
-        scale = np.asarray(scale, dtype=float)
-        low = np.asarray(low, dtype=float)
-        high = np.asarray(high, dtype=float)
-        n = cutoff.shape[0]
-        result = np.empty(n, dtype=float)
-        for i in range(n):
-            if not cls._valid(cutoff[i], scale[i], low[i], high[i]):
-                result[i] = np.nan
-            else:
-                result[i] = float(cls._draw(rng, cutoff[i], scale[i],
-                                            low[i], high[i]))
-        return result
+        return _sample_grouped(rng, cls._draw, cls._valid, cutoff, scale, low, high)
 
-    def quantile(self, u, resolved=()):
-        cutoff, scale, low, high = self._resolved(resolved)
+    def quantile(self, u):
+        cutoff, scale, low, high = self.float_params()
         if not self._valid(cutoff, scale, low, high):
             raise ValueError(
                 "quantiles of a censored count need a finite lower bound "

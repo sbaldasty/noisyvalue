@@ -24,6 +24,16 @@ from .graph import LatentNode
 from .graph import Node
 
 
+def _draw_one(node_cls, rng, *params):
+    """One draw from `node_cls` at concrete `params`, refusing the NaN that
+    `sample_arrays` returns for an invalid parameter combination."""
+    value = node_cls.sample_arrays(rng, *params).item()
+    if np.isnan(value):
+        raise ValueError(
+            f"cannot draw from {node_cls.__name__} with parameters {params}")
+    return value
+
+
 class NoisyValue:
     """An observation paired with a symbolic posterior over its true value.
 
@@ -129,7 +139,8 @@ class NoisyValue:
         ~3.345584192064786
         """
         rng = util.generator(rng)
-        obs = sympify(true_value) + noise_node.sample(rng)
+        noise = _draw_one(type(noise_node), rng, *noise_node.float_params())
+        obs = sympify(true_value) + noise
         return cls.observe(obs, noise_node)
 
     @classmethod
@@ -302,8 +313,8 @@ class NoisyFloat(NoisyNumber):
             deps=deps, loc=loc.expr, scale=scale.expr, low=low, high=high)
         if obs is None:
             rng = util.generator(rng)
-            obs = GaussianNode._draw(
-                rng, float(loc), float(scale), float(low), float(high))
+            obs = _draw_one(
+                GaussianNode, rng, float(loc), float(scale), float(low), float(high))
         return cls(obs, node)
 
     @classmethod
@@ -326,8 +337,8 @@ class NoisyFloat(NoisyNumber):
             deps=deps, loc=loc.expr, scale=scale.expr, low=low, high=high)
         if obs is None:
             rng = util.generator(rng)
-            obs = LaplaceNode._draw(
-                rng, float(loc), float(scale), float(low), float(high))
+            obs = _draw_one(
+                LaplaceNode, rng, float(loc), float(scale), float(low), float(high))
         return cls(obs, node)
 
 
@@ -382,8 +393,8 @@ class NoisyInt(NoisyNumber):
             deps=deps, loc=loc, scale=scale.expr, low=low, high=high)
         if obs is None:
             rng = util.generator(rng)
-            obs = int(DiscreteGaussianNode._draw(
-                rng, float(loc), float(scale), low=float(low), high=float(high)))
+            obs = int(_draw_one(DiscreteGaussianNode,
+                rng, float(loc), float(scale), float(low), float(high)))
         return cls(obs, node)
 
     @classmethod
@@ -405,8 +416,8 @@ class NoisyInt(NoisyNumber):
             deps=deps, loc=loc, scale=scale.expr, low=low, high=high)
         if obs is None:
             rng = util.generator(rng)
-            obs = int(DiscreteLaplaceNode._draw(
-                rng, float(loc), float(scale), low=float(low), high=float(high)))
+            obs = int(_draw_one(DiscreteLaplaceNode,
+                rng, float(loc), float(scale), float(low), float(high)))
         return cls(obs, node)
 
 

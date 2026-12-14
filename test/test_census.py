@@ -524,10 +524,14 @@ def test_the_catalog_is_checked_against_the_file(dhc_root, tmp_path):
 # Not census-specific, but exercised here because the census evidence ladder
 # is what builds truncated discrete Gaussians in practice.
 
+def _draws(node, rng, n):
+    return node.sample_arrays(rng, *(np.full(n, p) for p in node.float_params()))
+
+
 def test_truncated_discrete_gaussian_respects_bounds():
     rng = np.random.default_rng(7)
     node = DiscreteGaussianNode.create(loc=0, scale=5, low=-3, high=2)
-    draws = node.sample(rng, size=4000)
+    draws = _draws(node, rng, 4000)
     assert draws.min() >= -3
     assert draws.max() <= 2
 
@@ -535,14 +539,14 @@ def test_truncated_discrete_gaussian_respects_bounds():
 def test_truncated_discrete_gaussian_point_mass():
     rng = np.random.default_rng(7)
     node = DiscreteGaussianNode.create(loc=0, scale=5, low=4, high=4)
-    draws = node.sample(rng, size=100)
+    draws = _draws(node, rng, 100)
     assert np.all(draws == 4)
 
 
 def test_truncated_discrete_gaussian_window_far_from_loc():
     rng = np.random.default_rng(7)
     node = DiscreteGaussianNode.create(loc=0, scale=2, low=1000, high=1010)
-    draws = node.sample(rng, size=200)
+    draws = _draws(node, rng, 200)
     assert draws.min() >= 1000
     assert draws.max() <= 1010
     # mass should pile up at the boundary nearest loc
