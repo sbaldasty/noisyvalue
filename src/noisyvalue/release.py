@@ -15,15 +15,15 @@ import math
 import sympy as sp
 
 from .core import NoisyFloat, NoisyInt
-from .graph import DiscreteGaussianNode, DiscreteLaplaceNode
-from .graph import GaussianNode, LaplaceNode
+from .graph import NoiseNode
+from .laws import DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
 
 
-_NODE_CLASSES = {
-    ("gaussian", True): DiscreteGaussianNode,
-    ("gaussian", False): GaussianNode,
-    ("laplace", True): DiscreteLaplaceNode,
-    ("laplace", False): LaplaceNode,
+_LAWS = {
+    ("gaussian", True): DiscreteGaussian,
+    ("gaussian", False): Gaussian,
+    ("laplace", True): DiscreteLaplace,
+    ("laplace", False): Laplace,
 }
 
 
@@ -61,10 +61,10 @@ def _posterior_node(mechanism, discrete, center, scale, low=None, high=None):
     choice `dataset/solve.py` makes for release cells).  `low`/`high` are
     prior knowledge that the true value cannot fall outside them (e.g. zero
     as a lower bound for counts, or a released statistic's own declared
-    sensitivity bounds) -- both `GaussianNode`/`LaplaceNode` and their
+    sensitivity bounds) -- both `Gaussian`/`Laplace` and their
     discrete-lattice counterparts accept truncation the same way.
     """
-    node_cls = _NODE_CLASSES[(mechanism, discrete)]
+    law_cls = _LAWS[(mechanism, discrete)]
     center = float(center)
     scale = float(scale)
     slack = max(_INERT_FLOOR, _INERT_SCALES[mechanism] * scale)
@@ -73,13 +73,11 @@ def _posterior_node(mechanism, discrete, center, scale, low=None, high=None):
     if high is not None and high > center + slack:
         high = None
     to_bound = (lambda v: sp.Integer(int(v))) if discrete else (lambda v: sp.Float(float(v)))
-    params = {
-        "loc": sp.Float(center),
-        "scale": sp.Float(scale),
-        "low": -sp.oo if low is None else to_bound(low),
-        "high": sp.oo if high is None else to_bound(high),
-    }
-    return node_cls.create(**params)
+    return NoiseNode(law_cls(
+        loc=sp.Float(center),
+        scale=sp.Float(scale),
+        low=-sp.oo if low is None else to_bound(low),
+        high=sp.oo if high is None else to_bound(high)))
 
 
 def _issue(obs, node, discrete):
@@ -234,7 +232,7 @@ class SharedLatentRegistry:
         combined = (stat.center / stat.variance + center / variance) / precision
         stat.center = combined
         stat.variance = 1.0 / precision
-        # Node params are read at sample time, so updating them in place
+        # A node's law is read at sample time, so replacing it in place
         # retunes every value already issued for this statistic.
-        stat.node.params[0] = sp.Float(combined)
-        stat.node.params[1] = sp.Float(math.sqrt(stat.variance))
+        stat.node.law = stat.node.law.replace(
+            loc=sp.Float(combined), scale=sp.Float(math.sqrt(stat.variance)))

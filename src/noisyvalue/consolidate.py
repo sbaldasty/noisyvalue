@@ -9,8 +9,8 @@ from .core import NoisyValue
 from .latents import solve_theta_substitutions
 from .latents import sampler_inputs_from_roots
 from .graph import DerivedNode
-from .graph import GaussianNode
 from .graph import NoiseNode
+from .laws import Gaussian
 
 
 def _extract_coeff_symbol(expr):
@@ -62,10 +62,10 @@ class NormalSumRule(ConsolidationRule):
                 and sym in eligible
                 and sym in symbol_to_node
                 and isinstance(symbol_to_node[sym], NoiseNode)
-                and isinstance(symbol_to_node[sym], GaussianNode)
+                and isinstance(symbol_to_node[sym].law, Gaussian)
                 and not symbol_to_node[sym].deps
-                and symbol_to_node[sym].low == -sp.oo
-                and symbol_to_node[sym].high == sp.oo
+                and symbol_to_node[sym].law.low == -sp.oo
+                and symbol_to_node[sym].law.high == sp.oo
             ):
                 normal_terms.append((coeff, symbol_to_node[sym]))
             else:
@@ -80,10 +80,10 @@ class NormalSumRule(ConsolidationRule):
 
     def apply(self, expr, symbol_to_node, eligible):
         normal_terms, other_args = self._parse(expr, symbol_to_node, eligible)
-        combined_mu = sum(c * node.loc for c, node in normal_terms)
-        combined_sigma = sp.sqrt(sum((c * node.scale) ** 2 for c, node in normal_terms))
-        new_node = GaussianNode.create(
-            loc=combined_mu, scale=combined_sigma, low=-sp.oo, high=sp.oo)
+        combined_mu = sum(c * node.law.loc for c, node in normal_terms)
+        combined_sigma = sp.sqrt(sum((c * node.law.scale) ** 2 for c, node in normal_terms))
+        new_node = NoiseNode(Gaussian(
+            loc=combined_mu, scale=combined_sigma, low=-sp.oo, high=sp.oo))
         symbol_to_node[new_node.expr] = new_node
         for _, node in normal_terms:
             eligible.discard(node.expr)

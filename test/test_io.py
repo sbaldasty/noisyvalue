@@ -146,10 +146,14 @@ def test_saved_file_is_valid_json_with_expected_keys(tmp_path):
     p = tmp_path / "data.json"
     save(p, v)
     doc = json.loads(p.read_text())
-    assert doc["version"] == 7
+    assert doc["version"] == 8
     assert "nodes" in doc
     assert "container" in doc
     assert doc["container"]["tag"] == "noisy_float"
+    noise_nodes = [d for d in doc["nodes"].values() if d["tag"] == "noise"]
+    assert len(noise_nodes) == 1
+    assert noise_nodes[0]["law"] == "gaussian"
+    assert list(noise_nodes[0]["params"]) == ["loc", "scale", "low", "high"]
 
 
 def test_load_rejects_unknown_version(tmp_path):

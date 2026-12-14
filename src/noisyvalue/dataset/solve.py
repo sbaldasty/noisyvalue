@@ -32,8 +32,9 @@ import sympy as sp
 
 from ..core import NoisyInt
 from ..graph import DerivedNode
-from ..graph import DiscreteGaussianNode, DiscreteLaplaceNode
-from ..graph import GaussianCensoredNode, LaplaceCensoredNode
+from ..graph import NoiseNode
+from ..laws import DiscreteGaussian, DiscreteLaplace
+from ..laws import GaussianCensored, LaplaceCensored
 from .evidence import BoundedHistogram, ExactHistogram, ZeroRegion
 
 
@@ -78,18 +79,18 @@ class LatticeFamily(NoiseFamily):
     observation, so it is encoded directly as `obs - eps` rather than through
     a latent-plus-constraint pair; building and sampling large collections of
     cells then avoids the symbolic solve step entirely.  A concrete family
-    names its node class, how the release's variance maps to the node's scale
+    names its noise law, how the release's variance maps to the law's scale
     parameter, and how far outside the centre a bound is provably inert.
     """
 
-    node_cls = None
-    censored_cls = None
+    law_cls = None
+    censored_law_cls = None
 
     # A bound this far outside the posterior's centre is not merely unlikely
-    # to bind, it is *provably* inert: the node's `_pmf` only ever puts
+    # to bind, it is *provably* inert: the law's `_pmf` only ever puts
     # support on a grid of `grid_width(scale)` either side, so a bound beyond
     # that leaves the sampled distribution bit-for-bit unchanged. Dropping it
-    # keeps the node's params free of symbols, which skips the (small) bound
+    # keeps the law's params free of symbols, which skips the (small) bound
     # substitution cost at sample time.  This matters because evidence is
     # applied generically -- a query that marginalizes an axis away picks up
     # the sum of every category bound on it, a real but useless number a
@@ -98,7 +99,7 @@ class LatticeFamily(NoiseFamily):
     INERT_FLOOR = 60.0
 
     def scale_from_variance(self, variance):
-        """The node's scale parameter for a noise law of this variance."""
+        """The law's scale parameter for a noise law of this variance."""
         raise NotImplementedError
 
     def cell(self, obs, variance, lo=None, hi=None, symbol=None):
@@ -110,8 +111,8 @@ class LatticeFamily(NoiseFamily):
         # theta = obs - eps lies in [lo, hi] iff eps lies in [obs-hi, obs-lo].
         low = -sp.oo if hi is None else sp.Integer(obs - int(hi))
         high = sp.oo if lo is None else sp.Integer(obs - int(lo))
-        node = self.node_cls.create(
-            loc=sp.Integer(0), scale=sp.Float(scale), low=low, high=high)
+        node = NoiseNode(self.law_cls(
+            loc=sp.Integer(0), scale=sp.Float(scale), low=low, high=high))
         if symbol is not None:
             node.expr = sp.Symbol(symbol)
         return NoisyInt(obs, DerivedNode(sp.Integer(obs) - node.expr, deps=(node,)))
@@ -142,22 +143,22 @@ class LatticeFamily(NoiseFamily):
         with care.
         """
         scale = self.scale_from_variance(float(variance))
-        node = self.censored_cls.create(
+        node = NoiseNode(self.censored_law_cls(
             cutoff=sp.Integer(int(threshold) - 1), scale=sp.Float(scale),
             low=sp.Integer(int(lo)),
-            high=sp.oo if hi is None else sp.Integer(int(hi)))
+            high=sp.oo if hi is None else sp.Integer(int(hi))))
         if symbol is not None:
             node.expr = sp.Symbol(symbol)
-        return NoisyInt(int(node.quantile(0.5)), node)
+        return NoisyInt(int(node.law.quantile(0.5)), node)
 
 
 class DiscreteGaussianFamily(LatticeFamily):
     """The 2020 DAS mechanism: each query noised independently, discrete Gaussian."""
 
     name = "discrete gaussian"
-    node_cls = DiscreteGaussianNode
-    censored_cls = GaussianCensoredNode
-    # the node's grid spans 6 sd either side, so 8 is safely beyond it
+    law_cls = DiscreteGaussian
+    censored_law_cls = GaussianCensored
+    # the law's grid spans 6 sd either side, so 8 is safely beyond it
     INERT_SCALES = 8.0
 
     def scale_from_variance(self, variance):
@@ -178,7 +179,7 @@ class DiscreteGaussianFamily(LatticeFamily):
         delta = sp.Rational(obs_a + obs_b - total, 2)
         low = sp.Integer(obs_a - total) if nonnegative else -sp.oo
         high = sp.Integer(obs_a) if nonnegative else sp.oo
-        node = DiscreteGaussianNode.create(loc=delta, scale=scale, low=low, high=high)
+        node = NoiseNode(DiscreteGaussian(loc=delta, scale=scale, low=low, high=high))
         a_root = DerivedNode(sp.Integer(obs_a) - node.expr, deps=(node,))
         b_root = DerivedNode(sp.Integer(total) - a_root.expr, deps=(a_root,))
         return NoisyInt(obs_a, a_root), NoisyInt(obs_b, b_root)
@@ -199,9 +200,9 @@ class DiscreteLaplaceFamily(LatticeFamily):
     """
 
     name = "discrete laplace"
-    node_cls = DiscreteLaplaceNode
-    censored_cls = LaplaceCensoredNode
-    # the node's grid spans 30 scales either side, so 32 is safely beyond it
+    law_cls = DiscreteLaplace
+    censored_law_cls = LaplaceCensored
+    # the law's grid spans 30 scales either side, so 32 is safely beyond it
     INERT_SCALES = 32.0
 
     @staticmethod

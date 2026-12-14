@@ -13,7 +13,8 @@ import pandas as pd
 import sympy as sp
 
 from noisyvalue.core import NoisyFloat, NoisyInt
-from noisyvalue.graph import GaussianNode
+from noisyvalue.graph import NoiseNode
+from noisyvalue.laws import Gaussian
 from noisyvalue.io import save
 from noisyvalue.pandas import NoisyFloatArray, NoisyIntArray
 
@@ -23,7 +24,7 @@ counties = ["Wayne", "Oakland", "Macomb", "Lapeer", "Livingston"]
 true_counts = [420.0, 133.0, 217.0, 58.0, 71.0]
 
 black_pop = [
-    NoisyFloat.draw(v, GaussianNode.create(loc=0, scale=5.0, low=-sp.oo, high=sp.oo), rng=i)
+    NoisyFloat.draw(v, NoiseNode(Gaussian(loc=0, scale=5.0, low=-sp.oo, high=sp.oo)), rng=i)
     for i, v in enumerate(true_counts)
 ]
 total_pop = [

@@ -15,12 +15,13 @@ from . import util
 from .contingency import NoisyContingencyTable
 from .consolidate import consolidate
 from .core import NoisyFloat, NoisyInt, NoisyBool
-from .graph import BinomialNode, DerivedNode, DiscreteGaussianNode, DiscreteLaplaceNode, GaussianNode, LatentNode
-from .graph import GaussianCensoredNode, LaplaceCensoredNode
+from .graph import DerivedNode, LatentNode, NoiseNode
+from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
+from .laws import GaussianCensored, LaplaceCensored
 from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
-VERSION = 7
+VERSION = 8
 
 
 class Serializer:
@@ -291,46 +292,36 @@ class DerivedNodeSerializer(NodeSerializer):
 
 
 class NoiseNodeSerializer(NodeSerializer):
+    tag = "noise"
+    matches_type = NoiseNode
+
+    # Saved law names; a law missing here cannot be saved.
+    laws = {
+        "gaussian": Gaussian,
+        "laplace": Laplace,
+        "binomial": Binomial,
+        "discrete_gaussian": DiscreteGaussian,
+        "discrete_laplace": DiscreteLaplace,
+        "gaussian_censored": GaussianCensored,
+        "laplace_censored": LaplaceCensored,
+    }
+
     @classmethod
     def to_dict(cls, node):
         d = super().to_dict(node)
-        d["params"] = [expr_to_dict(p) for p in node.params]
+        names = [name for name, law_cls in cls.laws.items() if type(node.law) is law_cls]
+        if not names:
+            raise TypeError(f"Cannot save a node with law {type(node.law).__name__}")
+        d["law"] = names[0]
+        d["params"] = {name: expr_to_dict(v) for name, v in node.law.params.items()}
         return d
 
     @classmethod
     def from_dict(cls, d, deps, name_map):
-        params = [expr_from_dict(p, name_map) for p in d["params"]]
-        return cls.matches_type(params, deps)
-
-
-class GaussianNodeSerializer(NoiseNodeSerializer):
-    tag = "gaussian"
-    matches_type = GaussianNode
-
-
-class BinomialNodeSerializer(NoiseNodeSerializer):
-    tag = "binomial"
-    matches_type = BinomialNode
-
-
-class DiscreteGaussianNodeSerializer(NoiseNodeSerializer):
-    tag = "discrete_gaussian"
-    matches_type = DiscreteGaussianNode
-
-
-class DiscreteLaplaceNodeSerializer(NoiseNodeSerializer):
-    tag = "discrete_laplace"
-    matches_type = DiscreteLaplaceNode
-
-
-class GaussianCensoredNodeSerializer(NoiseNodeSerializer):
-    tag = "gaussian_censored"
-    matches_type = GaussianCensoredNode
-
-
-class LaplaceCensoredNodeSerializer(NoiseNodeSerializer):
-    tag = "laplace_censored"
-    matches_type = LaplaceCensoredNode
+        if d["law"] not in cls.laws:
+            raise ValueError(f"Unknown law in file: {d['law']!r}")
+        params = {name: expr_from_dict(v, name_map) for name, v in d["params"].items()}
+        return NoiseNode(cls.laws[d["law"]](**params), deps=deps)
 
 
 # ----------------------------------------------------------------------------

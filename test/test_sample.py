@@ -10,7 +10,8 @@ from noisyvalue.sample import noisy_value_sampler
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.graph import DerivedNode
 from noisyvalue.graph import LatentNode
-from noisyvalue.graph import GaussianNode
+from noisyvalue.graph import NoiseNode
+from noisyvalue.laws import Gaussian
 
 
 def test_joint_sampling_preserves_shared_latent_dependency():
@@ -97,8 +98,7 @@ def test_sampler_uses_root_constraints():
 
 def test_sampler_resolves_multilayer_law_dependencies():
     z1 = noise.gaussian(0, 1)
-    z1_symbol = z1.expr
-    z2 = GaussianNode.create(deps=(z1,), loc=z1_symbol, scale=1, low=-sp.oo, high=sp.oo)
+    z2 = NoiseNode(Gaussian(loc=z1, scale=1, low=-sp.oo, high=sp.oo))
     root = DerivedNode(
         expr=z2.expr,
         deps=(z2,),

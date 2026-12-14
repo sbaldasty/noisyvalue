@@ -79,7 +79,7 @@ a different question.
 
 ## How it maps onto existing machinery
 
-- **The thinning layer** is expressible today: `BinomialNode` accepts
+- **The thinning layer** is expressible today: the `Binomial` law accepts
   symbolic parameters, so `gbc = Binomial(V_c, r_c) + eps` is a node graph
   the sampler can already walk (hierarchical noise resolves in topological
   order). `V_c` and `r_c` become latent nodes.

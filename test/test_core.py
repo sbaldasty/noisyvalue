@@ -14,8 +14,8 @@ from noisyvalue.sample import sample_noisy_values
 from noisyvalue.graph import DerivedNode
 from noisyvalue.graph import LatentNode
 from noisyvalue.graph import NoiseNode
-from noisyvalue.graph import DiscreteGaussianNode
-from noisyvalue.graph import DiscreteLaplaceNode
+from noisyvalue.laws import DiscreteGaussian
+from noisyvalue.laws import DiscreteLaplace
 
 
 _rng_factory = lambda: default_rng(42)
@@ -268,8 +268,8 @@ def test_noisyfloat_gaussian_samples_from_correct_distribution():
 def test_noisyfloat_gaussian_unbounded_by_default():
     x = NoisyFloat.gaussian(3.0, 2.0, rng=42)
 
-    assert x._root.low == -sp.oo
-    assert x._root.high == sp.oo
+    assert x._root.law.low == -sp.oo
+    assert x._root.law.high == sp.oo
 
 
 def test_noisyfloat_gaussian_truncated_samples_stay_within_bounds():
@@ -318,8 +318,8 @@ def test_noisyfloat_laplace_samples_from_correct_distribution():
 def test_noisyfloat_laplace_unbounded_by_default():
     x = NoisyFloat.laplace(3.0, 2.0, rng=42)
 
-    assert x._root.low == -sp.oo
-    assert x._root.high == sp.oo
+    assert x._root.law.low == -sp.oo
+    assert x._root.law.high == sp.oo
 
 
 def test_noisyfloat_laplace_truncated_samples_stay_within_bounds():
@@ -332,7 +332,7 @@ def test_noisyfloat_laplace_truncated_samples_stay_within_bounds():
 
 def test_noisyfloat_laplace_truncated_quantile_stays_within_bounds():
     x = NoisyFloat.laplace(3.0, 2.0, low=1.0, high=5.0, obs=3.0)
-    q = x._root.quantile(np.array([0.0, 0.1, 0.5, 0.9, 1.0]))
+    q = x._root.law.quantile(np.array([0.0, 0.1, 0.5, 0.9, 1.0]))
 
     assert np.all(q >= 1.0) and np.all(q <= 5.0)
     assert q[0] == pytest.approx(1.0)
@@ -432,7 +432,7 @@ def test_noisyint_discrete_gaussian_returns_noisyint_with_int_obs():
 def test_noisyint_discrete_gaussian_root_is_noise_node():
     k = NoisyInt.discrete_gaussian(10, rng=42)
 
-    assert isinstance(k._root, DiscreteGaussianNode)
+    assert isinstance(k._root.law, DiscreteGaussian)
 
 
 def test_noisyint_discrete_gaussian_explicit_obs_is_used():
@@ -488,7 +488,7 @@ def test_noisyint_discrete_laplace_returns_noisyint_with_int_obs():
 def test_noisyint_discrete_laplace_root_is_noise_node():
     k = NoisyInt.discrete_laplace(10, rng=42)
 
-    assert isinstance(k._root, DiscreteLaplaceNode)
+    assert isinstance(k._root.law, DiscreteLaplace)
 
 
 def test_noisyint_discrete_laplace_same_rng_gives_same_obs():

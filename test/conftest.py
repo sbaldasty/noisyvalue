@@ -1,7 +1,8 @@
 import sympy as sp
 
 from noisyvalue.core import NoisyFloat
-from noisyvalue.graph import DerivedNode, GaussianNode, BinomialNode, DiscreteGaussianNode
+from noisyvalue.graph import DerivedNode, NoiseNode
+from noisyvalue.laws import Binomial, DiscreteGaussian, Gaussian
 from sympy import Basic, sympify
 
 
@@ -28,7 +29,7 @@ def _to_expr(value):
     from noisyvalue.core import NoisyFloat, NoisyInt
 
     if isinstance(value, (NoisyFloat, NoisyInt)):
-        return value.expr
+        return value._root
 
     expr = sympify(value)
     if isinstance(expr, Basic):
@@ -37,13 +38,13 @@ def _to_expr(value):
 
 
 def gaussian(loc, scale):
-    return GaussianNode.create(
-        loc=_to_expr(loc), scale=_to_expr(scale), low=-sp.oo, high=sp.oo)
+    return NoiseNode(Gaussian(
+        loc=_to_expr(loc), scale=_to_expr(scale), low=-sp.oo, high=sp.oo))
 
 
 def binomial(n, p):
-    return BinomialNode.create(trials=_to_expr(n), prob=_to_expr(p))
+    return NoiseNode(Binomial(trials=_to_expr(n), prob=_to_expr(p)))
 
 
 def discrete_gaussian(scale):
-    return DiscreteGaussianNode.create(loc=_to_expr(0), scale=_to_expr(scale), low=-sp.oo, high=sp.oo)
+    return NoiseNode(DiscreteGaussian(loc=_to_expr(0), scale=_to_expr(scale), low=-sp.oo, high=sp.oo))

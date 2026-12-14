@@ -21,7 +21,8 @@ from noisyvalue import census
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.dataset import GeographyUnavailable
-from noisyvalue.graph import DiscreteGaussianNode, NoiseNode
+from noisyvalue.graph import NoiseNode
+from noisyvalue.laws import DiscreteGaussian
 from sympy import oo
 
 
@@ -212,16 +213,16 @@ def test_hhgq_lower_bounds_do_not_reach_a_sliced_category(pl94_root):
     node = _only_noise(whole[whole["hhgq"] == "correctional"]["value"].array[0])
     # the cell *is* the category total, so its lower bound of 5 binds; in
     # eps space that is a ceiling of obs - 5 = -2
-    assert isinstance(node, DiscreteGaussianNode)
-    assert node.high != oo
-    assert float(node.high) == -2
+    assert isinstance(node.law, DiscreteGaussian)
+    assert node.law.high != oo
+    assert float(node.law.high) == -2
 
     # the detailed query slices the category by age, ethnicity and race, and a
     # slice is not bounded below by what the whole category must hold
     detailed = view.query("detailed")
     sliced_node = _only_noise(detailed[detailed["hhgq"] == "correctional"]["value"].array[0])
-    assert isinstance(sliced_node, DiscreteGaussianNode)
-    assert sliced_node.low == -oo and sliced_node.high == oo
+    assert isinstance(sliced_node.law, DiscreteGaussian)
+    assert sliced_node.law.low == -oo and sliced_node.law.high == oo
 
 
 def test_nonnegativity_can_be_declined(pl94_root):
@@ -524,29 +525,29 @@ def test_the_catalog_is_checked_against_the_file(dhc_root, tmp_path):
 # Not census-specific, but exercised here because the census evidence ladder
 # is what builds truncated discrete Gaussians in practice.
 
-def _draws(node, rng, n):
-    return node.sample_arrays(rng, *(np.full(n, p) for p in node.float_params()))
+def _draws(law, rng, n):
+    return law.sample(rng, size=n)
 
 
 def test_truncated_discrete_gaussian_respects_bounds():
     rng = np.random.default_rng(7)
-    node = DiscreteGaussianNode.create(loc=0, scale=5, low=-3, high=2)
-    draws = _draws(node, rng, 4000)
+    law = DiscreteGaussian(loc=0, scale=5, low=-3, high=2)
+    draws = _draws(law, rng, 4000)
     assert draws.min() >= -3
     assert draws.max() <= 2
 
 
 def test_truncated_discrete_gaussian_point_mass():
     rng = np.random.default_rng(7)
-    node = DiscreteGaussianNode.create(loc=0, scale=5, low=4, high=4)
-    draws = _draws(node, rng, 100)
+    law = DiscreteGaussian(loc=0, scale=5, low=4, high=4)
+    draws = _draws(law, rng, 100)
     assert np.all(draws == 4)
 
 
 def test_truncated_discrete_gaussian_window_far_from_loc():
     rng = np.random.default_rng(7)
-    node = DiscreteGaussianNode.create(loc=0, scale=2, low=1000, high=1010)
-    draws = _draws(node, rng, 200)
+    law = DiscreteGaussian(loc=0, scale=2, low=1000, high=1010)
+    draws = _draws(law, rng, 200)
     assert draws.min() >= 1000
     assert draws.max() <= 1010
     # mass should pile up at the boundary nearest loc
@@ -554,7 +555,7 @@ def test_truncated_discrete_gaussian_window_far_from_loc():
 
 
 def test_observe_posterior_centers_on_observation():
-    node = DiscreteGaussianNode.create(loc=0, scale=3, low=-sp.oo, high=sp.oo)
+    node = NoiseNode(DiscreteGaussian(loc=0, scale=3, low=-sp.oo, high=sp.oo))
     value = NoisyInt.observe(100, node)
     batch = sample_noisy_values(value, n=4000, rng=11)[0]
     assert int(value) == 100

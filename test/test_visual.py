@@ -6,7 +6,8 @@ import sympy as sp
 from conftest import rooted_float
 
 import conftest as noise
-from noisyvalue.graph import GaussianNode, LatentNode
+from noisyvalue.graph import LatentNode, NoiseNode
+from noisyvalue.laws import Gaussian
 from noisyvalue.visual import plot
 
 
@@ -124,8 +125,7 @@ def test_plot_posterior_of_a_near_point_mass_peaks_at_it():
 
 def test_plot_posterior_rejects_dependent_noise():
     scale_node = noise.gaussian(5, 1)
-    eps_node = GaussianNode.create(
-        deps=(scale_node,), loc=0, scale=scale_node.expr, low=-sp.oo, high=sp.oo)
+    eps_node = NoiseNode(Gaussian(loc=0, scale=scale_node, low=-sp.oo, high=sp.oo))
 
     noisy = rooted_float(obs=0.0, expr=eps_node.expr, deps=(eps_node,))
 

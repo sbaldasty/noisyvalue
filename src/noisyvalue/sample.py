@@ -69,10 +69,10 @@ class NoisyValueSampler:
         noise_entries = []
         for node in noise_nodes:
             syms = tuple(available)
-            param_fns = tuple(
-                sp.lambdify(syms, sympify(expr).subs(subs), modules="numpy")
-                for expr in node.params
-            )
+            param_fns = {
+                name: sp.lambdify(syms, sympify(expr).subs(subs), modules="numpy")
+                for name, expr in node.law.params.items()
+            }
             noise_entries.append((node, syms, param_fns))
             available.append(node.expr)
         self._noise_entries = tuple(noise_entries)
@@ -93,8 +93,8 @@ class NoisyValueSampler:
         draws = {}
         for node, syms, param_fns in self._noise_entries:
             args = tuple(draws[sym] for sym in syms)
-            params = tuple(np.broadcast_to(fn(*args), (n,)) for fn in param_fns)
-            draws[node.expr] = node.sample_arrays(rng, *params)
+            params = {name: fn(*args) for name, fn in param_fns.items()}
+            draws[node.expr] = node.law.replace(**params).sample(rng, size=(n,))
 
         eval_args = tuple(draws[sym] for sym in self._eval_symbols)
         return tuple(

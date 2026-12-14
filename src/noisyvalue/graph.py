@@ -1,13 +1,7 @@
-import numpy as np
-import scipy.stats
-import sympy as sp
-
 from . import util
 from itertools import count
 from sympy import Symbol
 from sympy import sympify
-from sympy.stats import Laplace, Normal
-from sympy.stats.frv_types import BinomialDistribution, rv
 
 
 class Name:
@@ -16,22 +10,6 @@ class Name:
     @classmethod
     def fresh(cls):
         return f"id_{next(cls.counter)}"
-
-
-class Parameter:
-    def __init__(self, index=None):
-        self.index = index
-        self.name = None
-        self.owner = None
-
-    def __set_name__(self, owner, name):
-        self.owner = owner
-        self.name = name
-
-    def __get__(self, obj, owner=None):
-        if obj is None:
-            return self
-        return obj.params[self.index]
 
 
 class Node:
@@ -90,387 +68,46 @@ class DerivedNode(Node):
 
 
 class NoiseNode(Node):
-    def __init__(self, params, deps=()):
-        super().__init__(deps)
-        self.params = list(params)
+    """A random variable whose distribution is `law` (see `laws.py`).
 
-    def __init_subclass__(cls):
-        super().__init_subclass__()
-        # A concrete subclass either declares its own full set of Parameters
-        # directly in its own body, or inherits them from a shared base (e.g.
-        # LocationScaleLatticeNode) -- search the MRO so both styles work.
-        # A name defined at more than one level is ambiguous, not an
-        # override, so that's a hard failure.
-        seen_names = set()
-        params = []
-        for klass in cls.__mro__:
-            for v in klass.__dict__.values():
-                if isinstance(v, Parameter):
-                    if v.name in seen_names:
-                        raise TypeError(
-                            f"{cls.__name__}: Parameter '{v.name}' is defined "
-                            "in more than one class in its MRO"
-                        )
-                    seen_names.add(v.name)
-                    params.append(v)
-        cls._parameters = tuple(sorted(params, key=lambda p: p.index))
+    A law parameter may be a plain value, a SymPy expression, or a `Node`;
+    a node stands for its own expression and, when that expression has free
+    symbols, becomes a dependency.  So hierarchical noise is built by
+    passing parent nodes as parameters, e.g.
+    `NoiseNode(Gaussian(loc=theta, scale=1, low=-oo, high=oo))`, and the
+    dependencies cannot disagree with the parameters.  `deps` is for callers
+    that already hold parameters as expressions over known nodes (e.g.
+    deserialization); either way, every free symbol of the parameters must
+    belong to a node reachable through the dependencies.
+    """
+
+    def __init__(self, law, deps=()):
+        deps = list(util.as_tuple(deps, Node))
+        params = {}
+        for name, value in law.params.items():
+            if isinstance(value, Node):
+                if value.expr.free_symbols:
+                    deps.append(value)
+                value = value.expr
+            params[name] = sympify(value)
+        super().__init__(deps)
+        self.law = law.replace(**params)
+        self._check_deps()
+
+    def _check_deps(self):
+        missing = self.param_symbols()
+        if not missing:
+            return
+        for dep in self.deps:
+            missing -= {node.expr for node in dep.closure()}
+        if missing:
+            names = ", ".join(sorted(str(s) for s in missing))
+            raise ValueError(
+                f"{self.law!r} refers to symbols of nodes outside its "
+                f"dependencies: {names}")
 
     def param_symbols(self):
-        return {s for p in self.params for s in p.free_symbols}
-
-    def float_params(self):
-        """This node's parameters as floats, in declaration order (`±oo`
-        becomes `±inf`).  Only defined for concrete parameters, i.e. a node
-        with no dependencies.
-        """
-        return tuple(float(p) for p in self.params)
-
-    def sympy_rv(self):
-        raise NotImplementedError
-
-    @classmethod
-    def sample_arrays(cls, rng, *param_arrays):
-        """Draw one value per element of the broadcast parameter arrays.
-
-        The parameters come in declaration order and broadcast against each
-        other; the result has their broadcast shape, as floats, with NaN
-        wherever a parameter combination is invalid.  A single draw is the
-        0-d case: `node.sample_arrays(rng, *node.float_params())`.
-        """
-        raise NotImplementedError
-
-    @classmethod
-    def create(cls, deps=(), **kwargs):
-        params = []
-        for p in cls._parameters:
-            if p.name in kwargs:
-                params.append(sympify(kwargs[p.name]))
-            else:
-                raise TypeError(f"Missing parameter: {p.name}")
-        return cls(params, deps)
-
-
-def _float_arrays(*arrays):
-    return np.broadcast_arrays(*(np.asarray(a, dtype=float) for a in arrays))
-
-
-def _normalized_pmf(log_pmf):
-    """A pmf from unnormalized log masses, shifted first so the largest
-    mass is exp(0) and nothing underflows to an all-zero table."""
-    pmf = np.exp(log_pmf - log_pmf.max())
-    return pmf / pmf.sum()
-
-
-def _sample_grouped(rng, pmf, valid, *param_arrays):
-    """`sample_arrays` for a law whose pmf is tabulated per parameter
-    combination, so its draws can't vectorize over its parameters.
-
-    Each distinct parameter combination is tabulated once, `pmf(*params)`
-    returning `(support, probabilities)`, and all its draws are taken in one
-    `rng.choice`; combinations failing `valid(*params)` yield NaN.  So the
-    cost scales with the number of distinct combinations, not the number of
-    draws: one for independent noise, few for a lattice location fed by an
-    integer-valued parent.
-    """
-    def draw(combo, size):
-        k, p = pmf(*combo)
-        return rng.choice(k, size=size, p=p)
-
-    params = _float_arrays(*param_arrays)
-    shape = params[0].shape
-    rows = np.stack([p.reshape(-1) for p in params], axis=1)
-    result = np.full(rows.shape[0], np.nan)
-    if rows.shape[0] == 0:
-        return result.reshape(shape)
-    if np.all(rows == rows[0]):
-        combo = tuple(float(x) for x in rows[0])
-        if valid(*combo):
-            result[:] = draw(combo, rows.shape[0])
-        return result.reshape(shape)
-    combos, inverse = np.unique(rows, axis=0, return_inverse=True)
-    inverse = inverse.reshape(-1)
-    order = np.argsort(inverse, kind="stable")
-    splits = np.cumsum(np.bincount(inverse, minlength=len(combos)))[:-1]
-    for combo, idx in zip(combos, np.split(order, splits)):
-        combo = tuple(float(x) for x in combo)
-        if valid(*combo):
-            result[idx] = draw(combo, len(idx))
-    return result.reshape(shape)
-
-
-class GaussianNode(NoiseNode):
-    """A Gaussian, optionally truncated to `[low, high]` -- pass `-oo`/`oo`
-    for an unbounded side (see `LocationScaleLatticeNode` for the same
-    convention on the discrete lattice; an unbounded `GaussianNode` is just
-    this class with both bounds infinite).
-    """
-
-    loc = Parameter(0)
-    scale = Parameter(1)
-    low = Parameter(2)
-    high = Parameter(3)
-
-    def sympy_rv(self):
-        return Normal(Name.fresh(), self.loc, self.scale)
-
-    @classmethod
-    def sample_arrays(cls, rng, loc, scale, low, high):
-        loc, scale, low, high = _float_arrays(loc, scale, low, high)
-        valid = np.isfinite(loc) & (scale > 0) & (low <= high)
-        unbounded = valid & np.isneginf(low) & np.isposinf(high)
-        if np.all(unbounded):
-            return np.asarray(rng.normal(loc, scale), dtype=float)
-        result = np.full(loc.shape, np.nan, dtype=float)
-        if np.any(unbounded):
-            result[unbounded] = rng.normal(loc[unbounded], scale[unbounded])
-        bounded = valid & ~unbounded
-        if np.any(bounded):
-            l, s = loc[bounded], scale[bounded]
-            a, b = (low[bounded] - l) / s, (high[bounded] - l) / s
-            result[bounded] = scipy.stats.truncnorm.rvs(
-                a, b, loc=l, scale=s, random_state=rng)
-        return result
-
-    def quantile(self, u):
-        loc, scale, low, high = self.float_params()
-        a = -np.inf if low == -np.inf else (low - loc) / scale
-        b = np.inf if high == np.inf else (high - loc) / scale
-        return scipy.stats.truncnorm.ppf(u, a, b, loc=loc, scale=scale)
-
-
-class LaplaceNode(NoiseNode):
-    """A Laplace, optionally truncated to `[low, high]` -- see `GaussianNode`
-    for the truncation convention. Truncated sampling/quantiles go through
-    inverse-CDF (scipy has no two-sided truncated Laplace); the CDF and its
-    inverse are the closed forms below.
-    """
-
-    loc = Parameter(0)
-    scale = Parameter(1)
-    low = Parameter(2)
-    high = Parameter(3)
-
-    def sympy_rv(self):
-        return Laplace(Name.fresh(), self.loc, self.scale)
-
-    @staticmethod
-    def _cdf(x, loc, scale):
-        z = (x - loc) / scale
-        return np.where(z <= 0, 0.5 * np.exp(z), 1.0 - 0.5 * np.exp(-z))
-
-    @staticmethod
-    def _ppf(u, loc, scale):
-        # sympy 1.14's LaplaceDistribution._quantile returns None, so
-        # `sympy.stats.quantile` falls back to an unsolvable integral;
-        # this closed form is used instead, both directly (unbounded case)
-        # and as the inner inversion for the truncated case below.
-        u = np.asarray(u, dtype=float)
-        return loc - scale * np.sign(u - 0.5) * np.log1p(-2.0 * np.abs(u - 0.5))
-
-    @classmethod
-    def sample_arrays(cls, rng, loc, scale, low, high):
-        loc, scale, low, high = _float_arrays(loc, scale, low, high)
-        valid = np.isfinite(loc) & (scale > 0) & (low <= high)
-        safe_loc = np.where(valid, loc, 0.0)
-        safe_scale = np.where(valid, scale, 1.0)
-        safe_low = np.where(np.isneginf(low), 0.0, low)
-        safe_high = np.where(np.isposinf(high), 0.0, high)
-        lo_cdf = np.where(np.isneginf(low), 0.0, cls._cdf(safe_low, safe_loc, safe_scale))
-        hi_cdf = np.where(np.isposinf(high), 1.0, cls._cdf(safe_high, safe_loc, safe_scale))
-        u = rng.uniform(lo_cdf, hi_cdf)
-        result = cls._ppf(u, safe_loc, safe_scale)
-        return np.where(valid, result, np.nan)
-
-    def quantile(self, u):
-        loc, scale, low, high = self.float_params()
-        lo_cdf = 0.0 if low == -np.inf else float(self._cdf(low, loc, scale))
-        hi_cdf = 1.0 if high == np.inf else float(self._cdf(high, loc, scale))
-        u = np.asarray(u, dtype=float)
-        v = lo_cdf + u * (hi_cdf - lo_cdf)
-        return self._ppf(v, loc, scale)
-
-
-class BinomialNode(NoiseNode):
-    trials = Parameter(0)
-    prob = Parameter(1)
-
-    def sympy_rv(self):
-        return rv(Name.fresh(), BinomialDistribution, self.trials, self.prob, check=False)
-
-    @classmethod
-    def sample_arrays(cls, rng, n, p):
-        n, p = _float_arrays(n, p)
-        valid = np.isfinite(n) & (n >= 0) & np.isfinite(p) & (p >= 0) & (p <= 1)
-        result = np.asarray(rng.binomial(
-            np.where(valid, n, 0).astype(int),
-            np.where(valid, p, 0.5)), dtype=float)
-        return np.where(valid, result, np.nan)
-
-
-class TabulatedLatticeNode(NoiseNode):
-    """A law on the integer lattice given by a finite pmf table per parameter
-    combination.  Subclasses supply `_valid(*params)` and
-    `_pmf(*params) -> (support, probabilities)`; sampling and quantiles both
-    read that one table, so they are exact for the law as tabulated.
-    """
-
-    @staticmethod
-    def _valid(*params):
-        raise NotImplementedError
-
-    @classmethod
-    def _pmf(cls, *params):
-        raise NotImplementedError
-
-    @classmethod
-    def sample_arrays(cls, rng, *param_arrays):
-        return _sample_grouped(rng, cls._pmf, cls._valid, *param_arrays)
-
-    def quantile(self, u):
-        params = self.float_params()
-        if not self._valid(*params):
-            raise ValueError(
-                f"cannot take quantiles of {type(self).__name__} "
-                f"with parameters {params}")
-        k, pmf = self._pmf(*params)
-        cdf = np.cumsum(pmf)
-        u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
-        idx = np.minimum(np.searchsorted(cdf, u), len(k) - 1)
-        values = k[idx].astype(float)
-        return values if values.ndim else float(values)
-
-
-class LocationScaleLatticeNode(TabulatedLatticeNode):
-    """Shared sampling machinery for noise discretized onto the integer
-    lattice, truncated to `[low, high]`. Pass `-oo`/`oo` for an unbounded
-    side; callers needing that as a convenience default (rather than an
-    explicit choice) should supply it at the `core.py` API layer.
-    """
-
-    loc = Parameter(0)
-    scale = Parameter(1)
-    low = Parameter(2)
-    high = Parameter(3)
-
-    @classmethod
-    def grid_width(cls, scale):
-        raise NotImplementedError
-
-    @classmethod
-    def log_density(cls, k, loc, scale):
-        raise NotImplementedError
-
-    @staticmethod
-    def _valid(loc, scale, low, high):
-        return bool(np.isfinite(loc) and np.isfinite(scale) and scale > 0
-                    and low <= high)
-
-    @classmethod
-    def _pmf(cls, loc, scale, low, high):
-        width = cls.grid_width(scale)
-        # Nudge center inside [low, high] to capture mass near the closer boundary
-        k_center = int(np.round(loc))
-        if np.isfinite(low):
-            k_center = max(k_center, int(np.ceil(low)))
-        if np.isfinite(high):
-            k_center = min(k_center, int(np.floor(high)))
-        lo, hi = k_center - width, k_center + width
-        if np.isfinite(low):
-            lo = max(lo, int(np.ceil(low)))
-        if np.isfinite(high):
-            hi = min(hi, int(np.floor(high)))
-        k = np.arange(lo, hi + 1)
-        return k, _normalized_pmf(cls.log_density(k, loc, scale))
-
-
-class DiscreteGaussianNode(LocationScaleLatticeNode):
-    @classmethod
-    def grid_width(cls, scale):
-        return int(np.ceil(max(50.0, 6.0 * abs(scale))))
-
-    @classmethod
-    def log_density(cls, k, loc, scale):
-        return -0.5 * ((k - loc) ** 2) / (scale ** 2)
-
-
-class DiscreteLaplaceNode(LocationScaleLatticeNode):
-    @classmethod
-    def grid_width(cls, scale):
-        # Exponential tails are heavier than Gaussian's, so this needs a
-        # bigger multiple of scale for comparable truncation error.
-        return int(np.ceil(max(50.0, 30.0 * abs(scale))))
-
-    @classmethod
-    def log_density(cls, k, loc, scale):
-        return -np.abs(k - loc) / scale
-
-
-class CensoredLatticeNode(TabulatedLatticeNode):
-    """A count observed only through the fact that its noisy measurement
-    stayed at or below `cutoff`.
-
-    Under a flat prior the posterior is pmf(k) proportional to
-    F_noise(cutoff - k) on `[low, high]`: essentially uniform below the
-    cutoff, rolling off through the noise's upper tail around it.  This is
-    the posterior of a *suppressed* cell in a thresholded release, where a
-    row's absence says its noisy count fell short.  `low` must be finite --
-    the pmf tends to a constant as k -> -oo, so the flat prior is proper
-    only on a bounded-below support.  Subclasses name the noise law whose
-    CDF shapes the shoulder.
-    """
-
-    noise_cls = None
-    cutoff = Parameter(0)
-    scale = Parameter(1)
-    low = Parameter(2)
-    high = Parameter(3)
-
-    @classmethod
-    def noise_log_cdf(cls, x, scale):
-        """log P(noise <= x), vectorized over x."""
-        raise NotImplementedError
-
-    @classmethod
-    def _pmf(cls, cutoff, scale, low, high):
-        # beyond the noise node's own grid width the shoulder carries no
-        # sampled mass, so the support can stop there
-        hi = int(np.floor(cutoff)) + cls.noise_cls.grid_width(scale)
-        if np.isfinite(high):
-            hi = min(hi, int(np.floor(high)))
-        k = np.arange(int(np.ceil(low)), hi + 1)
-        return k, _normalized_pmf(cls.noise_log_cdf(cutoff - k, scale))
-
-    @staticmethod
-    def _valid(cutoff, scale, low, high):
-        return bool(np.isfinite(cutoff) and np.isfinite(scale) and scale > 0
-                    and np.isfinite(low) and low <= high)
-
-
-class GaussianCensoredNode(CensoredLatticeNode):
-    noise_cls = DiscreteGaussianNode
-
-    @classmethod
-    def noise_log_cdf(cls, x, scale):
-        # continuous-Gaussian approximation with continuity correction;
-        # exact to ~1e-3 at the scales any release uses
-        return scipy.stats.norm.logcdf((np.asarray(x, dtype=float) + 0.5) / scale)
-
-
-class LaplaceCensoredNode(CensoredLatticeNode):
-    noise_cls = DiscreteLaplaceNode
-
-    @classmethod
-    def noise_log_cdf(cls, x, scale):
-        # exact two-sided geometric CDF with p = exp(-1/scale):
-        # F(x) = p^(-x) / (1+p) for x < 0, and 1 - p^(x+1) / (1+p) above
-        x = np.asarray(x, dtype=float)
-        p = np.exp(-1.0 / scale)
-        below = x / scale - np.log1p(p)
-        # the branch is evaluated everywhere before `where` selects, so clamp
-        # its argument into the region where it is defined
-        above = np.log1p(-np.exp(-(np.maximum(x, 0.0) + 1.0) / scale)
-                         / (1.0 + p))
-        return np.where(x < 0, below, above)
+        return {s for p in self.law.params.values() for s in p.free_symbols}
 
 
 def topological_sort_law_nodes(law_nodes):
