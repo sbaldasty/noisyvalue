@@ -307,7 +307,40 @@ class BinomialNode(NoiseNode):
         return np.where(valid, result, np.nan)
 
 
-class LocationScaleLatticeNode(NoiseNode):
+class TabulatedLatticeNode(NoiseNode):
+    """A law on the integer lattice given by a finite pmf table per parameter
+    combination.  Subclasses supply `_valid(*params)` and
+    `_pmf(*params) -> (support, probabilities)`; sampling and quantiles both
+    read that one table, so they are exact for the law as tabulated.
+    """
+
+    @staticmethod
+    def _valid(*params):
+        raise NotImplementedError
+
+    @classmethod
+    def _pmf(cls, *params):
+        raise NotImplementedError
+
+    @classmethod
+    def sample_arrays(cls, rng, *param_arrays):
+        return _sample_grouped(rng, cls._pmf, cls._valid, *param_arrays)
+
+    def quantile(self, u):
+        params = self.float_params()
+        if not self._valid(*params):
+            raise ValueError(
+                f"cannot take quantiles of {type(self).__name__} "
+                f"with parameters {params}")
+        k, pmf = self._pmf(*params)
+        cdf = np.cumsum(pmf)
+        u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
+        idx = np.minimum(np.searchsorted(cdf, u), len(k) - 1)
+        values = k[idx].astype(float)
+        return values if values.ndim else float(values)
+
+
+class LocationScaleLatticeNode(TabulatedLatticeNode):
     """Shared sampling machinery for noise discretized onto the integer
     lattice, truncated to `[low, high]`. Pass `-oo`/`oo` for an unbounded
     side; callers needing that as a convenience default (rather than an
@@ -349,10 +382,6 @@ class LocationScaleLatticeNode(NoiseNode):
         k = np.arange(lo, hi + 1)
         return k, _normalized_pmf(cls.log_density(k, loc, scale))
 
-    @classmethod
-    def sample_arrays(cls, rng, loc, scale, low, high):
-        return _sample_grouped(rng, cls._pmf, cls._valid, loc, scale, low, high)
-
 
 class DiscreteGaussianNode(LocationScaleLatticeNode):
     @classmethod
@@ -362,11 +391,6 @@ class DiscreteGaussianNode(LocationScaleLatticeNode):
     @classmethod
     def log_density(cls, k, loc, scale):
         return -0.5 * ((k - loc) ** 2) / (scale ** 2)
-
-    def sympy_rv(self):
-        # Continuous Normal as quantile-space approximation for visualization.
-        # Truncation (if any) is not reflected here.
-        return Normal(Name.fresh(), self.loc, self.scale)
 
 
 class DiscreteLaplaceNode(LocationScaleLatticeNode):
@@ -380,23 +404,8 @@ class DiscreteLaplaceNode(LocationScaleLatticeNode):
     def log_density(cls, k, loc, scale):
         return -np.abs(k - loc) / scale
 
-    def sympy_rv(self):
-        # Continuous Laplace as quantile-space approximation for visualization.
-        # Truncation (if any) is not reflected here.
-        return Laplace(Name.fresh(), self.loc, self.scale)
 
-    def quantile(self, u):
-        # sympy 1.14's LaplaceDistribution._quantile returns None, so
-        # `sympy.stats.quantile` falls back to an unsolvable integral;
-        # visualization prefers this closed form instead.  Continuous
-        # approximation, like `sympy_rv`; truncation is not reflected.
-        loc = float(self.loc)
-        scale = float(self.scale)
-        u = np.asarray(u, dtype=float)
-        return loc - scale * np.sign(u - 0.5) * np.log1p(-2.0 * np.abs(u - 0.5))
-
-
-class CensoredLatticeNode(NoiseNode):
+class CensoredLatticeNode(TabulatedLatticeNode):
     """A count observed only through the fact that its noisy measurement
     stayed at or below `cutoff`.
 
@@ -435,23 +444,6 @@ class CensoredLatticeNode(NoiseNode):
     def _valid(cutoff, scale, low, high):
         return bool(np.isfinite(cutoff) and np.isfinite(scale) and scale > 0
                     and np.isfinite(low) and low <= high)
-
-    @classmethod
-    def sample_arrays(cls, rng, cutoff, scale, low, high):
-        return _sample_grouped(rng, cls._pmf, cls._valid, cutoff, scale, low, high)
-
-    def quantile(self, u):
-        cutoff, scale, low, high = self.float_params()
-        if not self._valid(cutoff, scale, low, high):
-            raise ValueError(
-                "quantiles of a censored count need a finite lower bound "
-                "and positive scale")
-        k, pmf = self._pmf(cutoff, scale, low, high)
-        cdf = np.cumsum(pmf)
-        u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
-        idx = np.minimum(np.searchsorted(cdf, u), len(k) - 1)
-        values = k[idx].astype(float)
-        return values if values.ndim else float(values)
 
 
 class GaussianCensoredNode(CensoredLatticeNode):

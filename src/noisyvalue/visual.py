@@ -137,7 +137,9 @@ def _estimate_weighted_density(values, weights, grid_size=500, bandwidth=None, t
         raise ValueError("Density bounds are not finite")
 
     if hi <= lo:
-        hi = lo + 1.0
+        # (near-)point mass, e.g. a narrow lattice posterior: centre a unit
+        # window on it rather than starting the window at it
+        lo, hi = lo - 0.5, lo + 0.5
 
     spread = hi - lo
     lo -= 0.05 * spread
@@ -151,7 +153,9 @@ def _estimate_weighted_density(values, weights, grid_size=500, bandwidth=None, t
 
     if bandwidth is None:
         bandwidth = 1.06 * std * (n_eff ** (-1.0 / 5.0))
-    bandwidth = float(max(bandwidth, 1e-6))
+    # a kernel narrower than the grid spacing falls between grid points and
+    # renders as nothing
+    bandwidth = float(max(bandwidth, 2.0 * (grid[1] - grid[0])))
 
     delta = (grid[:, None] - values[None, :]) / bandwidth
     kernels = np.exp(-0.5 * delta * delta) / np.sqrt(2.0 * np.pi)

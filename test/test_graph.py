@@ -7,6 +7,7 @@ from conftest import from_node
 from noisyvalue.graph import BinomialNode
 from noisyvalue.graph import DerivedNode
 from noisyvalue.graph import DiscreteGaussianNode
+from noisyvalue.graph import DiscreteLaplaceNode
 from noisyvalue.graph import LatentNode
 from noisyvalue.graph import GaussianCensoredNode
 from noisyvalue.graph import GaussianNode
@@ -107,3 +108,29 @@ def test_censored_sampling_respects_support_per_row():
     assert np.all(draws[:1000] <= 10 + 30)
     # an unbounded-below censored posterior is improper, so it yields NaN
     assert np.isnan(GaussianCensoredNode.sample_arrays(rng, 10.0, 2.0, -np.inf, np.inf))
+
+
+@pytest.mark.parametrize("node_cls", [DiscreteGaussianNode, DiscreteLaplaceNode])
+def test_lattice_quantiles_are_integers_within_the_truncation(node_cls):
+    node = node_cls.create(loc=2, scale=10, low=0, high=sp.oo)
+    q = node.quantile(np.array([0.0, 0.01, 0.5, 0.99, 1.0]))
+    assert np.all(q == np.round(q))
+    assert np.all(q >= 0)
+    assert np.all(np.diff(q) >= 0)
+    # truncating at 0 pushes mass right of loc
+    assert node.quantile(0.5) > 2
+
+
+def test_lattice_quantiles_match_the_sampled_law():
+    rng = np.random.default_rng(0)
+    node = DiscreteLaplaceNode.create(loc=5, scale=3, low=0, high=20)
+    draws = node.sample_arrays(
+        rng, *(np.full(20000, p) for p in node.float_params()))
+    for u in [0.1, 0.5, 0.9]:
+        assert abs(node.quantile(u) - np.quantile(draws, u)) <= 1
+
+
+def test_lattice_quantiles_refuse_invalid_params():
+    node = DiscreteGaussianNode.create(loc=0, scale=1, low=5, high=1)
+    with pytest.raises(ValueError, match="DiscreteGaussianNode"):
+        node.quantile(0.5)

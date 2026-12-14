@@ -110,6 +110,18 @@ def test_plot_posterior_supports_suppressed_cells():
     assert curve["x"].max() < 300
 
 
+def test_plot_posterior_of_a_near_point_mass_peaks_at_it():
+    # every quadrature node of a very narrow lattice posterior is the same
+    # integer, so the curve must still come out centred on it
+    from noisyvalue.dataset import DiscreteGaussianFamily
+
+    cell = DiscreteGaussianFamily().cell(10, 0.04)
+    curve = plot(cell, quadrature_points=9, grid_size=150)["curves"][0]
+
+    assert abs(curve["x"][np.argmax(curve["density"])] - 10) < 0.05
+    assert curve["x"].min() < 10 < curve["x"].max()
+
+
 def test_plot_posterior_rejects_dependent_noise():
     scale_node = noise.gaussian(5, 1)
     eps_node = GaussianNode.create(
