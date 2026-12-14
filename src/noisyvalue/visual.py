@@ -166,7 +166,7 @@ def _estimate_weighted_density(values, weights, grid_size=500, bandwidth=None, t
     return grid, density
 
 
-def plot_posterior(
+def plot(
     *noisy_values,
     grid_size=500,
     quadrature_points=17,
@@ -183,12 +183,12 @@ def plot_posterior(
     space, then uses weighted KDE to render a smooth density curve.
     """
     if not noisy_values:
-        raise ValueError("plot_posteriors requires at least one NoisyFloat")
+        raise ValueError("plot requires at least one NoisyFloat")
 
     try:
         import matplotlib.pyplot as plt
     except ImportError as exc:
-        raise ImportError("matplotlib is required for plot_posteriors") from exc
+        raise ImportError("matplotlib is required for plot") from exc
 
     created_fig = False
     if ax is None:

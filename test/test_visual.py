@@ -7,7 +7,7 @@ from conftest import rooted_float
 
 import conftest as noise
 from noisyvalue.graph import GaussianNode, LatentNode
-from noisyvalue.visual import plot_posterior
+from noisyvalue.visual import plot
 
 
 matplotlib.use("Agg")
@@ -35,7 +35,7 @@ def test_plot_posteriors_for_composed_expression_returns_density_curve():
         deps=(theta_0_node, theta_1_node, eps_0_node, eps_1_node, eps_pred_node),
     )
 
-    result = plot_posterior(noisy, quadrature_points=7, grid_size=220)
+    result = plot(noisy, quadrature_points=7, grid_size=220)
 
     assert "ax" in result
     assert "curves" in result
@@ -77,7 +77,7 @@ def test_plot_posteriors_supports_multiple_values():
         deps=(theta_node, eps_obs_node, eps_pred_node),
     )
 
-    result = plot_posterior(noisy_a, noisy_b, quadrature_points=7, grid_size=180)
+    result = plot(noisy_a, noisy_b, quadrature_points=7, grid_size=180)
 
     assert len(result["curves"]) == 2
 
@@ -90,7 +90,7 @@ def test_plot_posterior_supports_discrete_laplace_cells():
 
     family = DiscreteLaplaceFamily()
     cell = family.cell(1000, family.variance_from_scale(30.0))
-    result = plot_posterior(cell, quadrature_points=9, grid_size=150)
+    result = plot(cell, quadrature_points=9, grid_size=150)
 
     curve = result["curves"][0]
     peak = curve["x"][np.argmax(curve["density"])]
@@ -103,7 +103,7 @@ def test_plot_posterior_supports_suppressed_cells():
     from noisyvalue.dataset import DiscreteGaussianFamily
 
     cell = DiscreteGaussianFamily().suppressed(90, 332.2)
-    result = plot_posterior(cell, quadrature_points=15, grid_size=150)
+    result = plot(cell, quadrature_points=15, grid_size=150)
 
     curve = result["curves"][0]
     assert curve["x"].min() > -100
@@ -118,4 +118,4 @@ def test_plot_posterior_rejects_dependent_noise():
     noisy = rooted_float(obs=0.0, expr=eps_node.expr, deps=(eps_node,))
 
     with pytest.raises(ValueError, match="dependent"):
-        plot_posterior(noisy, quadrature_points=5)
+        plot(noisy, quadrature_points=5)
