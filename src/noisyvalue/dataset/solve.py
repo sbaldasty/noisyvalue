@@ -86,7 +86,7 @@ class LatticeFamily(NoiseFamily):
     censored_cls = None
 
     # A bound this far outside the posterior's centre is not merely unlikely
-    # to bind, it is *provably* inert: the node's `_draw` only ever puts
+    # to bind, it is *provably* inert: the node's `_pmf` only ever puts
     # support on a grid of `grid_width(scale)` either side, so a bound beyond
     # that leaves the sampled distribution bit-for-bit unchanged. Dropping it
     # keeps the node's params free of symbols, which skips the (small) bound

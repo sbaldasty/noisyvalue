@@ -154,16 +154,28 @@ def _float_arrays(*arrays):
     return np.broadcast_arrays(*(np.asarray(a, dtype=float) for a in arrays))
 
 
-def _sample_grouped(rng, draw, valid, *param_arrays):
-    """`sample_arrays` for a law whose draws can't vectorize over its
-    parameters (e.g. a pmf tabulated per parameter combination).
+def _normalized_pmf(log_pmf):
+    """A pmf from unnormalized log masses, shifted first so the largest
+    mass is exp(0) and nothing underflows to an all-zero table."""
+    pmf = np.exp(log_pmf - log_pmf.max())
+    return pmf / pmf.sum()
 
-    Each distinct parameter combination is drawn in one call,
-    `draw(rng, *params, size=count)`; combinations failing `valid(*params)`
-    yield NaN.  So the cost scales with the number of distinct combinations,
-    not the number of draws: one for independent noise, few for a lattice
-    location fed by an integer-valued parent.
+
+def _sample_grouped(rng, pmf, valid, *param_arrays):
+    """`sample_arrays` for a law whose pmf is tabulated per parameter
+    combination, so its draws can't vectorize over its parameters.
+
+    Each distinct parameter combination is tabulated once, `pmf(*params)`
+    returning `(support, probabilities)`, and all its draws are taken in one
+    `rng.choice`; combinations failing `valid(*params)` yield NaN.  So the
+    cost scales with the number of distinct combinations, not the number of
+    draws: one for independent noise, few for a lattice location fed by an
+    integer-valued parent.
     """
+    def draw(combo, size):
+        k, p = pmf(*combo)
+        return rng.choice(k, size=size, p=p)
+
     params = _float_arrays(*param_arrays)
     shape = params[0].shape
     rows = np.stack([p.reshape(-1) for p in params], axis=1)
@@ -173,7 +185,7 @@ def _sample_grouped(rng, draw, valid, *param_arrays):
     if np.all(rows == rows[0]):
         combo = tuple(float(x) for x in rows[0])
         if valid(*combo):
-            result[:] = draw(rng, *combo, size=rows.shape[0])
+            result[:] = draw(combo, rows.shape[0])
         return result.reshape(shape)
     combos, inverse = np.unique(rows, axis=0, return_inverse=True)
     inverse = inverse.reshape(-1)
@@ -182,7 +194,7 @@ def _sample_grouped(rng, draw, valid, *param_arrays):
     for combo, idx in zip(combos, np.split(order, splits)):
         combo = tuple(float(x) for x in combo)
         if valid(*combo):
-            result[idx] = draw(rng, *combo, size=len(idx))
+            result[idx] = draw(combo, len(idx))
     return result.reshape(shape)
 
 
@@ -321,7 +333,7 @@ class LocationScaleLatticeNode(NoiseNode):
                     and low <= high)
 
     @classmethod
-    def _draw(cls, rng, loc, scale, low, high, size=None):
+    def _pmf(cls, loc, scale, low, high):
         width = cls.grid_width(scale)
         # Nudge center inside [low, high] to capture mass near the closer boundary
         k_center = int(np.round(loc))
@@ -334,16 +346,12 @@ class LocationScaleLatticeNode(NoiseNode):
             lo = max(lo, int(np.ceil(low)))
         if np.isfinite(high):
             hi = min(hi, int(np.floor(high)))
-        k_vals = np.arange(lo, hi + 1)
-        log_pmf = cls.log_density(k_vals, loc, scale)
-        log_pmf = log_pmf - log_pmf.max()
-        pmf = np.exp(log_pmf)
-        pmf = pmf / pmf.sum()
-        return rng.choice(k_vals, size=size, p=pmf)
+        k = np.arange(lo, hi + 1)
+        return k, _normalized_pmf(cls.log_density(k, loc, scale))
 
     @classmethod
     def sample_arrays(cls, rng, loc, scale, low, high):
-        return _sample_grouped(rng, cls._draw, cls._valid, loc, scale, low, high)
+        return _sample_grouped(rng, cls._pmf, cls._valid, loc, scale, low, high)
 
 
 class DiscreteGaussianNode(LocationScaleLatticeNode):
@@ -421,10 +429,7 @@ class CensoredLatticeNode(NoiseNode):
         if np.isfinite(high):
             hi = min(hi, int(np.floor(high)))
         k = np.arange(int(np.ceil(low)), hi + 1)
-        log_pmf = cls.noise_log_cdf(cutoff - k, scale)
-        log_pmf = log_pmf - log_pmf.max()
-        pmf = np.exp(log_pmf)
-        return k, pmf / pmf.sum()
+        return k, _normalized_pmf(cls.noise_log_cdf(cutoff - k, scale))
 
     @staticmethod
     def _valid(cutoff, scale, low, high):
@@ -432,13 +437,8 @@ class CensoredLatticeNode(NoiseNode):
                     and np.isfinite(low) and low <= high)
 
     @classmethod
-    def _draw(cls, rng, cutoff, scale, low, high, size=None):
-        k, pmf = cls._pmf(cutoff, scale, low, high)
-        return rng.choice(k, size=size, p=pmf)
-
-    @classmethod
     def sample_arrays(cls, rng, cutoff, scale, low, high):
-        return _sample_grouped(rng, cls._draw, cls._valid, cutoff, scale, low, high)
+        return _sample_grouped(rng, cls._pmf, cls._valid, cutoff, scale, low, high)
 
     def quantile(self, u):
         cutoff, scale, low, high = self.float_params()
