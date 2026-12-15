@@ -39,7 +39,7 @@ The library models "noisy values" — observations paired with a symbolic poster
 **`NoisyValue`** wraps a `(obs, root_node)` pair. Subclasses enforce the observed type:
 - `NoisyFloat` — real-valued observations; supports arithmetic, exp/log/sqrt, rounding
 - `NoisyInt` — integer observations; supports constructor helpers like `NoisyInt.binomial(...)`
-- `NoisyBool` — boolean observations; supports `&`, `|`, `~`
+- `NoisyBool` — boolean observations; supports `&`, `|`, `~`, and `==`/`!=` (whether two events agree)
 - `NoisyNumber` — shared numeric base (comparison operators that return `NoisyBool`, `guarded()`)
 
 Arithmetic operators on `NoisyValue` subclasses call `bin_op` / `unary_op`, which compose both the observed scalar and the symbolic expression in tandem.

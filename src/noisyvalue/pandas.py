@@ -21,10 +21,12 @@ the plumbing pandas requires (construction, indexing, take, concat, ...).
 NoisyFloatArray and NoisyIntArray, since NoisyInt arithmetic already promotes
 to NoisyFloat at the scalar level (see NoisyNumber.bin_op) — the mixin just
 makes that promotion vectorized too. NoisyBoolArray isn't a NoisyNumber, so it
-gets its own logical (`&`/`|`/`~`) and any/all reduction implementation.
+gets its own logical (`&`/`|`/`~`), `==`/`!=`, and any/all reduction
+implementation.
 """
 
 import numbers
+import operator
 
 import numpy as np
 import pandas as pd
@@ -341,15 +343,35 @@ _BOOL_LOGICAL_OPS = {
 class NoisyBoolArray(_NoisyArrayBase):
     """`&`/`|`/`~` and any()/all() for NoisyBool columns.
 
-    NoisyBool doesn't define comparisons or `^` at the scalar level (core.py
-    only gives it __and__/__or__/__invert__), so this array doesn't either —
-    `_logical_method` only handles `and_`/`or_`; xor and comparisons raise.
+    `==` and `!=` compare the observed values and give a plain boolean mask,
+    as comparisons on the numeric columns do; compare two elements to get a
+    `NoisyBool` with a posterior. `^` and the ordering comparisons raise, since
+    NoisyBool doesn't define them.
     """
 
     _scalar_cls = NoisyBool
     _obs_dtype = "bool"
     _na_placeholder = False
     _dtype = NoisyBoolDtype()
+
+    def _cmp_method(self, other, op):
+        if op not in (operator.eq, operator.ne):
+            raise TypeError(
+                f"NoisyBoolArray does not support {op.__name__!r} "
+                "(only '==' and '!=' are supported)")
+        other_obs, other_mask = self._coerce_cmp_operand(other)
+        return pd.arrays.BooleanArray(op(self._obs, other_obs), self._mask | other_mask)
+
+    def _coerce_cmp_operand(self, other):
+        if isinstance(other, NoisyBoolArray):
+            return other._obs, other._mask
+        if _is_na_scalar(other):
+            return self._na_placeholder, np.ones(len(self), dtype=bool)
+        if not isinstance(other, NoisyBool):
+            if np.ndim(other) != 0 or isinstance(other, NoisyNumber):
+                raise TypeError(f"Cannot compare a NoisyBool column with {type(other).__name__}")
+            other = NoisyBool.lift(other)
+        return other._obs, np.zeros(len(self), dtype=bool)
 
     def _logical_method(self, other, op):
         key = getattr(op, "__name__", None)

@@ -248,7 +248,8 @@ class NoisyNumber(NoisyValue):
         floats, use a tolerance, as in `abs(x - y) < 1e-9`.
 
         Because `==` does not return a plain `bool`, noisy values are
-        unhashable: they cannot be dictionary keys or set members.
+        unhashable: they cannot be dictionary keys or set members. Raises
+        `TypeError` if `other` is a `NoisyBool` or a plain `bool`.
 
         Examples
         --------
@@ -260,6 +261,7 @@ class NoisyNumber(NoisyValue):
         >>> round(float(batch.mean()), 1)
         0.5
         """
+        _refuse_boolean(other)
         return self.bin_op(other, NoisyBool, op.eq, Eq)
 
     def __ne__(self, other):
@@ -273,6 +275,7 @@ class NoisyNumber(NoisyValue):
         >>> NoisyInt.binomial(2, 0.5, obs=1) != 1
         ~False
         """
+        _refuse_boolean(other)
         return self.bin_op(other, NoisyBool, op.ne, Ne)
 
     def guarded(self, guard, fallback=sp.nan):
@@ -455,15 +458,77 @@ class NoisyInt(NoisyNumber):
 class NoisyBool(NoisyValue):
     """Boolean noisy value, combined with `&`, `|` and `~`.
 
+    `==` and `!=` ask whether two events agree or disagree, giving another
+    `NoisyBool`. There is no ordering, so `<` and the like raise `TypeError`.
+
     Examples
     --------
     >>> from noisyvalue import NoisyFloat
     >>> x = NoisyFloat.gaussian(0, 1, obs=2.0)
     >>> (x > 0) & ~(x > 5)
     ~True
+    >>> (x > 0) == (x > 5)
+    ~False
     """
     def __init__(self, obs, root):
         super().__init__(bool(obs), root)
+
+    @classmethod
+    def lift(cls, value, accept=None):
+        """Wrap a plain boolean, or the number 0 or 1, as a constant `NoisyBool`.
+
+        A value that is already an instance of `accept` (default `cls`) is
+        returned unchanged. Raises `TypeError` for anything else.
+
+        Examples
+        --------
+        >>> from noisyvalue import NoisyBool
+        >>> NoisyBool.lift(True)
+        ~True
+        """
+        if not isinstance(value, NoisyValue):
+            value = _plain_bool(value)
+        return super().lift(value, accept=accept)
+
+    def __eq__(self, other):
+        """Whether two events agree: both hold or neither does.
+
+        The observation compares the observed truth values; the posterior
+        gives the probability that the true ones agree. Comparing with a plain
+        `True` gives an event equivalent to this one. Raises `TypeError` if
+        `other` is a number other than 0 or 1, noisy or not.
+
+        As for numbers, defining `==` this way makes a `NoisyBool` unhashable.
+
+        Examples
+        --------
+        >>> from noisyvalue import NoisyFloat, sample_noisy_values
+        >>> x = NoisyFloat.gaussian(0, 1, obs=1.0)
+        >>> y = NoisyFloat.gaussian(0, 1, obs=-2.0)
+        >>> same_sign = (x > 0) == (y > 0)
+        >>> same_sign
+        ~False
+        >>> batch = sample_noisy_values(same_sign, n=20000, rng=0)[0]
+        >>> round(float(batch.mean()), 1)
+        0.5
+        """
+        _refuse_number(other)
+        return self.bin_op(other, NoisyBool, op.eq, Eq)
+
+    def __ne__(self, other):
+        """Whether exactly one of two events holds (exclusive or).
+
+        The complement of `==`; see `__eq__`.
+
+        Examples
+        --------
+        >>> from noisyvalue import NoisyFloat
+        >>> x = NoisyFloat.gaussian(0, 1, obs=2.0)
+        >>> (x > 0) != (x > 5)
+        ~True
+        """
+        _refuse_number(other)
+        return self.bin_op(other, NoisyBool, op.ne, Ne)
 
     def __and__(self, other):
         return self.bin_op(other, NoisyBool, op.and_, And)
@@ -479,6 +544,26 @@ class NoisyBool(NoisyValue):
 
     def __invert__(self):
         return self.unary_op(NoisyBool, op.not_, Not)
+
+
+def _plain_bool(value):
+    """`value` as a `bool`, if it is one or is the number 0 or 1."""
+    if np.ndim(value) == 0 and value in (True, False):
+        return bool(value)
+    raise TypeError(f"Expected a boolean, got {value!r}")
+
+
+# SymPy never counts a number as equal to a boolean, so a mixed comparison
+# would look reasonable in the observation and be false in every draw.
+
+def _refuse_boolean(other):
+    if isinstance(other, (NoisyBool, bool, np.bool_)):
+        raise TypeError(f"Cannot compare a noisy number with the boolean {other!r}")
+
+
+def _refuse_number(other):
+    if isinstance(other, NoisyNumber):
+        raise TypeError(f"Cannot compare a NoisyBool with the noisy number {other!r}")
 
 
 def is_int_like(x):

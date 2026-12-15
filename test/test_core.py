@@ -8,6 +8,7 @@ import sympy as sp
 from numpy.random import default_rng
 from conftest import rooted_float
 from conftest import from_node
+from noisyvalue.core import NoisyBool
 from noisyvalue.core import NoisyFloat
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
@@ -671,3 +672,62 @@ def test_tolerance_absorbs_rounding_error_that_equality_does_not():
     roundtrip = x.exp().log()
     assert _probability(roundtrip == x) < 1.0
     assert _probability(abs(roundtrip - x) < 1e-9) == 1.0
+
+
+def _correlated_events():
+    x = NoisyFloat.gaussian(0, 1, obs=1.0)
+    y = NoisyFloat.gaussian(0, 1, obs=-2.0)
+    return x > 0, (x + y) > 0
+
+
+def test_bool_equality_is_agreement_in_every_draw():
+    p, q = _correlated_events()
+    assert isinstance(p == q, NoisyBool) and isinstance(p != q, NoisyBool)
+    assert not bool(p == q) and bool(p != q)
+    eq, ne, p_draws, q_draws = (
+        s.draws for s in sample_noisy_values(p == q, p != q, p, q, n=20_000, rng=0))
+    np.testing.assert_array_equal(eq, p_draws == q_draws)
+    np.testing.assert_array_equal(ne, p_draws != q_draws)
+    assert eq.mean() == pytest.approx(0.75, abs=0.02)
+
+
+def test_bool_equality_with_itself_and_its_negation():
+    p, _ = _correlated_events()
+    assert _probability(p == p) == 1.0
+    assert _probability(p == ~p) == 0.0
+    assert _probability(p != ~p) == 1.0
+
+
+@pytest.mark.parametrize("true, false", [(True, False), (1, 0), (np.True_, np.False_)])
+def test_bool_equality_with_a_constant(true, false):
+    p, _ = _correlated_events()
+    same, negated, p_draws = (
+        s.draws for s in sample_noisy_values(p == true, p == false, p, n=2_000, rng=0))
+    np.testing.assert_array_equal(same, p_draws)
+    np.testing.assert_array_equal(negated, ~p_draws)
+
+
+def test_comparing_numbers_with_booleans_is_refused():
+    p, _ = _correlated_events()
+    for number in (NoisyFloat.lift(1.0), NoisyInt.lift(1)):
+        for compare in (lambda: number == p, lambda: p == number,
+                        lambda: number != p, lambda: p != number,
+                        lambda: number == True, lambda: number != np.False_):
+            with pytest.raises(TypeError, match="Cannot compare"):
+                compare()
+
+
+@pytest.mark.parametrize("value", [5, 0.5, None, "yes"])
+def test_bool_lift_refuses_non_booleans(value):
+    with pytest.raises(TypeError, match="Expected a boolean"):
+        NoisyBool.lift(value)
+    with pytest.raises(TypeError, match="Expected a boolean"):
+        NoisyBool.lift(True) == value
+
+
+def test_bool_has_no_ordering_or_hash():
+    p, q = _correlated_events()
+    with pytest.raises(TypeError):
+        p < q
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(p)

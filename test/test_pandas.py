@@ -270,6 +270,30 @@ def test_bool_xor_is_unsupported():
         s ^ True
 
 
+def test_bool_equality_compares_observed_values():
+    a = NoisyFloat.gaussian(0, 1, obs=2.0)
+    s = _bool_series([a > 0, a > 5, None])
+    for other in (True, 1, NoisyBool.lift(True)):
+        assert (s == other).tolist() == [True, False, pd.NA]
+        assert (s != other).tolist() == [False, True, pd.NA]
+    assert (s == ~s).tolist() == [False, False, pd.NA]
+    assert (s == pd.NA).isna().all()
+    assert pd.api.types.is_bool_dtype(s == True)
+
+
+@pytest.mark.parametrize("compare", [
+    lambda s, numbers: s < True,
+    lambda s, numbers: s >= s,
+    lambda s, numbers: s == 5,
+    lambda s, numbers: s == numbers,
+    lambda s, numbers: numbers == s,
+    lambda s, numbers: s == numbers.iloc[0],
+])
+def test_bool_ordering_and_mixed_comparisons_are_refused(compare):
+    with pytest.raises(TypeError):
+        compare(_bool_series([NoisyBool.lift(True)]), _series([1.0]))
+
+
 def test_any_all_preserve_posterior():
     a = NoisyFloat.draw(5.0, noise.gaussian(0, 1), rng=1)
     gt0 = a > 0.0

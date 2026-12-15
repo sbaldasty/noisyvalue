@@ -64,6 +64,17 @@ def test_equality_event_survives_roundtrip(tmp_path, compare):
     assert sample_noisy_values(rt, n=20_000, rng=0)[0].draws.mean() == pytest.approx(0.5, abs=0.02)
 
 
+@pytest.mark.parametrize("compare", [lambda p, q: p == q, lambda p, q: p != q])
+def test_bool_agreement_event_survives_roundtrip(tmp_path, compare):
+    x = NoisyFloat.gaussian(0, 1, obs=1.0)
+    y = NoisyFloat.gaussian(0, 1, obs=1.0)
+    v = compare(x > 0, x + y > 0)
+    rt = _roundtrip(tmp_path, v)
+    assert bool(rt) is bool(v)
+    draws, rt_draws = (sample_noisy_values(e, n=20_000, rng=0)[0].draws for e in (v, rt))
+    assert rt_draws.mean() == pytest.approx(draws.mean(), abs=0.02)
+
+
 # ── binomial noise source ─────────────────────────────────────────────────────
 
 def test_binomial_noise_source_survives_roundtrip(tmp_path):
