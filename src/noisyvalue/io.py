@@ -295,33 +295,86 @@ class NoiseNodeSerializer(NodeSerializer):
     tag = "noise"
     matches_type = NoiseNode
 
-    # Saved law names; a law missing here cannot be saved.
-    laws = {
-        "gaussian": Gaussian,
-        "laplace": Laplace,
-        "binomial": Binomial,
-        "discrete_gaussian": DiscreteGaussian,
-        "discrete_laplace": DiscreteLaplace,
-        "gaussian_censored": GaussianCensored,
-        "laplace_censored": LaplaceCensored,
-    }
-
     @classmethod
     def to_dict(cls, node):
+        law_serializer = serializer_for_obj(node.law, accept=LawSerializer)
         d = super().to_dict(node)
-        names = [name for name, law_cls in cls.laws.items() if type(node.law) is law_cls]
-        if not names:
-            raise TypeError(f"Cannot save a node with law {type(node.law).__name__}")
-        d["law"] = names[0]
-        d["params"] = {name: expr_to_dict(v) for name, v in node.law.params.items()}
+        d["law"] = law_serializer.tag
+        d["params"] = law_serializer.to_dict(node.params)
         return d
 
     @classmethod
     def from_dict(cls, d, deps, name_map):
-        if d["law"] not in cls.laws:
+        if d["law"] not in Serializer.subclasses:
             raise ValueError(f"Unknown law in file: {d['law']!r}")
-        params = {name: expr_from_dict(v, name_map) for name, v in d["params"].items()}
-        return NoiseNode(cls.laws[d["law"]](**params), deps=deps)
+        law_serializer = serializer_for_tag(LawSerializer, d["law"])
+        params = law_serializer.from_dict(d["params"], name_map)
+        return NoiseNode(law_serializer.law, deps=deps, **params)
+
+
+# ----------------------------------------------------------------------------
+# Law serializers
+# ----------------------------------------------------------------------------
+
+
+class LawSerializer(Serializer):
+    """Saves the parameters of noise nodes with a given `law`.
+
+    Defining a subclass with a `tag` and a `law` registers it, which is all
+    another project needs to save and load values using its own law; the
+    module defining it must be imported before loading.  Laws are matched
+    exactly, so a subclass of a law needs a serializer of its own.
+    """
+
+    law = None
+
+    @classmethod
+    def matches(cls, obj):
+        return obj is cls.law
+
+    @classmethod
+    def to_dict(cls, params):
+        return {name: expr_to_dict(v) for name, v in params.as_dict().items()}
+
+    @classmethod
+    def from_dict(cls, d, name_map):
+        """The parameters by name, as `NoiseNode` accepts them."""
+        return {name: expr_from_dict(v, name_map) for name, v in d.items()}
+
+
+class GaussianSerializer(LawSerializer):
+    tag = "gaussian"
+    law = Gaussian
+
+
+class LaplaceSerializer(LawSerializer):
+    tag = "laplace"
+    law = Laplace
+
+
+class BinomialSerializer(LawSerializer):
+    tag = "binomial"
+    law = Binomial
+
+
+class DiscreteGaussianSerializer(LawSerializer):
+    tag = "discrete_gaussian"
+    law = DiscreteGaussian
+
+
+class DiscreteLaplaceSerializer(LawSerializer):
+    tag = "discrete_laplace"
+    law = DiscreteLaplace
+
+
+class GaussianCensoredSerializer(LawSerializer):
+    tag = "gaussian_censored"
+    law = GaussianCensored
+
+
+class LaplaceCensoredSerializer(LawSerializer):
+    tag = "laplace_censored"
+    law = LaplaceCensored
 
 
 # ----------------------------------------------------------------------------
@@ -610,7 +663,8 @@ def serializer_for_obj(obj, accept=Serializer):
     for serializer in Serializer.subclasses.values():
         if serializer.matches(obj):
             return util.require_subclass(accept, serializer)
-    raise TypeError(f"Cannot find serializer for type {type(obj).__name__!r}")
+    name = obj.__name__ if isinstance(obj, type) else type(obj).__name__
+    raise TypeError(f"Cannot find serializer for type {name!r}")
 
 def serializer_for_tag(accept, tag):
     result = Serializer.subclasses[tag]

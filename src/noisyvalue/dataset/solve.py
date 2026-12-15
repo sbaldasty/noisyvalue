@@ -90,7 +90,7 @@ class LatticeFamily(NoiseFamily):
     # to bind, it is *provably* inert: the law's `_pmf` only ever puts
     # support on a grid of `grid_width(scale)` either side, so a bound beyond
     # that leaves the sampled distribution bit-for-bit unchanged. Dropping it
-    # keeps the law's params free of symbols, which skips the (small) bound
+    # keeps the node's params free of symbols, which skips the (small) bound
     # substitution cost at sample time.  This matters because evidence is
     # applied generically -- a query that marginalizes an axis away picks up
     # the sum of every category bound on it, a real but useless number a
@@ -111,8 +111,8 @@ class LatticeFamily(NoiseFamily):
         # theta = obs - eps lies in [lo, hi] iff eps lies in [obs-hi, obs-lo].
         low = -sp.oo if hi is None else sp.Integer(obs - int(hi))
         high = sp.oo if lo is None else sp.Integer(obs - int(lo))
-        node = NoiseNode(self.law_cls(
-            loc=sp.Integer(0), scale=sp.Float(scale), low=low, high=high))
+        node = NoiseNode(
+            self.law_cls, loc=sp.Integer(0), scale=sp.Float(scale), low=low, high=high)
         if symbol is not None:
             node.expr = sp.Symbol(symbol)
         return NoisyInt(obs, DerivedNode(sp.Integer(obs) - node.expr, deps=(node,)))
@@ -143,13 +143,14 @@ class LatticeFamily(NoiseFamily):
         with care.
         """
         scale = self.scale_from_variance(float(variance))
-        node = NoiseNode(self.censored_law_cls(
+        node = NoiseNode(
+            self.censored_law_cls,
             cutoff=sp.Integer(int(threshold) - 1), scale=sp.Float(scale),
             low=sp.Integer(int(lo)),
-            high=sp.oo if hi is None else sp.Integer(int(hi))))
+            high=sp.oo if hi is None else sp.Integer(int(hi)))
         if symbol is not None:
             node.expr = sp.Symbol(symbol)
-        return NoisyInt(int(node.law.quantile(0.5)), node)
+        return NoisyInt(int(node.law.quantile(node.params, 0.5)), node)
 
 
 class DiscreteGaussianFamily(LatticeFamily):
@@ -179,7 +180,7 @@ class DiscreteGaussianFamily(LatticeFamily):
         delta = sp.Rational(obs_a + obs_b - total, 2)
         low = sp.Integer(obs_a - total) if nonnegative else -sp.oo
         high = sp.Integer(obs_a) if nonnegative else sp.oo
-        node = NoiseNode(DiscreteGaussian(loc=delta, scale=scale, low=low, high=high))
+        node = NoiseNode(DiscreteGaussian, loc=delta, scale=scale, low=low, high=high)
         a_root = DerivedNode(sp.Integer(obs_a) - node.expr, deps=(node,))
         b_root = DerivedNode(sp.Integer(total) - a_root.expr, deps=(a_root,))
         return NoisyInt(obs_a, a_root), NoisyInt(obs_b, b_root)

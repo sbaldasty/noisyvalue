@@ -38,13 +38,13 @@ def _to_expr(value):
 
 
 def gaussian(loc, scale):
-    return NoiseNode(Gaussian(
-        loc=_to_expr(loc), scale=_to_expr(scale), low=-sp.oo, high=sp.oo))
+    return NoiseNode(
+        Gaussian, loc=_to_expr(loc), scale=_to_expr(scale), low=-sp.oo, high=sp.oo)
 
 
 def binomial(n, p):
-    return NoiseNode(Binomial(trials=_to_expr(n), prob=_to_expr(p)))
+    return NoiseNode(Binomial, trials=_to_expr(n), prob=_to_expr(p))
 
 
 def discrete_gaussian(scale):
-    return NoiseNode(DiscreteGaussian(loc=_to_expr(0), scale=_to_expr(scale), low=-sp.oo, high=sp.oo))
+    return NoiseNode(DiscreteGaussian, loc=_to_expr(0), scale=_to_expr(scale), low=-sp.oo, high=sp.oo)

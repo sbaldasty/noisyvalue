@@ -73,11 +73,12 @@ def _posterior_node(mechanism, discrete, center, scale, low=None, high=None):
     if high is not None and high > center + slack:
         high = None
     to_bound = (lambda v: sp.Integer(int(v))) if discrete else (lambda v: sp.Float(float(v)))
-    return NoiseNode(law_cls(
+    return NoiseNode(
+        law_cls,
         loc=sp.Float(center),
         scale=sp.Float(scale),
         low=-sp.oo if low is None else to_bound(low),
-        high=sp.oo if high is None else to_bound(high)))
+        high=sp.oo if high is None else to_bound(high))
 
 
 def _issue(obs, node, discrete):
@@ -232,7 +233,7 @@ class SharedLatentRegistry:
         combined = (stat.center / stat.variance + center / variance) / precision
         stat.center = combined
         stat.variance = 1.0 / precision
-        # A node's law is read at sample time, so replacing it in place
-        # retunes every value already issued for this statistic.
-        stat.node.law = stat.node.law.replace(
+        # A node's parameters are read at sample time, so replacing them in
+        # place retunes every value already issued for this statistic.
+        stat.node.params = stat.node.params.replace(
             loc=sp.Float(combined), scale=sp.Float(math.sqrt(stat.variance)))

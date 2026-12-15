@@ -27,7 +27,7 @@ def test_node_derived_uses_explicit_dependencies():
 def test_node_noise_uses_explicit_dependencies():
     theta = LatentNode()
 
-    z = NoiseNode(Gaussian(loc=theta.expr, scale=1, low=-sp.oo, high=sp.oo), deps=(theta,))
+    z = NoiseNode(Gaussian, loc=theta.expr, scale=1, low=-sp.oo, high=sp.oo, deps=(theta,))
 
     assert {dep.expr for dep in z.deps} == {theta.expr}
 
@@ -35,24 +35,24 @@ def test_node_noise_uses_explicit_dependencies():
 def test_node_noise_derives_dependencies_from_node_parameters():
     theta = LatentNode()
 
-    z = NoiseNode(Gaussian(loc=theta, scale=1, low=-sp.oo, high=sp.oo))
+    z = NoiseNode(Gaussian, loc=theta, scale=1, low=-sp.oo, high=sp.oo)
 
     assert z.deps == (theta,)
-    assert z.law.loc == theta.expr
+    assert z.params.loc == theta.expr
 
 
 def test_node_noise_constant_node_parameter_adds_no_dependency():
-    z = NoiseNode(Gaussian(loc=DerivedNode(3), scale=1, low=-sp.oo, high=sp.oo))
+    z = NoiseNode(Gaussian, loc=DerivedNode(3), scale=1, low=-sp.oo, high=sp.oo)
 
     assert z.deps == ()
-    assert z.law.loc == 3
+    assert z.params.loc == 3
 
 
 def test_node_noise_refuses_parameter_symbols_outside_its_dependencies():
     theta = LatentNode()
 
     with pytest.raises(ValueError, match="outside its dependencies"):
-        NoiseNode(Gaussian(loc=theta.expr, scale=1, low=-sp.oo, high=sp.oo))
+        NoiseNode(Gaussian, loc=theta.expr, scale=1, low=-sp.oo, high=sp.oo)
 
 
 def test_node_noise_accepts_symbols_reachable_through_a_derived_dependency():
@@ -60,16 +60,21 @@ def test_node_noise_accepts_symbols_reachable_through_a_derived_dependency():
     eps = noise.gaussian(0, 1)
     total = DerivedNode(theta.expr + eps.expr, deps=(theta, eps))
 
-    z = NoiseNode(Gaussian(loc=total, scale=1, low=-sp.oo, high=sp.oo))
+    z = NoiseNode(Gaussian, loc=total, scale=1, low=-sp.oo, high=sp.oo)
 
     assert z.deps == (total,)
 
 
 def test_node_noise_sympifies_its_parameters():
-    z = NoiseNode(Gaussian(loc=0, scale=2.5, low=-sp.oo, high=sp.oo))
+    z = NoiseNode(Gaussian, loc=0, scale=2.5, low=-sp.oo, high=sp.oo)
 
-    assert isinstance(z.law.loc, sp.Basic)
-    assert isinstance(z.law.scale, sp.Basic)
+    assert isinstance(z.params.loc, sp.Basic)
+    assert isinstance(z.params.scale, sp.Basic)
+
+
+def test_node_noise_refuses_parameters_of_another_law():
+    with pytest.raises(TypeError, match="trials"):
+        NoiseNode(Gaussian, trials=10, prob=0.5)
 
 
 def test_node_uses_fresh_symbols_for_each_node():

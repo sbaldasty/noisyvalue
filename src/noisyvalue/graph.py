@@ -68,30 +68,34 @@ class DerivedNode(Node):
 
 
 class NoiseNode(Node):
-    """A random variable whose distribution is `law` (see `laws.py`).
+    """A random variable distributed as `law` at `params` (see `laws.py`).
 
-    A law parameter may be a plain value, a SymPy expression, or a `Node`;
-    a node stands for its own expression and, when that expression has free
-    symbols, becomes a dependency.  So hierarchical noise is built by
-    passing parent nodes as parameters, e.g.
-    `NoiseNode(Gaussian(loc=theta, scale=1, low=-oo, high=oo))`, and the
-    dependencies cannot disagree with the parameters.  `deps` is for callers
-    that already hold parameters as expressions over known nodes (e.g.
-    deserialization); either way, every free symbol of the parameters must
-    belong to a node reachable through the dependencies.
+    The parameters are given by name and collected into the law's own
+    `Params` record, so they cannot disagree with the law.  Each may be a
+    plain value, a SymPy expression, or a `Node`; a node stands for its own
+    expression and, when that expression has free symbols, becomes a
+    dependency.  So hierarchical noise is built by passing parent nodes as
+    parameters, e.g. `NoiseNode(Gaussian, loc=theta, scale=1, low=-oo,
+    high=oo)`, and the dependencies cannot disagree with the parameters.
+    `deps` is for callers that already hold parameters as expressions over
+    known nodes (e.g. deserialization); either way, every free symbol of the
+    parameters must belong to a node reachable through the dependencies.
     """
 
-    def __init__(self, law, deps=()):
+    def __init__(self, law, /, *, deps=(), **params):
         deps = list(util.as_tuple(deps, Node))
-        params = {}
-        for name, value in law.params.items():
+
+        def to_expr(value):
             if isinstance(value, Node):
                 if value.expr.free_symbols:
                     deps.append(value)
                 value = value.expr
-            params[name] = sympify(value)
+            return sympify(value)
+
+        params = law.Params(**params).map(to_expr)
         super().__init__(deps)
-        self.law = law.replace(**params)
+        self.law = law
+        self.params = params
         self._check_deps()
 
     def _check_deps(self):
@@ -103,11 +107,11 @@ class NoiseNode(Node):
         if missing:
             names = ", ".join(sorted(str(s) for s in missing))
             raise ValueError(
-                f"{self.law!r} refers to symbols of nodes outside its "
-                f"dependencies: {names}")
+                f"{self.law.describe(self.params)} refers to symbols of nodes "
+                f"outside its dependencies: {names}")
 
     def param_symbols(self):
-        return {s for p in self.law.params.values() for s in p.free_symbols}
+        return {s for p in self.params.as_dict().values() for s in p.free_symbols}
 
 
 def topological_sort_law_nodes(law_nodes):

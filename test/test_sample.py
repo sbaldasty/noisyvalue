@@ -98,7 +98,7 @@ def test_sampler_uses_root_constraints():
 
 def test_sampler_resolves_multilayer_law_dependencies():
     z1 = noise.gaussian(0, 1)
-    z2 = NoiseNode(Gaussian(loc=z1, scale=1, low=-sp.oo, high=sp.oo))
+    z2 = NoiseNode(Gaussian, loc=z1, scale=1, low=-sp.oo, high=sp.oo)
     root = DerivedNode(
         expr=z2.expr,
         deps=(z2,),

@@ -33,7 +33,7 @@ def _weighted_quantile(values, weights, q):
     return float(values[idx])
 
 
-def _quantile_nodes_for_law(law, quadrature_points, eps=1e-8):
+def _quantile_nodes_for_law(law, params, quadrature_points, eps=1e-8):
     nodes, weights = np.polynomial.legendre.leggauss(quadrature_points)
 
     # Map Gauss-Legendre nodes from [-1, 1] to [0, 1].
@@ -44,17 +44,17 @@ def _quantile_nodes_for_law(law, quadrature_points, eps=1e-8):
     # A law may supply its own closed-form quantile, for distributions
     # sympy cannot invert.
     if hasattr(law, "quantile"):
-        return (np.asarray(law.quantile(u), dtype=float),
+        return (np.asarray(law.quantile(params, u), dtype=float),
                 np.asarray(w, dtype=float))
 
-    qfun = quantile(law.sympy_rv())
+    qfun = quantile(law.sympy_rv(params))
     rv_values = []
     for ui in u:
         try:
             rv_values.append(float(sp.N(qfun(float(ui)))))
         except Exception as exc:
             raise ValueError(
-                f"Could not evaluate quantile for noise law {law!r}. "
+                f"Could not evaluate quantile for noise law {law.describe(params)}. "
                 "This method requires continuous distributions with numeric quantiles."
             ) from exc
 
@@ -97,7 +97,8 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
     sym_to_nodes = {}
     sym_to_weights = {}
     for sym in integration_syms:
-        nodes, weights = _quantile_nodes_for_law(independent_noise[sym].law, quadrature_points)
+        node = independent_noise[sym]
+        nodes, weights = _quantile_nodes_for_law(node.law, node.params, quadrature_points)
         sym_to_nodes[sym] = nodes
         sym_to_weights[sym] = weights
 

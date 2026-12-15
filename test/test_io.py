@@ -1,4 +1,7 @@
 import json
+from dataclasses import dataclass
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -6,8 +9,10 @@ import pytest
 import conftest as noise
 from noisyvalue.contingency import NoisyContingencyTable
 from noisyvalue.core import NoisyBool, NoisyFloat, NoisyInt
+from noisyvalue.graph import NoiseNode
+from noisyvalue.laws import Law, Params
 from noisyvalue.sample import noisy_value_sampler, sample_noisy_values
-from noisyvalue.io import load, save
+from noisyvalue.io import LawSerializer, load, save
 from noisyvalue.pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
@@ -299,3 +304,54 @@ def test_censored_cell_survives_roundtrip(tmp_path):
     orig_ci = sample_noisy_values(v, rng=0)[0].credible_interval()
     rt_ci = sample_noisy_values(rt, rng=0)[0].credible_interval()
     assert orig_ci == pytest.approx(rt_ci, abs=2.0)
+
+
+# ── laws defined outside the library ──────────────────────────────────────────
+
+@dataclass(frozen=True, eq=False)
+class Rate(Params):
+    rate: Any
+
+
+class Exponential(Law):
+    Params = Rate
+
+    @classmethod
+    def _sample(cls, params, rng):
+        return np.asarray(rng.exponential(1.0 / np.asarray(params.rate, dtype=float)))
+
+
+class UnsavableExponential(Exponential):
+    pass
+
+
+class ExponentialSerializer(LawSerializer):
+    tag = "test_exponential"
+    law = Exponential
+
+
+def test_custom_law_with_a_serializer_survives_roundtrip(tmp_path):
+    rate = NoisyFloat.gaussian(5, 0.1, obs=5.0)
+    v = NoisyFloat(0.2, NoiseNode(Exponential, rate=rate._root))
+    rt_v, rt_rate = _roundtrip(tmp_path, (v, rate))
+    node, = [x for x in rt_v._root.closure()
+             if isinstance(x, NoiseNode) and x.law is Exponential]
+    # the parameter still refers to the loaded rate, not a copy of it
+    assert node.params.rate == rt_rate._root.expr
+    orig, loaded = (sample_noisy_values(x, n=200, rng=0)[0].draws for x in (v, rt_v))
+    assert np.array_equal(orig, loaded)
+
+
+def test_law_without_its_own_serializer_cannot_be_saved(tmp_path):
+    # a registered parent law must not stand in for the subclass
+    v = NoisyFloat(0.2, NoiseNode(UnsavableExponential, rate=5))
+    with pytest.raises(TypeError, match="UnsavableExponential"):
+        save(tmp_path / "data.json", v)
+
+
+def test_load_rejects_unknown_law(tmp_path):
+    p = tmp_path / "data.json"
+    save(p, NoisyFloat.gaussian(0, 1, obs=0.0))
+    p.write_text(p.read_text().replace('"law": "gaussian"', '"law": "mystery"'))
+    with pytest.raises(ValueError, match="Unknown law.*mystery"):
+        load(p)

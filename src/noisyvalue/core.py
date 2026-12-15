@@ -23,14 +23,15 @@ from .laws import DiscreteGaussian
 from .laws import DiscreteLaplace
 from .laws import Gaussian
 from .laws import Laplace
+from .laws import LocationScale
 
 
-def _draw_one(law, rng):
-    """One draw from `law` at concrete parameters, refusing the NaN that
+def _draw_one(law, params, rng):
+    """One draw from `law` at concrete `params`, refusing the NaN that
     `sample` returns for an invalid parameter combination."""
-    value = law.sample(rng).item()
+    value = law.sample(params, rng).item()
     if np.isnan(value):
-        raise ValueError(f"cannot draw from {law!r}")
+        raise ValueError(f"cannot draw from {law.describe(params)}")
     return value
 
 
@@ -139,7 +140,7 @@ class NoisyValue:
         ~3.345584192064786
         """
         rng = util.generator(rng)
-        noise = _draw_one(noise_node.law, rng)
+        noise = _draw_one(noise_node.law, noise_node.params, rng)
         obs = sympify(true_value) + noise
         return cls.observe(obs, noise_node)
 
@@ -308,11 +309,11 @@ class NoisyFloat(NoisyNumber):
         """
         loc = NoisyFloat.lift(loc)
         scale = NoisyFloat.lift(scale)
-        node = NoiseNode(Gaussian(loc=loc._root, scale=scale._root, low=low, high=high))
+        node = NoiseNode(Gaussian, loc=loc._root, scale=scale._root, low=low, high=high)
         if obs is None:
             rng = util.generator(rng)
             obs = _draw_one(
-                Gaussian(loc=float(loc), scale=float(scale), low=low, high=high), rng)
+                Gaussian, LocationScale(loc=float(loc), scale=float(scale), low=low, high=high), rng)
         return cls(obs, node)
 
     @classmethod
@@ -330,11 +331,11 @@ class NoisyFloat(NoisyNumber):
         """
         loc = NoisyFloat.lift(loc)
         scale = NoisyFloat.lift(scale)
-        node = NoiseNode(Laplace(loc=loc._root, scale=scale._root, low=low, high=high))
+        node = NoiseNode(Laplace, loc=loc._root, scale=scale._root, low=low, high=high)
         if obs is None:
             rng = util.generator(rng)
             obs = _draw_one(
-                Laplace(loc=float(loc), scale=float(scale), low=low, high=high), rng)
+                Laplace, LocationScale(loc=float(loc), scale=float(scale), low=low, high=high), rng)
         return cls(obs, node)
 
 
@@ -363,7 +364,7 @@ class NoisyInt(NoisyNumber):
         """
         n = NoisyInt.lift(n)
         p = NoisyFloat.lift(p)
-        node = NoiseNode(Binomial(trials=n._root, prob=p._root))
+        node = NoiseNode(Binomial, trials=n._root, prob=p._root)
         if obs is None:
             rng = util.generator(rng)
             obs = rng.binomial(int(n), float(p))
@@ -383,11 +384,11 @@ class NoisyInt(NoisyNumber):
         ~2
         """
         scale = NoisyFloat.lift(scale)
-        node = NoiseNode(DiscreteGaussian(loc=loc, scale=scale._root, low=low, high=high))
+        node = NoiseNode(DiscreteGaussian, loc=loc, scale=scale._root, low=low, high=high)
         if obs is None:
             rng = util.generator(rng)
             obs = int(_draw_one(
-                DiscreteGaussian(loc=loc, scale=float(scale), low=low, high=high), rng))
+                DiscreteGaussian, LocationScale(loc=loc, scale=float(scale), low=low, high=high), rng))
         return cls(obs, node)
 
     @classmethod
@@ -404,11 +405,11 @@ class NoisyInt(NoisyNumber):
         ~-1
         """
         scale = NoisyFloat.lift(scale)
-        node = NoiseNode(DiscreteLaplace(loc=loc, scale=scale._root, low=low, high=high))
+        node = NoiseNode(DiscreteLaplace, loc=loc, scale=scale._root, low=low, high=high)
         if obs is None:
             rng = util.generator(rng)
             obs = int(_draw_one(
-                DiscreteLaplace(loc=loc, scale=float(scale), low=low, high=high), rng))
+                DiscreteLaplace, LocationScale(loc=loc, scale=float(scale), low=low, high=high), rng))
         return cls(obs, node)
 
 
