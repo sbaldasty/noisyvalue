@@ -55,6 +55,15 @@ def test_single_noisy_bool_obs_survives_roundtrip(tmp_path):
     assert bool(rt) is True
 
 
+@pytest.mark.parametrize("compare", [lambda v: v == 1, lambda v: v != 1])
+def test_equality_event_survives_roundtrip(tmp_path, compare):
+    v = compare(NoisyInt.binomial(2, 0.5, obs=1))
+    rt = _roundtrip(tmp_path, v)
+    assert isinstance(rt, NoisyBool)
+    assert bool(rt) is bool(v)
+    assert sample_noisy_values(rt, n=20_000, rng=0)[0].draws.mean() == pytest.approx(0.5, abs=0.02)
+
+
 # ── binomial noise source ─────────────────────────────────────────────────────
 
 def test_binomial_noise_source_survives_roundtrip(tmp_path):

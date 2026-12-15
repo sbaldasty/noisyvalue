@@ -4,8 +4,10 @@ import numpy as np
 
 from sympy import Abs
 from sympy import And
+from sympy import Eq
 from sympy import Max
 from sympy import Min
+from sympy import Ne
 from sympy import Not
 from sympy import Or
 from sympy import Piecewise
@@ -229,12 +231,49 @@ class NoisyNumber(NoisyValue):
     def __ge__(self, other):
         return self.bin_op(other, NoisyBool, op.ge)
 
+    # `op.eq` on SymPy expressions asks whether they are the same formula and
+    # answers with a plain bool, so the symbolic side needs `Eq` / `Ne`.
+
     def __eq__(self, other):
-        """Compare as noisy values, giving a `NoisyBool` rather than a plain `bool`."""
-        return self.bin_op(other, NoisyBool, op.eq)
+        """Whether the two true values are equal, as a `NoisyBool`.
+
+        The observation compares the observed numbers; the posterior gives the
+        probability that the true values coincide, as with the other
+        comparisons. Integers can coincide by chance, and so can floats with
+        point masses, such as `noisy_max(x, 0)`. Independent continuous values
+        are equal with probability zero, while a value always equals itself.
+
+        The comparison is exact, so rounding error counts as a difference:
+        `x.exp().log() == x` is false in many draws. To compare computed
+        floats, use a tolerance, as in `abs(x - y) < 1e-9`.
+
+        Because `==` does not return a plain `bool`, noisy values are
+        unhashable: they cannot be dictionary keys or set members.
+
+        Examples
+        --------
+        >>> from noisyvalue import NoisyInt, sample_noisy_values
+        >>> count = NoisyInt.binomial(2, 0.5, obs=1)
+        >>> count == 1
+        ~True
+        >>> batch = sample_noisy_values(count == 1, n=20000, rng=0)[0]
+        >>> round(float(batch.mean()), 1)
+        0.5
+        """
+        return self.bin_op(other, NoisyBool, op.eq, Eq)
 
     def __ne__(self, other):
-        return self.bin_op(other, NoisyBool, op.ne)
+        """Whether the two true values differ, as a `NoisyBool`.
+
+        The complement of `==`; see `__eq__` for how equality is decided.
+
+        Examples
+        --------
+        >>> from noisyvalue import NoisyInt
+        >>> NoisyInt.binomial(2, 0.5, obs=1) != 1
+        ~False
+        """
+        return self.bin_op(other, NoisyBool, op.ne, Ne)
 
     def guarded(self, guard, fallback=sp.nan):
         """Restrict this value to the event `guard`.

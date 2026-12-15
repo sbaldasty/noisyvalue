@@ -615,3 +615,59 @@ def test_noisy_min_and_noisy_max_mixing_ints_and_floats_gives_float():
 def test_constructor_draw_refuses_invalid_parameters(make):
     with pytest.raises(ValueError, match="cannot draw"):
         make()
+
+
+# ── equality ──────────────────────────────────────────────────────────────────
+
+def _probability(event):
+    return sample_noisy_values(event, n=100_000, rng=0)[0].draws.mean()
+
+
+def test_integer_equality_has_the_probability_of_coinciding():
+    count = NoisyInt.binomial(4, 0.5, obs=2)
+    other = NoisyInt.binomial(4, 0.5, obs=3)
+    pmf = scipy.stats.binom.pmf(np.arange(5), 4, 0.5)
+
+    assert bool(count == 2) and not bool(count != 2)
+    assert not bool(count == other) and bool(count != other)
+    assert _probability(count == 2) == pytest.approx(pmf[2], abs=0.01)
+    assert _probability(count != 2) == pytest.approx(1 - pmf[2], abs=0.01)
+    assert _probability(2 == count) == pytest.approx(pmf[2], abs=0.01)
+    assert _probability(count == other) == pytest.approx((pmf ** 2).sum(), abs=0.01)
+
+
+def test_equality_and_inequality_are_complementary_in_every_draw():
+    a = NoisyInt.discrete_gaussian(2, obs=0)
+    b = NoisyInt.discrete_gaussian(2, obs=1)
+    eq, ne, a_draws, b_draws = (
+        s.draws for s in sample_noisy_values(a == b, a != b, a, b, n=2_000, rng=0))
+    np.testing.assert_array_equal(eq, a_draws == b_draws)
+    np.testing.assert_array_equal(ne, ~eq)
+
+
+def test_equality_combines_with_boolean_connectives():
+    count = NoisyInt.binomial(2, 0.5, obs=1)
+    assert _probability((count == 0) | (count == 2)) == pytest.approx(0.5, abs=0.01)
+    assert _probability(~(count == 1)) == pytest.approx(0.5, abs=0.01)
+
+
+def test_float_equality_of_continuous_values_is_identity():
+    x = NoisyFloat.gaussian(0, 1, obs=1.0)
+    y = NoisyFloat.gaussian(0, 1, obs=1.0)
+    assert bool(x == y)                      # the observations agree ...
+    assert _probability(x == y) == 0.0       # ... but the true values do not
+    assert _probability(x != y) == 1.0
+    assert _probability(x == x) == 1.0
+    assert _probability(x != x) == 0.0
+
+
+def test_float_equality_sees_point_masses():
+    x = NoisyFloat.gaussian(0, 1, obs=1.0)
+    assert _probability(nv.noisy_max(x, 0.0) == 0) == pytest.approx(0.5, abs=0.01)
+
+
+def test_tolerance_absorbs_rounding_error_that_equality_does_not():
+    x = NoisyFloat.gaussian(0, 1, obs=1.0)
+    roundtrip = x.exp().log()
+    assert _probability(roundtrip == x) < 1.0
+    assert _probability(abs(roundtrip - x) < 1e-9) == 1.0
