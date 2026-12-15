@@ -17,6 +17,8 @@ from noisyvalue.graph import LatentNode
 from noisyvalue.graph import NoiseNode
 from noisyvalue.laws import DiscreteGaussian
 from noisyvalue.laws import DiscreteLaplace
+from noisyvalue.laws import Gaussian
+from noisyvalue.laws import Laplace
 
 
 _rng_factory = lambda: default_rng(42)
@@ -223,7 +225,7 @@ def test_draw_uses_root_node():
     noisy_float = NoisyFloat.draw(5.0, noise_source, rng=_rng_factory())
 
     assert isinstance(noisy_float._root, DerivedNode)
-    assert noisy_float._root.latent_symbols()
+    assert noise_source in noisy_float._root.closure()
 
 
 # ── NoisyFloat.gaussian ────────────────────────────────────────────────────────
@@ -731,3 +733,57 @@ def test_bool_has_no_ordering_or_hash():
         p < q
     with pytest.raises(TypeError, match="unhashable"):
         hash(p)
+
+
+# ── observe and draw ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("cls, law", [
+    (NoisyFloat, Gaussian), (NoisyFloat, Laplace), (NoisyFloat, DiscreteGaussian),
+    (NoisyInt, DiscreteGaussian), (NoisyInt, DiscreteLaplace),
+])
+def test_observe_centres_the_posterior_on_the_observation(cls, law):
+    x = cls.observe(72, law, scale=3)
+    draws = sample_noisy_values(x, n=50_000, rng=0)[0].draws
+    expected = law.sample(law.Params(loc=0, scale=3, low=-np.inf, high=np.inf),
+                          default_rng(1), size=(50_000,))
+    assert type(x) is cls and float(x) == 72
+    assert draws.mean() == pytest.approx(72, abs=0.1)
+    assert draws.std() == pytest.approx(expected.std(), rel=0.03)
+
+
+def test_observe_subtracts_the_noise():
+    # noise that is always positive means the true value is below the observation
+    x = NoisyFloat.observe(10.0, Gaussian, scale=1, loc=5, low=2)
+    draws = sample_noisy_values(x, n=20_000, rng=0)[0].draws
+    assert draws.max() <= 8
+    assert draws.mean() == pytest.approx(5, abs=0.05)
+
+
+def test_observe_accepts_a_noisy_scale():
+    scale = NoisyFloat.gaussian(3, 1, low=1, high=5, obs=3.0)
+    x = NoisyFloat.observe(10.0, Gaussian, scale=scale)
+    draws, scales = (s.draws for s in sample_noisy_values(x, scale, n=50_000, rng=0))
+    assert ((draws - 10) / scales).std() == pytest.approx(1, abs=0.02)
+    assert float(NoisyFloat.draw(10.0, Gaussian, scale=scale, rng=0)) != 10.0
+
+
+def test_draw_forwards_noise_parameters_and_seed():
+    a = NoisyInt.draw(50, DiscreteGaussian, scale=4, rng=3)
+    b = NoisyInt.draw(50, DiscreteGaussian, scale=4, rng=3)
+    assert type(a) is NoisyInt and int(a) == int(b)
+    draws = sample_noisy_values(a, n=20_000, rng=0)[0].draws
+    assert draws.mean() == pytest.approx(int(a), abs=0.2)
+
+
+@pytest.mark.parametrize("call, error", [
+    (lambda: NoisyInt.observe(72, Gaussian, scale=3), ValueError),
+    (lambda: NoisyInt.draw(72, Laplace, scale=3), ValueError),
+    (lambda: NoisyInt.observe(72.5, DiscreteGaussian, scale=3), ValueError),
+    (lambda: NoisyFloat.observe(72, "gaussian", scale=3), TypeError),
+    (lambda: NoisyFloat.observe(72, Gaussian), TypeError),
+    (lambda: NoisyFloat.observe(72, Gaussian, sigma=3), TypeError),
+    (lambda: NoisyFloat.observe(72, noise.gaussian(0, 1), scale=3), TypeError),
+])
+def test_observe_and_draw_refuse_bad_noise(call, error):
+    with pytest.raises(error):
+        call()

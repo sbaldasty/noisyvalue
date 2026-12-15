@@ -84,32 +84,39 @@ class SamplerInputs(NamedTuple):
     independent_noise: dict
 
 
+def _same_distribution(a, b):
+    return a.law is b.law and a.params.as_dict() == b.params.as_dict()
+
+
 def sampler_inputs_from_roots(roots):
     """Collect a `SamplerInputs` from the DAGs under `roots`.
 
     Walks the closure of every root node, so nodes shared between roots are
-    counted once.
+    counted once. Raises `ValueError` if two nodes claim one symbol but
+    describe different distributions.
     """
     all_thetas = set()
     all_eqns = set()
-    dependent_law_nodes = {}
-    all_nodes = {}
+    noise_nodes = {}
 
     for root in roots:
-        for node in root.closure():
-            all_nodes[node.expr] = node
         all_thetas |= root.latent_symbols()
         all_eqns.update(root.all_constraints())
         for node in root.closure():
-            if not isinstance(node, NoiseNode) or not node.deps:
+            if not isinstance(node, NoiseNode):
                 continue
-            dependent_law_nodes[node.expr] = node
+            known = noise_nodes.setdefault(node.expr, node)
+            if known is not node and not _same_distribution(known, node):
+                raise ValueError(
+                    f"Two versions of the random source {node.expr} are in use: "
+                    f"{known.law.describe(known.params)} and "
+                    f"{node.law.describe(node.params)}. This happens when data "
+                    "is read again after an assumption was made about it; use "
+                    "the values from one read, or `noisyvalue.copy` to keep "
+                    "them apart")
 
-    independent_noise = {
-        node.expr: node
-        for node in all_nodes.values()
-        if isinstance(node, NoiseNode) and not node.deps
-    }
+    dependent_law_nodes = {sym: n for sym, n in noise_nodes.items() if n.deps}
+    independent_noise = {sym: n for sym, n in noise_nodes.items() if not n.deps}
     independent_noise_symbols = set(independent_noise.keys())
     theta_eqns = filter_theta_equations(all_eqns, all_thetas, independent_noise_symbols)
 

@@ -25,7 +25,9 @@ def noisy_value_sampler(*vals):
     """Prepare a reusable joint sampler for one or more noisy values.
 
     The returned object caches symbolic setup work and can be reused for
-    repeated `sample_n` calls with different sample sizes or RNG seeds.
+    repeated `sample` calls with different sample sizes or RNG seeds. It is a
+    snapshot: assumptions made about the values afterwards (see
+    `noisyvalue.assume`) do not affect it, so prepare a new one to see them.
     """
     vals = util.as_nonempty_tuple(vals, NoisyValue)
     vals = consolidate(*vals)

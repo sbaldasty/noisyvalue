@@ -1,3 +1,4 @@
+import dataclasses
 import operator as op
 import sympy as sp
 import numpy as np
@@ -17,7 +18,6 @@ from sympy import sympify
 
 from . import util
 from .graph import DerivedNode
-from .graph import LatentNode
 from .graph import Node
 from .graph import NoiseNode
 from .laws import Binomial
@@ -25,6 +25,7 @@ from .laws import DiscreteGaussian
 from .laws import DiscreteLaplace
 from .laws import Gaussian
 from .laws import Laplace
+from .laws import Law
 from .laws import LocationScale
 
 
@@ -35,6 +36,24 @@ def _draw_one(law, params, rng):
     if np.isnan(value):
         raise ValueError(f"cannot draw from {law.describe(params)}")
     return value
+
+
+# What a law's parameters default to when noise is described by name.
+_NOISE_DEFAULTS = {"loc": 0, "low": -sp.oo, "high": sp.oo}
+
+
+def _noise_node(noise, params):
+    """The node for noise given as a law and its parameters, or as a node."""
+    if isinstance(noise, NoiseNode):
+        if params:
+            raise TypeError("A NoiseNode already has its parameters")
+        return noise
+    if not (isinstance(noise, type) and issubclass(noise, Law)):
+        raise TypeError(f"Expected a law such as Gaussian, got {noise!r}")
+    names = {f.name for f in dataclasses.fields(noise.Params)}
+    defaults = {k: v for k, v in _NOISE_DEFAULTS.items() if k in names}
+    params = {k: v._root if isinstance(v, NoisyValue) else v for k, v in params.items()}
+    return NoiseNode(noise, **{**defaults, **params})
 
 
 class NoisyValue:
@@ -103,50 +122,6 @@ class NoisyValue:
         return out_cls(obs_op(self._obs), root)
 
     @classmethod
-    def observe(cls, obs, noise_node):
-        """Interpret an existing observation as unknown true value plus noise.
-
-        The returned value's posterior treats `obs` as a realization of
-        `theta + noise`, where `theta` is a latent true value with a flat
-        prior and `noise` is described by `noise_node`.
-
-        Examples
-        --------
-        >>> from noisyvalue import NoisyFloat, sample_noisy_values
-        >>> noise = NoisyFloat.gaussian(0, 2, obs=0.0)._root
-        >>> theta = NoisyFloat.observe(5.0, noise)
-        >>> lo, hi = sample_noisy_values(theta, n=20000, rng=0)[0].credible_interval(0.95)
-        >>> round(float(lo), 1), round(float(hi), 1)
-        (1.1, 8.9)
-        """
-        theta_node = LatentNode()
-        theta = theta_node.expr
-        root = DerivedNode(
-            theta,
-            constraints=(theta + noise_node.expr - sympify(obs),),
-            deps=(theta_node, noise_node))
-        return cls(obs, root)
-
-    @classmethod
-    def draw(cls, true_value, noise_node, rng=None):
-        """Simulate an observation of `true_value` and interpret it via `observe`.
-
-        The observation is `true_value` plus a draw from `noise_node`, sampled
-        with `rng` (a seed or generator, as accepted by `util.generator`).
-
-        Examples
-        --------
-        >>> from noisyvalue import NoisyFloat
-        >>> noise = NoisyFloat.gaussian(0, 1, obs=0.0)._root
-        >>> NoisyFloat.draw(3.0, noise, rng=1)
-        ~3.345584192064786
-        """
-        rng = util.generator(rng)
-        noise = _draw_one(noise_node.law, noise_node.params, rng)
-        obs = sympify(true_value) + noise
-        return cls.observe(obs, noise_node)
-
-    @classmethod
     def lift(cls, value, accept=None):
         """Wrap a plain `value` as a constant of this class.
 
@@ -185,6 +160,53 @@ class NoisyNumber(NoisyValue):
     """
     def __init__(self, obs, root):
         super().__init__(obs, root)
+
+    @classmethod
+    def observe(cls, obs, noise, /, **params):
+        """A true value known only through the noisy number `obs`.
+
+        Says that `obs` is the true value plus a draw of `noise`, with nothing
+        else known about the true value (a flat prior). `noise` is a law such
+        as `Gaussian`, with its parameters by name; `loc` defaults to 0 and
+        the noise is unbounded unless `low` or `high` is given. Parameters may
+        themselves be noisy values. A `NoiseNode` is accepted in place of a
+        law and its parameters.
+
+        `low` and `high` here bound the *noise*. To bound the true value, use
+        `assume_between` afterwards.
+
+        Examples
+        --------
+        >>> from noisyvalue import Gaussian, NoisyFloat, sample_noisy_values
+        >>> x = NoisyFloat.observe(5.0, Gaussian, scale=2)
+        >>> x
+        ~5.0
+        >>> lo, hi = sample_noisy_values(x, n=20000, rng=0)[0].credible_interval(0.95)
+        >>> round(float(lo), 1), round(float(hi), 1)
+        (1.1, 8.9)
+        """
+        node = _noise_node(noise, params)
+        return cls(obs, DerivedNode(sympify(obs) - node.expr, deps=(node,)))
+
+    @classmethod
+    def draw(cls, true_value, noise, /, *, rng=None, **params):
+        """Simulate an observation of `true_value` and interpret it via `observe`.
+
+        The observation is `true_value` plus a draw of `noise`, which is given
+        as for `observe`. `rng` is a seed or generator, as accepted by
+        `util.generator`. The result does not remember `true_value`.
+
+        Examples
+        --------
+        >>> from noisyvalue import Gaussian, NoisyFloat
+        >>> NoisyFloat.draw(3.0, Gaussian, scale=1, rng=1)
+        ~3.345584192064786
+        """
+        node = _noise_node(noise, params)
+        concrete = node.params.replace(
+            **{k: v._obs for k, v in params.items() if isinstance(v, NoisyValue)})
+        noise = _draw_one(node.law, concrete, util.generator(rng))
+        return cls.observe(true_value + noise, node)
 
     def __abs__(self):
         return self.unary_op(type(self), abs, Abs)
@@ -388,6 +410,28 @@ class NoisyInt(NoisyNumber):
 
     def __index__(self):
         return self._obs
+
+    @classmethod
+    def observe(cls, obs, noise, /, **params):
+        """As `NoisyNumber.observe`, for an integer plus integer-valued noise.
+
+        Raises `ValueError` if `obs` is not a whole number or `noise` is a
+        continuous law; use `NoisyFloat` for those.
+
+        Examples
+        --------
+        >>> from noisyvalue import DiscreteGaussian, NoisyInt
+        >>> NoisyInt.observe(72, DiscreteGaussian, scale=3)
+        ~72
+        """
+        node = _noise_node(noise, params)
+        if not node.law.integer_valued:
+            raise ValueError(
+                f"{node.law.__name__} noise is not integer-valued; use a "
+                "discrete law, or NoisyFloat.observe")
+        if int(obs) != float(obs):
+            raise ValueError(f"Expected a whole number, got {obs}; use NoisyFloat.observe")
+        return super().observe(int(obs), node)
 
     @classmethod
     def binomial(cls, n, p, obs=None, rng=None):

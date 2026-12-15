@@ -97,9 +97,11 @@ class Censored(Params):
 class Law:
     """Base class for laws.  A law is used as a class, never instantiated:
     it holds no state, and its methods take the parameters as a `Params`
-    record of the type named by the law's `Params` attribute."""
+    record of the type named by the law's `Params` attribute.
+    `integer_valued` says whether every draw is a whole number."""
 
     Params = None
+    integer_valued = False
 
     @classmethod
     def sample(cls, params, rng, size=None):
@@ -217,6 +219,7 @@ class Laplace(Law):
 
 class Binomial(Law):
     Params = Trials
+    integer_valued = True
 
     @classmethod
     def sympy_rv(cls, params):
@@ -238,6 +241,8 @@ class TabulatedLattice(Law):
     `_pmf(params) -> (support, probabilities)`, both given floats; sampling
     and quantiles read that one table, so they are exact for the law as
     tabulated."""
+
+    integer_valued = True
 
     @classmethod
     def _valid(cls, params):

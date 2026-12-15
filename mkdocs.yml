@@ -32,6 +32,7 @@ nav:
   - Home: index.md
   - API reference:
       - Core types: api/core.md
+      - Assumptions: api/assume.md
       - Sampling: api/sample.md
       - Contingency tables: api/contingency.md
       - Arrays: api/array.md
