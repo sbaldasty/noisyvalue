@@ -98,7 +98,12 @@ class Law:
     """Base class for laws.  A law is used as a class, never instantiated:
     it holds no state, and its methods take the parameters as a `Params`
     record of the type named by the law's `Params` attribute.
-    `integer_valued` says whether every draw is a whole number."""
+    `integer_valued` says whether every draw is a whole number.
+
+    A law may also define `quantile(params, u)`, which plotting uses, and
+    `tabulate(params)`, returning consecutive integers and their
+    probabilities, which lets its values take part in `assume_sum` and the
+    like."""
 
     Params = None
     integer_valued = False
@@ -234,6 +239,11 @@ class Binomial(Law):
             np.where(valid, p, 0.5)), dtype=float)
         return np.where(valid, result, np.nan)
 
+    @classmethod
+    def tabulate(cls, params):
+        k = np.arange(int(params.trials) + 1)
+        return k, scipy.stats.binom.pmf(k, int(params.trials), params.prob)
+
 
 class TabulatedLattice(Law):
     """A law on the integer lattice given by a finite pmf table per
@@ -285,11 +295,15 @@ class TabulatedLattice(Law):
         return result.reshape(shape)
 
     @classmethod
-    def quantile(cls, params, u):
+    def tabulate(cls, params):
         params = params.map(float)
         if not cls._valid(params):
-            raise ValueError(f"cannot take quantiles of {cls.describe(params)}")
-        k, pmf = cls._pmf(params)
+            raise ValueError(f"cannot tabulate {cls.describe(params)}")
+        return cls._pmf(params)
+
+    @classmethod
+    def quantile(cls, params, u):
+        k, pmf = cls.tabulate(params)
         cdf = np.cumsum(pmf)
         u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
         idx = np.minimum(np.searchsorted(cdf, u), len(k) - 1)

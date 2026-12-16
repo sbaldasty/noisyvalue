@@ -1,3 +1,5 @@
+import itertools
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -6,7 +8,7 @@ import sympy as sp
 import noisyvalue as nv
 from noisyvalue import (
     DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace, NoisyFloat, NoisyInt,
-    assume_between, sample_noisy_values)
+    assume_between, assume_equal, assume_sum, sample_noisy_values)
 from noisyvalue.dataset import DiscreteGaussianFamily, DiscreteLaplaceFamily
 from noisyvalue.graph import NoiseNode
 from noisyvalue.pandas import NoisyIntArray
@@ -173,13 +175,15 @@ def _noisy_scale():
 
 
 @pytest.mark.parametrize("make, match", [
-    (lambda x: x + NoisyFloat.observe(1.0, Gaussian, scale=1), "several"),
+    (lambda x: x + NoisyFloat.observe(1.0, Gaussian, scale=1), "integer-valued"),
+    (lambda x: x * NoisyFloat.observe(1.0, Gaussian, scale=1), "nonlinear"),
+    (lambda x: x * x.exp(), "nonlinear"),
     (lambda x: x.exp(), "nonlinear"),
     (lambda x: x * x, "nonlinear"),
     (lambda x: x.round_nearest(), "nonlinear"),
     (lambda x: nv.noisy_max(x, 0), "nonlinear"),
     (lambda x: NoisyInt.binomial(10, 0.5, obs=4), "no bounds"),
-    (lambda x: _noisy_scale(), "other noisy values|several"),
+    (lambda x: _noisy_scale(), "other noisy values"),
 ])
 def test_unsupported_values_are_refused(make, match):
     x = NoisyFloat.observe(1.0, Gaussian, scale=1)
@@ -198,6 +202,313 @@ def test_unsupported_values_are_refused(make, match):
 def test_bad_arguments_are_refused(args, error):
     with pytest.raises(error):
         assume_between(*args)
+
+
+# ── assume_sum and assume_equal ───────────────────────────────────────────────
+
+def _observe(obs, scale=3, law=DiscreteGaussian):
+    return NoisyInt.observe(obs, law, scale=scale)
+
+
+_TREE = {"state": (24, 2), "c1": (12, 2), "c2": (9, 2),
+         "t11": (3, 3), "t12": (6, 3), "t21": (2, 3), "t22": (10, 3)}
+
+_TREE_FACTS = [
+    lambda v: assume_sum(v["c1"], [v["t11"], v["t12"]]),
+    lambda v: assume_sum(v["c2"], [v["t21"], v["t22"]]),
+    lambda v: assume_sum(v["state"], [v["c1"], v["c2"]]),
+    lambda v: assume_between(v["t21"], 0, 4),
+    lambda v: assume_between(v["c1"], 10),
+]
+
+
+def _enumerated_moments(law):
+    """Posterior mean and covariance of `_TREE` by summing over every case."""
+    def weight(name, x):
+        obs, scale = _TREE[name]
+        z = (x - obs) / scale
+        return np.exp(-0.5 * z ** 2 if law is DiscreteGaussian else -np.abs(z))
+
+    grid = np.arange(-18, 32)
+    a, b, c, d = np.meshgrid(grid, grid, grid, grid, indexing="ij", sparse=True)
+    x = {"state": a + b + c + d, "c1": a + b, "c2": c + d,
+         "t11": a, "t12": b, "t21": c, "t22": d}
+    w = 1.0
+    for name in _TREE:
+        w = w * weight(name, x[name])
+    w = w * ((c >= 0) & (c <= 4)) * (a + b >= 10)
+    w /= w.sum()
+    mean = np.array([(w * x[k]).sum() for k in _TREE])
+    cov = np.array([[(w * (x[p] - mean[i]) * (x[q] - mean[j])).sum()
+                     for j, q in enumerate(_TREE)] for i, p in enumerate(_TREE)])
+    return mean, cov
+
+
+@pytest.mark.parametrize("law", [DiscreteGaussian, DiscreteLaplace])
+def test_nested_sums_and_ranges_match_enumeration(law):
+    v = {k: _observe(obs, scale, law) for k, (obs, scale) in _TREE.items()}
+    earlier = 2 * v["t11"]
+    for fact in _TREE_FACTS:
+        fact(v)
+    draws = np.array(_draws(*v.values(), earlier, n=200_000))
+    state, c1, c2, t11, t12, t21, t22, twice = draws
+    np.testing.assert_array_equal(state, c1 + c2)
+    np.testing.assert_array_equal(c1, t11 + t12)
+    np.testing.assert_array_equal(c2, t21 + t22)
+    np.testing.assert_array_equal(twice, 2 * t11)
+    assert t21.min() == 0 and t21.max() == 4 and c1.min() == 10
+
+    mean, cov = _enumerated_moments(law)
+    np.testing.assert_allclose(draws[:7].mean(axis=1), mean, atol=0.03)
+    np.testing.assert_allclose(np.cov(draws[:7]), cov, atol=0.1)
+
+
+def test_order_of_assumptions_does_not_change_the_posterior():
+    def moments(order):
+        v = {k: _observe(*_TREE[k]) for k in _TREE}
+        for i in order:
+            _TREE_FACTS[i](v)
+        group = _source(v["state"]).group
+        # exact marginal of each member, from its solved table
+        return [belief.weights @ (belief.start + np.arange(len(belief.weights)))
+                for belief in (group.solve([_source(x).expr])._belief for x in v.values())]
+
+    expected = [(_enumerated_moments(DiscreteGaussian)[0])]
+    for order in itertools.permutations(range(5)):
+        noise_means = np.array(moments(order))          # value = obs - noise
+        obs = np.array([o for o, _ in _TREE.values()])
+        np.testing.assert_allclose(obs - noise_means, expected[0], atol=1e-6)
+
+
+def test_sampling_some_members_gives_the_same_posterior_as_sampling_all():
+    v = {k: _observe(*_TREE[k]) for k in _TREE}
+    for fact in _TREE_FACTS:
+        fact(v)
+    mean, cov = _enumerated_moments(DiscreteGaussian)
+    names = list(_TREE)
+    for pair in itertools.combinations(range(len(names)), 2):
+        draws = np.array(_draws(*(v[names[i]] for i in pair), n=50_000))
+        np.testing.assert_allclose(draws.mean(axis=1), mean[list(pair)], atol=0.06)
+        np.testing.assert_allclose(np.cov(draws)[0, 1], cov[pair], atol=0.15)
+
+
+def test_exact_total_over_nonnegative_parts():
+    parts = [_observe(n) for n in (1, -2, 4, 0, 3)]
+    for part in parts:
+        assume_between(part, 0)
+    assume_sum(4, parts)
+    draws = np.array(_draws(*parts))
+    assert np.all(draws.sum(axis=0) == 4) and draws.min() == 0
+
+
+def test_equality_combines_two_measurements():
+    a, b = _observe(70), _observe(76)
+    assume_equal(a, b)
+    a_draws, b_draws = _draws(a, b, n=100_000)
+    np.testing.assert_array_equal(a_draws, b_draws)
+    assert a_draws.mean() == pytest.approx(73, abs=0.05)
+    assert a_draws.std() == pytest.approx(3 / np.sqrt(2), abs=0.02)
+    assert (int(a), int(b)) == (70, 76)
+
+
+def test_equality_combines_different_laws():
+    a, b = _observe(5), _observe(9, scale=2, law=DiscreteLaplace)
+    assume_equal(a, b)
+    x = np.arange(-40, 60)
+    w = np.exp(-0.5 * ((x - 5) / 3) ** 2 - np.abs(x - 9) / 2)
+    assert _draws(a, n=100_000).mean() == pytest.approx(w @ x / w.sum(), abs=0.05)
+
+
+def test_equality_with_a_number_pins_the_value():
+    a = _observe(5)
+    assume_equal(a, 7)
+    assert np.all(_draws(a) == 7)
+    b = _observe(5)
+    assume_sum(12, [a, b])
+    assert np.all(_draws(b) == 5)
+
+
+def test_binomial_values_take_part_in_sums():
+    hits, misses = NoisyInt.binomial(6, 0.5, obs=3), NoisyInt.binomial(4, 0.5, obs=2)
+    assume_sum(5, [hits, misses])
+    # hypergeometric: 5 successes over 10 trials, 6 of them in the first group
+    draws = _draws(hits, n=100_000)
+    assert draws.mean() == pytest.approx(3.0, abs=0.02)
+    assert draws.var() == pytest.approx(5 * 0.6 * 0.4 * 5 / 9, abs=0.02)
+
+
+def test_range_over_a_difference_orders_two_values():
+    a, b = _observe(7), _observe(4)
+    unrestricted = np.array(_draws(a, b, n=400_000))
+    kept = unrestricted[:, unrestricted[0] <= unrestricted[1]]
+    assume_between(b - a, 0)
+    draws = np.array(_draws(a, b, n=100_000))
+    assert np.all(draws[0] <= draws[1])
+    np.testing.assert_allclose(draws.mean(axis=1), kept.mean(axis=1), atol=0.05)
+
+
+def test_ranges_over_one_sum_accumulate():
+    a, b = _observe(7), _observe(4)
+    assume_between(a + b, 5, 20)
+    assume_between(0 - a - b, -12, 0)
+    assert (_draws(a + b).min(), _draws(a + b).max()) == (5, 12)
+
+
+def test_a_value_drawn_around_a_tied_source_follows_it():
+    a, b = _observe(5), _observe(6)
+    for x in (a, b):
+        assume_between(x, 0)
+    successes = NoisyInt.binomial(a, 1.0, obs=5)
+    assume_sum(9, [a, b])
+    s, b_draws = _draws(successes, b)
+    assert np.all(s + b_draws == 9)
+
+
+def test_a_sum_with_a_vanishing_tail_is_still_exact():
+    # the two sides disagree by 25 standard errors
+    a, b = _observe(0, scale=2), _observe(70, scale=2)
+    assume_equal(a, b)
+    draws = _draws(a, n=50_000)
+    assert draws.mean() == pytest.approx(35, abs=0.05)
+    assert draws.std() == pytest.approx(np.sqrt(2), abs=0.03)
+
+
+def test_a_long_chain_of_equalities():
+    values = [_observe(5) for _ in range(1500)]
+    for x in values:
+        assert _source(x).group is None
+    from noisyvalue.groups import Fact, Group
+    facts = [Fact({_source(x).expr: 1, _source(y).expr: -1}, 0.0, 0.0)
+             for x, y in zip(values, values[1:])]
+    solved = Group([_source(x) for x in values], facts).solve()
+    draws = solved.draw(np.random.default_rng(0), 2_000)
+    assert len(draws) == 1500 and len({d.tobytes() for d in draws.values()}) == 1
+
+
+def test_repeating_an_assumption_changes_nothing():
+    a, b, total = _observe(5), _observe(6), _observe(14)
+    assume_sum(total, [a, b])
+    before = _draws(a)
+    assume_sum(total, [b, a])
+    assume_equal(a + b, total)
+    np.testing.assert_array_equal(_draws(a), before)
+
+
+def test_sums_already_true_by_construction_are_accepted():
+    a, b = _observe(5), _observe(6)
+    assume_sum(a + b, [a, b])
+    assert _source(a).group is None
+    assume_sum(5, [2, 3])
+    with pytest.raises(ValueError, match="differ by 1"):
+        assume_sum(6, [2, 3])
+    with pytest.raises(ValueError, match="differ by 1"):
+        assume_equal(a, a + 1)
+
+
+def test_linked_values_refuse_facts_that_close_a_loop():
+    table = [[_observe(5) for _ in range(2)] for _ in range(2)]
+    for row in table:
+        assume_sum(10, row)
+    assume_sum(10, [table[0][0], table[1][0]])
+    group = _source(table[0][0]).group
+    with pytest.raises(NotImplementedError, match="already linked"):
+        assume_sum(10, [table[0][1], table[1][1]])
+    assert _source(table[1][1]).group is group
+
+
+@pytest.mark.parametrize("assume, error, match", [
+    (lambda a, b, t: assume_equal(a, b + 5000), ValueError, "contradicts"),
+    (lambda a, b, t: assume_sum(a + 0.5, [b]), ValueError, "contradicts"),
+    (lambda a, b, t: assume_between(t, 100), ValueError, "contradicts"),
+    (lambda a, b, t: assume_sum(a, [b, b]), NotImplementedError, "more than others"),
+    (lambda a, b, t: assume_sum(a, [b * b]), NotImplementedError, "nonlinear"),
+    (lambda a, b, t: assume_sum(a, [NoisyFloat.observe(1.0, Gaussian, scale=1)]),
+     NotImplementedError, "integer-valued"),
+    (lambda a, b, t: assume_sum(a, [_noisy_scale()]), NotImplementedError, "other noisy values"),
+    (lambda a, b, t: assume_sum(a, []), ValueError, "at least one"),
+    (lambda a, b, t: assume_equal(a, b > 0), TypeError, "Expected a number"),
+])
+def test_refused_sums_change_nothing(assume, error, match):
+    a, b, t, u = _observe(5), _observe(6), _observe(7), _observe(8)
+    assume_equal(t, u)
+    before = [(_source(x).params, _source(x).group) for x in (a, b, t, u)]
+    with pytest.raises(error, match=match):
+        assume(a, b, t)
+    assert before == [(_source(x).params, _source(x).group) for x in (a, b, t, u)]
+
+
+def test_a_range_on_one_member_reaches_the_others():
+    a, b = _observe(5), _observe(6)
+    assume_sum(11, [a, b])
+    assume_between(a, 8)
+    assert _draws(b).max() == 3
+
+
+# ── groups elsewhere in the library ───────────────────────────────────────────
+
+def _tied_pair():
+    a, b = _observe(5), _observe(6)
+    assume_between(a, 0)
+    assume_sum(12, [a, b])
+    return a, b
+
+
+def test_copy_of_tied_values_is_tied_and_independent():
+    a, b = _tied_pair()
+    a2, b2 = nv.copy(a, b)
+    draws = _draws(a, b, a2, b2)
+    assert np.all(draws[2] + draws[3] == 12)
+    assert abs(np.corrcoef(draws[0], draws[2])[0, 1]) < 0.03
+    assume_between(a2, 9)
+    assert _draws(a).min() < 9
+
+
+def test_copy_of_one_tied_value_keeps_its_posterior():
+    a, b = _tied_pair()
+    alone = nv.copy(a)
+    assert _draws(alone, n=50_000).mean() == pytest.approx(_draws(a, n=50_000).mean(), abs=0.05)
+
+
+def test_tied_values_survive_saving_even_when_saved_alone(tmp_path):
+    a, b = _tied_pair()
+    nv.save(tmp_path / "both.json", (a, b))
+    a2, b2 = nv.load(tmp_path / "both.json")
+    x, y = _draws(a2, b2)
+    assert np.all(x + y == 12) and x.min() == 0
+
+    nv.save(tmp_path / "one.json", a)
+    alone = _draws(nv.load(tmp_path / "one.json"), n=50_000)
+    assert alone.mean() == pytest.approx(_draws(a, n=50_000).mean(), abs=0.05)
+
+
+def test_one_sided_facts_survive_saving(tmp_path):
+    a, b = _observe(7), _observe(4)
+    assume_between(b - a, 0)
+    nv.save(tmp_path / "x.json", (a, b))
+    x, y = _draws(*nv.load(tmp_path / "x.json"))
+    assert np.all(x <= y)
+
+
+def test_plotting_uses_the_joint_posterior_of_tied_values():
+    from noisyvalue.visual import _compute_posterior_quadrature_points
+    a, b = _tied_pair()
+    independent = _observe(0)
+    for value in (a, a - b, a + b, a - b + independent):
+        points, weights = _compute_posterior_quadrature_points(value)
+        draws = _draws(value, n=100_000)
+        mean = weights @ points
+        assert mean == pytest.approx(draws.mean(), abs=0.15)
+        assert np.sqrt(weights @ (points - mean) ** 2) == pytest.approx(draws.std(), abs=0.2)
+
+
+def test_rereading_a_member_of_a_group_is_refused():
+    read = lambda: DiscreteGaussianFamily().cell(3, 9.0, symbol="row")
+    other = _observe(5)
+    first, again = read(), read()
+    assume_sum(8, [first, other])
+    for pair in ((first, again), (other, again)):
+        with pytest.raises(ValueError, match="Two versions"):
+            sample_noisy_values(*pair)
 
 
 # ── copy ──────────────────────────────────────────────────────────────────────

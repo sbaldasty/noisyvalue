@@ -139,6 +139,7 @@ def consolidate(*values):
         for expr, node in symbol_to_node.items()
         if isinstance(node, NoiseNode)
         and not node.deps
+        and node.group is None
         and occurrences.get(expr, 0) == 1
         and expr not in law_param_symbols
     }

@@ -11,6 +11,7 @@ from sympy import Eq, Equality
 from sympy import sympify
 
 from .graph import NoiseNode
+from .groups import groups_of
 
 
 def solve_theta_substitutions(thetas, eqns):
@@ -75,7 +76,9 @@ class SamplerInputs(NamedTuple):
     - `law_nodes`: dependent noise nodes (those with `deps`), sorted by
       symbol name.
     - `independent_noise_symbols`: the symbols of noise nodes with no deps.
-    - `independent_noise`: the same noise nodes, keyed by their symbol.
+    - `independent_noise`: the same noise nodes, keyed by their symbol. Those
+      with a `group` are independent of everything but their group, and must be
+      drawn through it.
     """
     thetas: set
     theta_eqns: tuple
@@ -85,7 +88,19 @@ class SamplerInputs(NamedTuple):
 
 
 def _same_distribution(a, b):
-    return a.law is b.law and a.params.as_dict() == b.params.as_dict()
+    return (a.law is b.law and a.params.as_dict() == b.params.as_dict()
+            and a.group is b.group)
+
+
+def _register(node, known_nodes):
+    known = known_nodes.setdefault(node.expr, node)
+    if known is not node and not _same_distribution(known, node):
+        raise ValueError(
+            f"Two versions of the random source {node.expr} are in use: "
+            f"{known.law.describe(known.params)} and "
+            f"{node.law.describe(node.params)}. This happens when data is read "
+            "again after an assumption was made about it; use the values from "
+            "one read, or `noisyvalue.copy` to keep them apart")
 
 
 def sampler_inputs_from_roots(roots):
@@ -103,17 +118,14 @@ def sampler_inputs_from_roots(roots):
         all_thetas |= root.latent_symbols()
         all_eqns.update(root.all_constraints())
         for node in root.closure():
-            if not isinstance(node, NoiseNode):
-                continue
-            known = noise_nodes.setdefault(node.expr, node)
-            if known is not node and not _same_distribution(known, node):
-                raise ValueError(
-                    f"Two versions of the random source {node.expr} are in use: "
-                    f"{known.law.describe(known.params)} and "
-                    f"{node.law.describe(node.params)}. This happens when data "
-                    "is read again after an assumption was made about it; use "
-                    "the values from one read, or `noisyvalue.copy` to keep "
-                    "them apart")
+            if isinstance(node, NoiseNode):
+                _register(node, noise_nodes)
+
+    # Members that no root reaches still shape the posterior of those it does
+    everything = dict(noise_nodes)
+    for group in groups_of(noise_nodes.values()):
+        for node in group.nodes.values():
+            _register(node, everything)
 
     dependent_law_nodes = {sym: n for sym, n in noise_nodes.items() if n.deps}
     independent_noise = {sym: n for sym, n in noise_nodes.items() if not n.deps}

@@ -16,12 +16,16 @@ from .contingency import NoisyContingencyTable
 from .consolidate import consolidate
 from .core import NoisyFloat, NoisyInt, NoisyBool
 from .graph import DerivedNode, LatentNode, NoiseNode
+from .groups import Fact, Group, groups_of
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
 from .laws import GaussianCensored, LaplaceCensored
 from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
-VERSION = 8
+VERSION = 9
+
+# Version 9 added groups; a version 8 file is one without any.
+READABLE_VERSIONS = (8, 9)
 
 
 class Serializer:
@@ -683,6 +687,24 @@ def expr_from_dict(d, name_map):
     cls = serializer_for_tag(SympySerializer, tag)
     return cls.from_dict(d, name_map)
 
+def group_to_dict(group):
+    return {"facts": [
+        {
+            "terms": {str(symbol): sign for symbol, sign in fact.terms.items()},
+            "low": expr_to_dict(fact.low),
+            "high": expr_to_dict(fact.high),
+        }
+        for fact in group.facts]}
+
+def group_from_dict(d, built, name_map):
+    facts = [
+        Fact({name_map[name]: sign for name, sign in fact["terms"].items()},
+             float(expr_from_dict(fact["low"], name_map)),
+             float(expr_from_dict(fact["high"], name_map)))
+        for fact in d["facts"]]
+    members = {name for fact in d["facts"] for name in fact["terms"]}
+    return Group([built[name] for name in members], facts)
+
 def save(path, container):
     """Save a NoisyValue, ndarray of NoisyValues, or list/tuple of either to a JSON file."""
     serializer = serializer_for_obj(container, accept=ContainerSerializer)
@@ -696,10 +718,15 @@ def save(path, container):
             name = _node_name(node)
             if name not in nodes:
                 nodes[name] = node
+    groups = groups_of(nodes.values())
+    for group in groups:
+        for node in group.nodes.values():
+            nodes.setdefault(_node_name(node), node)
 
     doc = {
         "version": VERSION,
         "nodes": {name: node_to_dict(node) for name, node in nodes.items()},
+        "groups": [group_to_dict(group) for group in groups],
         "container": serializer.to_dict(container),
     }
     with open(path, "w") as f:
@@ -710,7 +737,7 @@ def load(path):
     """Load a container saved by save()."""
     with open(path) as f:
         doc = json.load(f)
-    if doc.get("version") != VERSION:
+    if doc.get("version") not in READABLE_VERSIONS:
         raise ValueError(f"Unsupported file version: {doc.get('version')!r}")
 
     nodes_dict = doc["nodes"]
@@ -738,5 +765,8 @@ def load(path):
         node = node_from_dict(nd, deps, name_map)
         name_map[old_name] = node.expr
         built[old_name] = node
+
+    for group in doc.get("groups", []):
+        group_from_dict(group, built, name_map).attach()
 
     return container_from_dict(ContainerSerializer, doc["container"], built)

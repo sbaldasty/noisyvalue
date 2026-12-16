@@ -1,0 +1,304 @@
+"""Random sources tied together by facts about their sums.
+
+Saying that a total equals the sum of its parts makes the sources beneath them
+dependent.  A `Group` records that: its members are noise nodes, each of which
+keeps its own law (what is known about that source alone), and its `Fact`s each
+bound a signed sum of members.  The joint posterior is the product of the laws,
+restricted to where every fact holds.  Nothing derived is stored, so the order
+in which facts and laws became known cannot matter.
+
+The posterior is solved exactly by message passing, which needs the group to be
+a tree: following facts from source to source never leads back to the start.
+`assume.py` refuses facts that would close a loop, such as the row *and* column
+totals of one table.
+
+One pass over the tree turns each subtree into a `Message`, a distribution over
+one source; a second pass draws from them.  What a message holds is the only
+thing that depends on the laws, so supporting another family of laws exactly
+means adding a `Message` class to `MESSAGE_KINDS`.
+"""
+
+from typing import NamedTuple
+
+import numpy as np
+
+from .graph import NoiseNode
+
+
+class Contradiction(ValueError):
+    """The facts of a group leave no possible value, or none whose probability
+    is large enough to compute."""
+
+
+class Fact:
+    """`low <= sum(sign * symbol) <= high`, over the symbols of noise nodes.
+
+    `terms` maps each symbol to a sign of 1 or -1.  `low` and `high` are plain
+    numbers, possibly infinite, and equal for an exact sum.
+    """
+
+    def __init__(self, terms, low, high):
+        self.terms = dict(terms)
+        self.low = low
+        self.high = high
+
+    def renamed(self, symbols):
+        return Fact({symbols[s]: sign for s, sign in self.terms.items()}, self.low, self.high)
+
+
+# ── messages ─────────────────────────────────────────────────────────────────
+
+class Message:
+    """A distribution over one source, or over a partial sum of sources."""
+
+    @classmethod
+    def accepts(cls, node):
+        """Whether the law of `node` can be represented exactly."""
+        raise NotImplementedError
+
+    @classmethod
+    def of(cls, node):
+        raise NotImplementedError
+
+    def negated(self):
+        raise NotImplementedError
+
+    def plus(self, other):
+        """The sum of two independent quantities."""
+        raise NotImplementedError
+
+    def given_sum(self, sign, other, low, high):
+        """This quantity `x`, given `low <= sign * x + other <= high`."""
+        raise NotImplementedError
+
+    def draw(self, u):
+        """Values at the quantiles `u`; uniform `u` gives random draws."""
+        raise NotImplementedError
+
+    def draw_between(self, low, high, u):
+        """As `draw`, restricted to `[low, high]`, which may vary per draw."""
+        raise NotImplementedError
+
+    def draw_part(self, rest, total, u):
+        """As `draw`, given that this plus the independent `rest` is `total`."""
+        raise NotImplementedError
+
+
+class Table(Message):
+    """Probabilities of the consecutive integers from `start`.
+
+    Serves any law with a `tabulate(params)` method returning its support and
+    probabilities, and is as exact as that table.
+    """
+
+    def __init__(self, start, weights):
+        nonzero = np.flatnonzero(weights)
+        total = weights.sum()
+        if nonzero.size == 0 or not np.isfinite(total):
+            raise Contradiction
+        first, last = nonzero[0], nonzero[-1]
+        self.start = int(start) + int(first)
+        self.weights = weights[first:last + 1] / total
+        # Accumulated from both ends, so neither tail is lost to rounding.
+        self._below = np.concatenate([[0.0], np.cumsum(self.weights)])
+        self._above = np.concatenate([np.cumsum(self.weights[::-1])[::-1], [0.0]])
+
+    @classmethod
+    def accepts(cls, node):
+        return hasattr(node.law, "tabulate")
+
+    @classmethod
+    def of(cls, node):
+        support, weights = node.law.tabulate(node.params.map(float))
+        return cls(support[0], weights)
+
+    def negated(self):
+        return Table(-(self.start + len(self.weights) - 1), self.weights[::-1])
+
+    def plus(self, other):
+        return Table(self.start + other.start, np.convolve(self.weights, other.weights))
+
+    def given_sum(self, sign, other, low, high):
+        x = self.start + np.arange(len(self.weights))
+        first, end = other._range(low - sign * x, high - sign * x)
+        if low == high:
+            padded = np.append(other.weights, 0.0)
+            mass = np.where(end > first, padded[first], 0.0)
+        else:
+            mass = np.where(
+                other._below[first] > 0.5,
+                other._above[first] - other._above[end],
+                other._below[end] - other._below[first])
+        return Table(self.start, self.weights * np.maximum(mass, 0.0))
+
+    def draw(self, u):
+        return self.draw_between(-np.inf, np.inf, u)
+
+    def draw_between(self, low, high, u):
+        first, end = self._range(low, high)
+        from_below = self._below[first] + u * (self._below[end] - self._below[first])
+        from_above = self._above[first] - u * (self._above[first] - self._above[end])
+        index = np.where(
+            self._below[first] > 0.5,
+            np.searchsorted(-self._above, -from_above, side="right") - 1,
+            np.searchsorted(self._below, from_below, side="right") - 1)
+        return self.start + np.clip(index, first, end - 1)
+
+    def draw_part(self, rest, total, u):
+        # One row of conditional probabilities per distinct total
+        totals, row = np.unique(np.asarray(total).astype(int), return_inverse=True)
+        other = totals[:, None] - self.start - np.arange(len(self.weights)) - rest.start
+        inside = (other >= 0) & (other < len(rest.weights))
+        joint = self.weights * np.where(
+            inside, rest.weights[np.clip(other, 0, len(rest.weights) - 1)], 0.0)
+        cdf = np.cumsum(joint, axis=1)
+        cdf /= cdf[:, -1:]
+        last = len(self.weights) - 1 - np.argmax(joint[:, ::-1] > 0, axis=1)
+        # Offsetting each row by its number makes one sorted array of them all
+        flat = (cdf + np.arange(len(totals))[:, None]).ravel()
+        index = np.searchsorted(flat, row + u, side="right") - row * len(self.weights)
+        return self.start + np.clip(index, 0, last[row])
+
+    def _range(self, low, high):
+        """Positions `[first, end)` of the integers in `[low, high]`."""
+        size = len(self.weights)
+        first = np.clip(np.ceil(np.asarray(low, dtype=float)) - self.start, 0, size)
+        end = np.clip(np.floor(np.asarray(high, dtype=float)) - self.start + 1, 0, size)
+        return first.astype(int), np.maximum(first, end).astype(int)
+
+
+# Tried in order; the first that accepts every member of a group is used.
+MESSAGE_KINDS = (Table,)
+
+
+# ── groups ───────────────────────────────────────────────────────────────────
+
+class Group:
+    """Noise nodes and the facts that tie them, forming a tree.
+
+    Never modified: a new fact makes a new group and points the members' `group`
+    at it.  The members' own parameters may change at any time, so a group is
+    solved afresh whenever its posterior is needed.
+    """
+
+    def __init__(self, nodes, facts):
+        self.nodes = {node.expr: node for node in nodes}
+        self.facts = tuple(facts)
+
+    def attach(self):
+        for node in self.nodes.values():
+            node.group = self
+
+    def solve(self, wanted=None):
+        """The joint posterior of the symbols `wanted` (default all).
+
+        Raises `Contradiction` if the facts cannot all hold, and
+        `NotImplementedError` if no kind of message suits every member.
+        """
+        kind = self._message_kind()
+        wanted = set(self.nodes if wanted is None else wanted)
+        root = min(wanted, key=str)
+
+        # Top-down: each fact with the member it was reached from
+        facts_at = {symbol: [] for symbol in self.nodes}
+        for fact in self.facts:
+            for symbol in fact.terms:
+                facts_at[symbol].append(fact)
+        reached = []
+        frontier = [(root, None)]
+        while frontier:
+            parent, via = frontier.pop()
+            for fact in facts_at[parent]:
+                if fact is via:
+                    continue
+                children = [symbol for symbol in fact.terms if symbol != parent]
+                reached.append((fact, parent, children))
+                frontier.extend((child, fact) for child in children)
+
+        # Bottom-up: fold each fact into the member it was reached from
+        beliefs = {symbol: kind.of(node) for symbol, node in self.nodes.items()}
+        steps = []
+        for fact, parent, children in reversed(reached):
+            # Parts are drawn last to first, so those nobody wants go first
+            # and need not be drawn at all.
+            children = sorted(children, key=lambda child: child in wanted)
+            parts = [beliefs[c] if fact.terms[c] > 0 else beliefs[c].negated()
+                     for c in children]
+            sums = [parts[0]]
+            for part in parts[1:]:
+                sums.append(sums[-1].plus(part))
+            beliefs[parent] = beliefs[parent].given_sum(
+                fact.terms[parent], sums[-1], fact.low, fact.high)
+            first_wanted = sum(child not in wanted for child in children)
+            if first_wanted < len(children):
+                steps.append(_Step(fact, parent, children, parts, sums, first_wanted))
+                wanted.add(parent)
+        return SolvedGroup(root, beliefs[root], steps[::-1])
+
+    def _message_kind(self):
+        for kind in MESSAGE_KINDS:
+            if all(kind.accepts(node) for node in self.nodes.values()):
+                return kind
+        laws = sorted({node.law.__name__ for node in self.nodes.values()})
+        raise NotImplementedError(
+            "Sums and equalities are only supported between values with "
+            f"integer-valued noise, not {', '.join(laws)}")
+
+
+class _Step(NamedTuple):
+    """Drawing the members of `fact` other than `parent`, given `parent`."""
+    fact: Fact
+    parent: object
+    children: list
+    parts: list        # signed messages, parallel to `children`
+    sums: list         # sums[i] is parts[0] + ... + parts[i]
+    first_wanted: int  # children before this one are not drawn
+
+
+class SolvedGroup:
+    """The joint posterior of some members of a group, ready to draw from.
+
+    Draws are a deterministic function of `dims` independent uniforms, so a
+    quadrature grid over the unit cube serves as well as random numbers.
+    """
+
+    def __init__(self, root, belief, steps):
+        self._root = root
+        self._belief = belief
+        self._steps = steps
+        self.dims = 1 + sum(
+            (step.fact.low != step.fact.high)
+            + len(step.children) - max(step.first_wanted, 1)
+            for step in steps)
+
+    def draw(self, rng, n):
+        """`n` joint draws, as a dict of float arrays by symbol."""
+        return self.transform(rng.random((self.dims, n)))
+
+    def transform(self, u):
+        """Values by symbol, for uniforms `u` of shape `(dims, n)`."""
+        u = iter(u)
+        values = {self._root: self._belief.draw(next(u))}
+        for step in self._steps:
+            fact = step.fact
+            offset = fact.terms[step.parent] * values[step.parent]
+            total = fact.low - offset
+            if fact.low != fact.high:
+                total = step.sums[-1].draw_between(total, fact.high - offset, next(u))
+            for i in range(len(step.children) - 1, step.first_wanted - 1, -1):
+                part = total
+                if i > 0:
+                    part = step.parts[i].draw_part(step.sums[i - 1], total, next(u))
+                values[step.children[i]] = fact.terms[step.children[i]] * part
+                total = total - part
+        # Adding 0.0 turns a negated zero back into plain zero
+        return {symbol: np.asarray(v, dtype=float) + 0.0 for symbol, v in values.items()}
+
+
+def groups_of(nodes):
+    """The distinct groups that any of `nodes` belong to."""
+    found = {}
+    for node in nodes:
+        if isinstance(node, NoiseNode) and node.group is not None:
+            found[id(node.group)] = node.group
+    return tuple(found.values())

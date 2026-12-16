@@ -8,6 +8,7 @@ from .latents import solve_theta_substitutions
 from .latents import sampler_inputs_from_roots
 from .consolidate import consolidate
 from .graph import topological_sort_law_nodes
+from .groups import groups_of
 
 
 def _cast_draws(arr, dtype):
@@ -61,13 +62,18 @@ class NoisyValueSampler:
         self._vals = tuple(vals)
         subs = dict(subs)
 
-        # Independent noise first (constant parameters), then dependent noise
-        # with every node after its parents.  Each node's parameters (latents
-        # substituted out) compile to a function of the symbols drawn before
-        # it, so one draw call per node covers all `n` samples.
-        noise_nodes = (tuple(independent_noise.values())
+        # Groups first, each drawn whole.  Then independent noise (constant
+        # parameters), then dependent noise with every node after its parents.
+        # Each node's parameters (latents substituted out) compile to a
+        # function of the symbols drawn before it, so one draw call per node
+        # covers all `n` samples.
+        grouped = [sym for sym, node in independent_noise.items() if node.group is not None]
+        self._groups = tuple(
+            group.solve([sym for sym in grouped if sym in group.nodes])
+            for group in groups_of(independent_noise.values()))
+        noise_nodes = (tuple(node for node in independent_noise.values() if node.group is None)
                        + topological_sort_law_nodes(law_nodes))
-        available = []
+        available = list(grouped)
         noise_entries = []
         for node in noise_nodes:
             syms = tuple(available)
@@ -91,6 +97,8 @@ class NoisyValueSampler:
             return tuple(SampleBatch(np.array([], dtype=dtype)) for dtype in dtypes)
 
         draws = {}
+        for group in self._groups:
+            draws.update(group.draw(rng, n))
         for node, syms, param_fns in self._noise_entries:
             args = tuple(draws[sym] for sym in syms)
             params = param_fns.map(lambda fn: fn(*args))

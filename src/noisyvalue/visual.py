@@ -1,9 +1,9 @@
-import itertools
 import numpy as np
 import sympy as sp
 
 from sympy.stats import quantile
 
+from .groups import groups_of
 from .latents import sampler_inputs_from_roots
 from .latents import solve_theta_substitutions
 
@@ -33,19 +33,19 @@ def _weighted_quantile(values, weights, q):
     return float(values[idx])
 
 
-def _quantile_nodes_for_law(law, params, quadrature_points, eps=1e-8):
+def _unit_interval_nodes(quadrature_points, eps=1e-8):
     nodes, weights = np.polynomial.legendre.leggauss(quadrature_points)
 
     # Map Gauss-Legendre nodes from [-1, 1] to [0, 1].
     u = 0.5 * (nodes + 1.0)
-    u = np.clip(u, eps, 1.0 - eps)
-    w = 0.5 * weights
+    return np.clip(u, eps, 1.0 - eps), 0.5 * weights
 
+
+def _quantile_nodes_for_law(law, params, u):
     # A law may supply its own closed-form quantile, for distributions
     # sympy cannot invert.
     if hasattr(law, "quantile"):
-        return (np.asarray(law.quantile(params, u), dtype=float),
-                np.asarray(w, dtype=float))
+        return np.asarray(law.quantile(params, u), dtype=float)
 
     qfun = quantile(law.sympy_rv(params))
     rv_values = []
@@ -58,7 +58,7 @@ def _quantile_nodes_for_law(law, params, quadrature_points, eps=1e-8):
                 "This method requires continuous distributions with numeric quantiles."
             ) from exc
 
-    return np.asarray(rv_values, dtype=float), np.asarray(w, dtype=float)
+    return np.asarray(rv_values, dtype=float)
 
 
 def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_grid_points=300000):
@@ -87,38 +87,43 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
         value = float(value_expr)
         return np.asarray([value], dtype=float), np.asarray([1.0], dtype=float)
 
-    total_points = quadrature_points ** len(integration_syms)
+    # One axis per independent symbol, and as many per group as it takes to
+    # draw the needed members jointly
+    plain_syms = [sym for sym in integration_syms if independent_noise[sym].group is None]
+    groups = [
+        group.solve([sym for sym in integration_syms if sym in group.nodes])
+        for group in groups_of(independent_noise[sym] for sym in integration_syms)]
+    n_axes = len(plain_syms) + sum(group.dims for group in groups)
+    total_points = quadrature_points ** n_axes
     if total_points > max_grid_points:
         raise ValueError(
             "Deterministic quadrature grid is too large for this expression. "
             f"Requested {total_points} points; lower quadrature_points or simplify expression."
         )
 
-    sym_to_nodes = {}
-    sym_to_weights = {}
-    for sym in integration_syms:
+    # Every grid point, as one position per axis
+    grid = np.indices((quadrature_points,) * n_axes).reshape(n_axes, -1)
+    u, u_weights = _unit_interval_nodes(quadrature_points)
+    point_weights = np.prod(u_weights[grid], axis=0)
+
+    sym_to_values = {}
+    for sym, positions in zip(plain_syms, grid):
         node = independent_noise[sym]
-        nodes, weights = _quantile_nodes_for_law(node.law, node.params, quadrature_points)
-        sym_to_nodes[sym] = nodes
-        sym_to_weights[sym] = weights
+        nodes = _quantile_nodes_for_law(node.law, node.params, u)
+        sym_to_values[sym] = nodes[positions]
+    axis = len(plain_syms)
+    for group in groups:
+        sym_to_values.update(group.transform(u[grid[axis:axis + group.dims]]))
+        axis += group.dims
 
     z_values = np.empty(total_points, dtype=float)
-    point_weights = np.empty(total_points, dtype=float)
-
-    point_index = 0
-    for combo in itertools.product(range(quadrature_points), repeat=len(integration_syms)):
-        draws = {}
-        weight = 1.0
-        for sym, idx in zip(integration_syms, combo):
-            draws[sym] = sym_to_nodes[sym][idx]
-            weight *= sym_to_weights[sym][idx]
+    for point_index in range(total_points):
+        draws = {sym: sym_to_values[sym][point_index] for sym in integration_syms}
 
         theta_values = {theta: float(rhs.subs(draws)) for theta, rhs in sol.items()}
         value = float(value_expr.subs(theta_values).subs(draws))
 
         z_values[point_index] = value
-        point_weights[point_index] = weight
-        point_index += 1
 
     weight_sum = float(np.sum(point_weights))
     if weight_sum <= 0.0 or not np.isfinite(weight_sum):

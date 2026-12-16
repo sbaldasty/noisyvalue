@@ -4,7 +4,7 @@ This library supports
 
 - The encapsulation of a nosiy observation and a symbolic representation of the posterior of its true value into a single object via `NoisyFloat`, `NoisyInt`, and `NoisyBool`
 - Composing such noisy values with standard arithmetic operations, comparisons, boolean connectives, allowing the observed result and the posterior to propagate in tandem
-- Building a noisy value from an observation and its noise (`NoisyInt.observe(72, DiscreteGaussian, scale=3)`), then adding what else is known about the true value (`assume_between(x, 0, 100)`)
+- Building a noisy value from an observation and its noise (`NoisyInt.observe(72, DiscreteGaussian, scale=3)`), then adding what else is known about the true values (`assume_between(x, 0, 100)`, `assume_sum(total, parts)`, `assume_equal(x, y)`)
 - Custom operations such as `noisy_min` and `noisy_max`
 - Noise sources that _depend on_ other noise sources; for instance `NoisyContingencyTable` can model **sampling uncertainty** over **differentially private** counts
 - Sampling of the symbolic posteriors to estimate credible intervals, etc.
