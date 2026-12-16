@@ -96,7 +96,7 @@ def test_integer_range_can_pin_a_value():
 
 
 def test_assuming_about_one_of_a_tied_pair_moves_the_other():
-    a, b = DiscreteGaussianFamily().pair(5, 6, 9.0, 12, True)
+    a, b = DiscreteGaussianFamily().pair(5, 6, 9.0, 12, (0, 0), (np.inf, np.inf))
     assume_between(a, 7)
     a_draws, b_draws = _draws(a, b)
     assert a_draws.min() == 7 and b_draws.max() == 5
@@ -584,3 +584,40 @@ def test_assumptions_survive_saving_and_loading(tmp_path):
     assert (_draws(loaded).min(), _draws(loaded).max()) == (0, 6)
     assume_between(loaded, 2)
     assert _draws(loaded).min() == 2
+
+
+# ── sums of many parts ───────────────────────────────────────────────────────
+
+def test_a_sum_of_many_parts_is_exact_far_from_what_was_observed():
+    # 400 parts must each drop by one sd: 20 sds of their sum, where its
+    # probability without reweighting is about 1e-87
+    parts = [NoisyInt.observe(60, DiscreteGaussian, scale=5) for _ in range(400)]
+    assume_sum(400 * 55, parts)
+    draws = np.array(_draws(*parts[:3], sum(parts[1:], parts[0]), n=4000))
+    assert np.all(draws[3] == 400 * 55)
+    assert draws[:3].mean(axis=1) == pytest.approx([55] * 3, abs=0.4)
+    assert draws[:3].std(axis=1) == pytest.approx([5 * np.sqrt(1 - 1 / 400)] * 3, abs=0.3)
+
+
+@pytest.mark.parametrize("total", [0, 1, 12, 23, 24])
+def test_a_total_at_the_very_end_of_what_is_possible(total):
+    parts = [NoisyInt.observe(o, DiscreteGaussian, scale=1) for o in (3, -4, 9)]
+    for part in parts:
+        assume_between(part, 0, 8)
+    assume_sum(total, parts)
+
+    points = np.array([p for p in itertools.product(range(9), repeat=3) if sum(p) == total])
+    weights = np.exp(-0.5 * ((points - (3, -4, 9)) ** 2).sum(axis=1))
+    expected = weights @ points / weights.sum()
+    draws = np.array(_draws(*parts))
+    assert np.all(draws.sum(axis=0) == total)
+    assert draws.mean(axis=1) == pytest.approx(expected, abs=0.03)
+
+
+def test_drawing_from_wide_tables_in_pieces_changes_nothing(monkeypatch):
+    from noisyvalue.groups import Table
+    parts = [NoisyInt.observe(o, DiscreteGaussian, scale=4) for o in (10, 20, 30, 40)]
+    assume_sum(105, parts)
+    whole = np.array(_draws(*parts, n=500))
+    monkeypatch.setattr(Table, "CHUNK", 1000)
+    np.testing.assert_array_equal(whole, _draws(*parts, n=500))

@@ -13,9 +13,11 @@ a tree: following facts from source to source never leads back to the start.
 totals of one table.
 
 One pass over the tree turns each subtree into a `Message`, a distribution over
-one source; a second pass draws from them.  What a message holds is the only
-thing that depends on the laws, so supporting another family of laws exactly
-means adding a `Message` class to `MESSAGE_KINDS`.
+one source; a second pass draws from them.  The parts of a sum are added in a
+balanced binary tree, which is what keeps sums of thousands of parts cheap.
+What a message holds is the only thing that depends on the laws, so supporting
+another family of laws exactly means adding a `Message` class to
+`MESSAGE_KINDS`.
 """
 
 from typing import NamedTuple
@@ -71,6 +73,15 @@ class Message:
         """This quantity `x`, given `low <= sign * x + other <= high`."""
         raise NotImplementedError
 
+    def tilted(self, slope):
+        """This distribution reweighted by `exp(slope * value)`."""
+        raise NotImplementedError
+
+    @property
+    def moments(self):
+        """The mean and variance."""
+        raise NotImplementedError
+
     def draw(self, u):
         """Values at the quantiles `u`; uniform `u` gives random draws."""
         raise NotImplementedError
@@ -91,9 +102,16 @@ class Table(Message):
     probabilities, and is as exact as that table.
     """
 
+    # Smaller probabilities are dropped.  The product of two kept ones is still
+    # an ordinary number; below about 1e-308 arithmetic is many times slower.
+    TINY = 1e-150
+
+    # Most table entries `draw_part` works on at once
+    CHUNK = 4_000_000
+
     def __init__(self, start, weights):
-        nonzero = np.flatnonzero(weights)
         total = weights.sum()
+        nonzero = np.flatnonzero(weights > self.TINY * total)
         if nonzero.size == 0 or not np.isfinite(total):
             raise Contradiction
         first, last = nonzero[0], nonzero[-1]
@@ -131,6 +149,20 @@ class Table(Message):
                 other._below[end] - other._below[first])
         return Table(self.start, self.weights * np.maximum(mass, 0.0))
 
+    def tilted(self, slope):
+        exponents = slope * np.arange(len(self.weights))
+        # Zero weights stay zero whatever their exponent
+        exponents -= exponents[self.weights > 0].max()
+        with np.errstate(over="ignore", invalid="ignore"):
+            weights = np.where(self.weights > 0, self.weights * np.exp(exponents), 0.0)
+        return Table(self.start, weights)
+
+    @property
+    def moments(self):
+        offset = np.arange(len(self.weights))
+        mean = self.weights @ offset
+        return self.start + mean, self.weights @ (offset - mean) ** 2
+
     def draw(self, u):
         return self.draw_between(-np.inf, np.inf, u)
 
@@ -147,10 +179,23 @@ class Table(Message):
     def draw_part(self, rest, total, u):
         # One row of conditional probabilities per distinct total
         totals, row = np.unique(np.asarray(total).astype(int), return_inverse=True)
+        order = np.argsort(row, kind="stable")
+        chunk = max(1, self.CHUNK // len(self.weights))
+        ends = np.searchsorted(row[order], np.arange(0, len(totals) + chunk, chunk))
+        result = np.empty(len(row), dtype=int)
+        for i, (first, end) in enumerate(zip(ends[:-1], ends[1:])):
+            draws = order[first:end]
+            result[draws] = self._draw_rows(
+                rest, totals[i * chunk:(i + 1) * chunk], row[draws] - i * chunk, u[draws])
+        return result
+
+    def _draw_rows(self, rest, totals, row, u):
         other = totals[:, None] - self.start - np.arange(len(self.weights)) - rest.start
         inside = (other >= 0) & (other < len(rest.weights))
         joint = self.weights * np.where(
             inside, rest.weights[np.clip(other, 0, len(rest.weights) - 1)], 0.0)
+        # Scaled first, as products of two small weights may be tiny
+        joint /= joint.max(axis=1, keepdims=True)
         cdf = np.cumsum(joint, axis=1)
         cdf /= cdf[:, -1:]
         last = len(self.weights) - 1 - np.argmax(joint[:, ::-1] > 0, axis=1)
@@ -219,19 +264,26 @@ class Group:
         beliefs = {symbol: kind.of(node) for symbol, node in self.nodes.items()}
         steps = []
         for fact, parent, children in reversed(reached):
-            # Parts are drawn last to first, so those nobody wants go first
-            # and need not be drawn at all.
-            children = sorted(children, key=lambda child: child in wanted)
             parts = [beliefs[c] if fact.terms[c] > 0 else beliefs[c].negated()
                      for c in children]
-            sums = [parts[0]]
-            for part in parts[1:]:
-                sums.append(sums[-1].plus(part))
-            beliefs[parent] = beliefs[parent].given_sum(
-                fact.terms[parent], sums[-1], fact.low, fact.high)
-            first_wanted = sum(child not in wanted for child in children)
-            if first_wanted < len(children):
-                steps.append(_Step(fact, parent, children, parts, sums, first_wanted))
+            sign = fact.terms[parent]
+            slope = 0.0
+            if fact.low == fact.high:
+                slope = _centring_tilt([*parts, _signed(beliefs[parent], sign)], fact.low)
+                if slope:
+                    parts = [part.tilted(slope) for part in parts]
+            # Parts nobody wants are summed on their own and never drawn
+            unwanted = [_Sum(m) for c, m in zip(children, parts) if c not in wanted]
+            drawn = [_Sum(m, c) for c, m in zip(children, parts) if c in wanted]
+            halves = [_add_up(side) for side in (unwanted, drawn) if side]
+            if unwanted:
+                halves[0] = _Sum(halves[0].message)
+            total = _add_up(halves)
+            # The tilt has to reach every term of the fact, the parent included
+            beliefs[parent] = _tilted(beliefs[parent], slope * sign).given_sum(
+                sign, total.message, fact.low, fact.high)
+            if drawn:
+                steps.append(_Step(fact, parent, total))
                 wanted.add(parent)
         return SolvedGroup(root, beliefs[root], steps[::-1])
 
@@ -245,14 +297,66 @@ class Group:
             f"integer-valued noise, not {', '.join(laws)}")
 
 
+class _Sum(NamedTuple):
+    """A node of the binary tree that adds up the parts of a fact."""
+    message: Message
+    symbol: object = None  # at a leaf, the member to draw, if it is wanted
+    halves: tuple = ()     # the two nodes this one is the sum of
+
+    @property
+    def splits(self):
+        return 1 + sum(half.splits for half in self.halves) if self.halves else 0
+
+
+def _add_up(sums):
+    if len(sums) == 1:
+        return sums[0]
+    middle = len(sums) // 2
+    left, right = _add_up(sums[:middle]), _add_up(sums[middle:])
+    return _Sum(left.message.plus(right.message), halves=(left, right))
+
+
+def _signed(message, sign):
+    return message if sign > 0 else message.negated()
+
+
+def _tilted(message, slope):
+    return message.tilted(slope) if slope else message
+
+
+def _centring_tilt(messages, total):
+    """A `slope` that makes `total` a typical sum once all are tilted by it.
+
+    Reweighting every term of a sum by `exp(slope * value)` multiplies the
+    joint probability by `exp(slope * total)`, a constant once the total is
+    known, so it changes nothing.  But it avoids computing with the far tail of
+    the sum, where the probabilities may be too small to represent.  Returns 0
+    when the total is typical already.
+    """
+    slope, limits = 0.0, [-np.inf, np.inf]
+    for _ in range(100):
+        moments = [_tilted(m, slope).moments for m in messages]
+        mean, variance = np.sum(moments, axis=0)
+        # Being within a few standard deviations is enough
+        if abs(total - mean) <= 4 * np.sqrt(variance):
+            break
+        # The mean grows with the slope: Newton's method, kept in bounds
+        limits[0 if mean < total else 1] = slope
+        step = (total - mean) / variance if variance > 0 else np.inf
+        if limits[0] < slope + step < limits[1]:
+            slope += step
+        elif np.isfinite(limits).all():
+            slope = np.mean(limits)
+        else:
+            break  # no slope can reach this total
+    return slope
+
+
 class _Step(NamedTuple):
-    """Drawing the members of `fact` other than `parent`, given `parent`."""
+    """Drawing the wanted members of `fact` other than `parent`, given it."""
     fact: Fact
     parent: object
-    children: list
-    parts: list        # signed messages, parallel to `children`
-    sums: list         # sums[i] is parts[0] + ... + parts[i]
-    first_wanted: int  # children before this one are not drawn
+    total: _Sum
 
 
 class SolvedGroup:
@@ -267,9 +371,7 @@ class SolvedGroup:
         self._belief = belief
         self._steps = steps
         self.dims = 1 + sum(
-            (step.fact.low != step.fact.high)
-            + len(step.children) - max(step.first_wanted, 1)
-            for step in steps)
+            (step.fact.low != step.fact.high) + step.total.splits for step in steps)
 
     def draw(self, rng, n):
         """`n` joint draws, as a dict of float arrays by symbol."""
@@ -284,13 +386,16 @@ class SolvedGroup:
             offset = fact.terms[step.parent] * values[step.parent]
             total = fact.low - offset
             if fact.low != fact.high:
-                total = step.sums[-1].draw_between(total, fact.high - offset, next(u))
-            for i in range(len(step.children) - 1, step.first_wanted - 1, -1):
-                part = total
-                if i > 0:
-                    part = step.parts[i].draw_part(step.sums[i - 1], total, next(u))
-                values[step.children[i]] = fact.terms[step.children[i]] * part
-                total = total - part
+                total = step.total.message.draw_between(total, fact.high - offset, next(u))
+            pending = [(step.total, total)]
+            while pending:
+                node, total = pending.pop()
+                if node.halves:
+                    left, right = node.halves
+                    part = right.message.draw_part(left.message, total, next(u))
+                    pending += (left, total - part), (right, part)
+                elif node.symbol is not None:
+                    values[node.symbol] = fact.terms[node.symbol] * total
         # Adding 0.0 turns a negated zero back into plain zero
         return {symbol: np.asarray(v, dtype=float) + 0.0 for symbol, v in values.items()}
 

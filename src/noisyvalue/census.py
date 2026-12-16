@@ -1188,9 +1188,9 @@ def dhc_queries():
 # cells marginalized over relgq/hispanic/cenrace, and empirically that sum's
 # posterior comes out nowhere near its own observed value (off by
 # thousands, in either direction depending on `nonnegative`) -- most of
-# those cells fall in PL94 constraint blocks with 3+ still-free cells, where
-# the block total is only an upper bound and each cell is otherwise modeled
-# independently, so summing thousands of them doesn't average out the way a
+# those cells fall in PL94 constraint blocks of many nearly empty cells, where
+# the block total is kept only as an upper bound (see `dataset.ExactTotal`) and
+# each cell is otherwise modeled independently, so summing thousands of them doesn't average out the way a
 # tight joint reconstruction would. There is no other DHC query with
 # single-year age resolution, so these three rows have no reliable
 # reconstruction from the NMF at all right now.
@@ -1226,7 +1226,7 @@ _P12_UNSUPPORTED_REASON = (
     "\"detailed\" query has single-year age resolution, and summing the "
     "thousands of detailed cells this bucket marginalizes over produces a "
     "posterior far from its own observed value (most of those cells fall "
-    "in PL94 constraint blocks with 3+ free cells, where the block total "
+    "in PL94 constraint blocks of many nearly empty cells, where the block total "
     "is only an upper bound rather than a tight joint constraint -- see "
     "dhc_table_variables()'s docstring)"
 )

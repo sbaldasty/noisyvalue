@@ -35,7 +35,7 @@ from .evidence import BoundedHistogram, Evidence, ExactHistogram, Region
 from .evidence import ZeroRegion, marginal_coarsening
 from .partition import JoinBlock, Partition
 from .solve import BlockStrategy, BoundOnly, DiscreteGaussianFamily
-from .solve import DiscreteLaplaceFamily, NoiseFamily
+from .solve import DiscreteLaplaceFamily, ExactTotal, NoiseFamily
 from .solve import exact_count, solve
 from .view import View
 
@@ -50,6 +50,6 @@ __all__ = [x.__name__ for x in [
     marginal_coarsening,
     # solving
     NoiseFamily, DiscreteGaussianFamily, DiscreteLaplaceFamily,
-    BlockStrategy, BoundOnly, solve, exact_count,
+    BlockStrategy, BoundOnly, ExactTotal, solve, exact_count,
     # views
     View]]

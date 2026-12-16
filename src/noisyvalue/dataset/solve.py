@@ -15,14 +15,12 @@ The ladder, for a block of cells whose total the evidence pins exactly:
 | total is 0 | all pinned to zero |
 | 1 | point mass at the block total |
 | 2 | the family's conditional pair -- closed form, stays anti-correlated |
-| 3 or more | `strategy`, which by default keeps the total as an upper bound |
+| 3 or more | `strategy`, which by default is `ExactTotal` |
 
-The last row is the one worth replacing.  The exact conditional there is a
-discrete Gaussian restricted to a lattice hyperplane, which does not factor
-into per-cell distributions the node graph can sample independently; a lattice
-sampler or MCMC dropped in as a `BlockStrategy` would improve every dataset
-that declares this family at once.  Until then the weakening is a named,
-reported decision (`View.unused_evidence`) rather than a silent one.
+`ExactTotal` ties the cells with `assume_sum`, so they add up to the total in
+every draw.  It declines blocks where that would do more harm than good (see
+the class), and then the total is kept as an upper bound on each cell.  Such a
+weakening is reported (`View.unused_evidence`), never silent.
 """
 
 import math
@@ -30,6 +28,7 @@ import math
 import numpy as np
 import sympy as sp
 
+from ..assume import assume_sum
 from ..core import NoisyInt
 from ..graph import DerivedNode
 from ..graph import NoiseNode
@@ -67,8 +66,20 @@ class NoiseFamily:
         """
         raise NotImplementedError
 
-    def pair(self, obs_a, obs_b, variance, total, nonnegative):
-        """Two cells conditioned on their exact sum, or None if no closed form."""
+    def pair(self, obs_a, obs_b, variance, total, lo, hi):
+        """Two cells conditioned on their exact sum, or None if no closed form.
+
+        `lo` and `hi` hold the bounds of each cell, possibly infinite.
+        """
+        return None
+
+    def expected_total(self, obs, variance, lo, hi, tilt):
+        """The mean sum of independent cells, each with its posterior on
+        `[lo, hi]` reweighted by `exp(tilt * true value)`.
+
+        This is how a known total acts on its cells: it amounts to the tilt at
+        which this mean equals the total.  Returns None if not supported.
+        """
         return None
 
 
@@ -131,6 +142,16 @@ class LatticeFamily(NoiseFamily):
             hi = None
         return lo, hi
 
+    def expected_total(self, obs, variance, lo, hi, tilt):
+        scale = self.scale_from_variance(float(variance))
+        obs, lo, hi = (np.asarray(a, dtype=float)[:, None] for a in (obs, lo, hi))
+        width = self.law_cls.grid_width(scale)
+        true = np.clip(obs, lo, hi) + np.arange(-width, width + 1)
+        log_pmf = self.law_cls.log_density(true, obs, scale) + tilt * (true - obs)
+        log_pmf = np.where((true >= lo) & (true <= hi), log_pmf, -np.inf)
+        pmf = np.exp(log_pmf - log_pmf.max(axis=1, keepdims=True))
+        return float(np.sum((pmf * true).sum(axis=1) / pmf.sum(axis=1)))
+
     def suppressed(self, threshold, variance, lo=0, hi=None, symbol=None):
         """Flat-prior posterior for a cell whose noisy count stayed *below*
         `threshold` -- the information carried by a row's absence from a
@@ -165,7 +186,7 @@ class DiscreteGaussianFamily(LatticeFamily):
     def scale_from_variance(self, variance):
         return math.sqrt(float(variance))
 
-    def pair(self, obs_a, obs_b, variance, total, nonnegative):
+    def pair(self, obs_a, obs_b, variance, total, lo, hi):
         """Closed form for two cells with a known exact sum.
 
         With independent measurements obs_a = a + e1 and obs_b = b + e2 (equal
@@ -178,8 +199,12 @@ class DiscreteGaussianFamily(LatticeFamily):
         obs_a, obs_b, total = int(obs_a), int(obs_b), int(total)
         scale = sp.sqrt(sp.Float(float(variance)) / 2)
         delta = sp.Rational(obs_a + obs_b - total, 2)
-        low = sp.Integer(obs_a - total) if nonnegative else -sp.oo
-        high = sp.Integer(obs_a) if nonnegative else sp.oo
+        # b = total - a, so each bound on b is also one on a
+        a_lo, a_hi = max(lo[0], total - hi[1]), min(hi[0], total - lo[1])
+        if a_lo > a_hi:
+            return None
+        low = sp.Integer(obs_a - int(a_hi)) if math.isfinite(a_hi) else -sp.oo
+        high = sp.Integer(obs_a - int(a_lo)) if math.isfinite(a_lo) else sp.oo
         node = NoiseNode(DiscreteGaussian, loc=delta, scale=scale, low=low, high=high)
         a_root = DerivedNode(sp.Integer(obs_a) - node.expr, deps=(node,))
         b_root = DerivedNode(sp.Integer(total) - a_root.expr, deps=(a_root,))
@@ -196,8 +221,8 @@ class DiscreteLaplaceFamily(LatticeFamily):
     conversions are exact inverses.  There is no `pair` closed form: two
     geometric-noised cells conditioned on their exact sum follow a
     piecewise-geometric law that is not again a lattice location-scale
-    family, so exact totals over pairs fall through to the block strategy
-    like any larger block.
+    family, so exact totals over pairs go to the block strategy like any
+    larger block.
     """
 
     name = "discrete laplace"
@@ -219,7 +244,7 @@ class DiscreteLaplaceFamily(LatticeFamily):
         return -1.0 / math.log(p)
 
 
-# ── strategies for blocks of three or more ───────────────────────────────────
+# ── strategies for larger blocks ─────────────────────────────────────────────
 
 class BlockStrategy:
     """What to do with an exact block total the closed forms cannot use."""
@@ -227,17 +252,79 @@ class BlockStrategy:
     name = "abstract"
 
     def build(self, family, obs, variance, total, lo, hi, nonnegative):
-        """Return {position within the block: NoisyInt}, or None to weaken."""
+        """Return {position within the block: NoisyInt}, or None to weaken.
+
+        Every cell must be included, and must respect its `lo` and `hi`, which
+        may be infinite.
+        """
         raise NotImplementedError
 
 
 class BoundOnly(BlockStrategy):
-    """Keep the block total as an upper bound and say so.  The default."""
+    """Keep the block total as an upper bound and say so."""
 
     name = "bound only"
 
     def build(self, family, obs, variance, total, lo, hi, nonnegative):
         return None
+
+
+class ExactTotal(BlockStrategy):
+    """Tie the cells so that they add up to the total.  The default.
+
+    The joint posterior is exact for the flat prior, but a flat prior over
+    hundreds of cells sharing a small total is a strong claim: it says that
+    nearly all of them are nearly empty.  It then overrules the measurement of
+    a cell that really is large.  In simulated Census blocks of that kind, 95%
+    intervals covered such cells less than half the time, against 97% with the
+    total as a bound.
+
+    The harm follows the *pull*, the number of noise standard deviations by
+    which the total shifts each measurement.  A block is declined when its pull
+    exceeds `max_pull`, unless it has no more than `small` cells, where the
+    same simulations found no harm.  At the default limits coverage of every
+    size of cell stayed at 92% or more.
+
+    Declined blocks keep good intervals for single cells, but sums of many of
+    their cells come out far too high.  If sums are what you need, pass
+    `max_pull=math.inf`.
+    """
+
+    name = "exact total"
+
+    def __init__(self, max_pull=1.0, small=8):
+        self.max_pull = max_pull
+        self.small = small
+
+    def build(self, family, obs, variance, total, lo, hi, nonnegative):
+        hi = np.minimum(hi, total) if nonnegative else hi
+        if np.any(lo > hi) or not np.sum(lo) <= total <= np.sum(hi):
+            return None
+        if len(obs) > self.small and not self._pulls_gently(
+                family, obs, variance, total, lo, hi):
+            return None
+        cells = [
+            family.cell(o, variance, lo=_finite(l), hi=_finite(h))
+            for o, l, h in zip(obs, lo, hi)]
+        try:
+            assume_sum(total, cells)
+        except (ValueError, NotImplementedError):
+            # A total too unlikely to compute, or a law that cannot be tied
+            return None
+        return dict(enumerate(cells))
+
+    def _pulls_gently(self, family, obs, variance, total, lo, hi):
+        if self.max_pull == math.inf:
+            return True
+        # A tilt of t shifts a measurement by t * variance
+        tilt = self.max_pull / math.sqrt(variance)
+        ends = [family.expected_total(obs, variance, lo, hi, t) for t in (-tilt, tilt)]
+        return None not in ends and ends[0] <= total <= ends[1]
+
+
+def _finite(bound):
+    """A bound as `NoiseFamily.cell` takes it, None for an infinite one."""
+    return int(bound) if math.isfinite(bound) else None
 
 
 # ── the solver ───────────────────────────────────────────────────────────────
@@ -269,7 +356,7 @@ def solve(measurement, values, variance, evidence=(), *, nonnegative=True,
           family=None, strategy=None):
     """Reconcile one measured array with the evidence bearing on it."""
     family = family or DiscreteGaussianFamily()
-    strategy = strategy or BoundOnly()
+    strategy = strategy or ExactTotal()
     binnings = measurement.binnings
     shape = measurement.shape
 
@@ -285,6 +372,9 @@ def solve(measurement, values, variance, evidence=(), *, nonnegative=True,
     for item in evidence:
         if isinstance(item, ZeroRegion):
             _apply_zeros(resolution, item, binnings)
+    # Bounds that meet leave nothing to estimate
+    met = np.isnan(resolution.exact) & (resolution.lo == resolution.hi)
+    resolution.exact[met] = resolution.lo[met]
     for item in evidence:
         if isinstance(item, ExactHistogram):
             _apply_totals(resolution, item, binnings, values, variance,
@@ -346,20 +436,15 @@ def _apply_totals(resolution, item, binnings, values, variance, family, strategy
             exact[free] = 0.0
         elif free.size == 1:
             exact[free[0]] = remaining
-        elif free.size == 2:
-            first, second = (int(cell) for cell in free)
-            built = family.pair(int(values[first]), int(values[second]),
-                                variance, remaining, nonnegative)
-            if built is None:
-                _weaken(resolution, block, free, hi, remaining,
-                        f"{family.name} has no closed form for a pair")
-            else:
-                resolution.prebuilt[first], resolution.prebuilt[second] = built
-                tied.update((first, second))
         else:
-            built = strategy.build(
-                family, [int(values[int(c)]) for c in free], variance,
-                remaining, lo[free], hi[free], nonnegative)
+            obs = [int(values[cell]) for cell in free]
+            built = None
+            if free.size == 2:
+                pair = family.pair(*obs, variance, remaining, lo[free], hi[free])
+                built = None if pair is None else dict(enumerate(pair))
+            if built is None:
+                built = strategy.build(
+                    family, obs, variance, remaining, lo[free], hi[free], nonnegative)
             if built is None:
                 _weaken(resolution, block, free, hi, remaining,
                         f"block of {free.size} free cells; strategy is "

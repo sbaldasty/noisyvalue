@@ -196,13 +196,11 @@ dataset:
 | total is 0 | all pinned to zero |
 | 1 | point mass at the block total |
 | 2 | `_conditioned_pair` — closed form, stays anti-correlated |
-| 3 or more | block total kept as an upper bound only |
+| 3 or more | cells tied so they add up to the total, unless that would overrule the measurements |
 
-Making the last row a **pluggable strategy** is the payoff: the exact
-conditional there is a discrete Gaussian on a lattice hyperplane, and swapping
-in a lattice sampler or MCMC later would improve every dataset at once. Today
-the constraint is silently weakened to a bound; that should become a named,
-reportable decision rather than an implementation detail.
+The last row is a **pluggable strategy**. The default, `ExactTotal`, is
+described under "What was built"; `BoundOnly` keeps the total only as an upper
+bound on each cell. Whenever a total is weakened to a bound, the view reports it.
 
 The block partition itself comes from the join described in section A2, so the
 solver is generic in both the query binning and the constraint binning. Two
@@ -380,10 +378,20 @@ Two deliberate behavioural differences:
   measurements in the three Census products name identical cells, so within
   these datasets the policy never actually has to choose; it is tested
   directly in `test_dataset.py`.
-- **A real construction for blocks of three or more.** `BoundOnly` is still
-  the default and still the honest answer; what changed is that it is now a
-  named `BlockStrategy` a lattice sampler can replace, and the weakening is
-  reported per block rather than passed over.
+- **Sparse blocks.** `ExactTotal` ties the cells of a block with `assume_sum`,
+  which gives their exact joint posterior, but it declines most blocks of the
+  detailed queries. Those have hundreds of cells sharing a total that may be
+  below ten, and there the flat prior does harm: it says nearly every cell is
+  nearly empty, and overrules the measurement of one that is not. In a
+  simulation with truths shaped like the national counts, imposing the total on
+  such blocks cut the error of a sum over half a block from about 800 to 11, but
+  cut the coverage of 95% intervals for cells larger than two noise sds from 97%
+  to 44%. The *pull* (by how many noise sds the total shifts each measurement)
+  predicts this: up to 1, coverage stayed at 92% or more for cells of every
+  size, and above 2 it collapsed, except in blocks of at most 8 cells. Those are
+  the default limits. `strategy=ExactTotal(max_pull=math.inf)` imposes every
+  total, for when only sums matter. Doing well at both needs a prior that
+  expects a few large cells among many empty ones.
 - **Keyed node naming.** `Name.fresh()` is untouched, so a view is not yet
   reproducibly serializable. Section D's claim that "`io.py` already
   serializes node graphs, so views are serializable in principle" is in any

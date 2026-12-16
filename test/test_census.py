@@ -20,7 +20,7 @@ import sympy as sp
 from noisyvalue import census
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
-from noisyvalue.dataset import GeographyUnavailable
+from noisyvalue.dataset import BoundOnly, GeographyUnavailable
 from noisyvalue.graph import NoiseNode
 from noisyvalue.laws import DiscreteGaussian
 from sympy import oo
@@ -471,14 +471,22 @@ def test_a_zero_pl94_block_empties_every_cell_it_covers(dhc_root):
     assert any(sample_noisy_values(v, n=50, rng=5)[0].draws.std() > 0 for v in other)
 
 
-def test_blocks_of_three_or_more_keep_the_total_only_as_a_bound(dhc_root):
+def test_blocks_of_three_or_more_add_up_to_the_pl94_total(dhc_root):
     view = _view(census.dhc_2020, dhc_root)
     df = view.query("sex*age_18_64_116")
     # six cells (2 sexes x 3 age groups) against a PL94 invariant that only
-    # resolves under-18 vs voting-age: three free cells per block
-    draws = [sample_noisy_values(v, n=400, rng=4)[0].draws for v in df["value"]]
-    assert all(d.std() > 0 for d in draws)
-    assert all(d.max() <= 1000 for d in draws)
+    # resolves under-18 vs voting-age: four free cells share the 800 adults
+    draws = np.array([s.draws for s in sample_noisy_values(*df["value"], n=400, rng=4)])
+    assert np.all(draws.std(axis=1) > 0)
+    assert np.all(draws.sum(axis=0) == 1000)
+    assert view.unused_evidence().empty
+
+
+def test_the_pl94_total_can_be_kept_only_as_a_bound(dhc_root):
+    view = _view(census.dhc_2020, dhc_root, strategy=BoundOnly())
+    df = view.query("sex*age_18_64_116")
+    draws = np.array([s.draws for s in sample_noisy_values(*df["value"], n=400, rng=4)])
+    assert draws.max() <= 800 and np.ptp(draws.sum(axis=0)) > 0
 
     report = view.unused_evidence()
     weakened = report[report["kind"].str.startswith("exact total")]

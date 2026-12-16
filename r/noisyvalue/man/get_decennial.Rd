@@ -63,8 +63,8 @@ and 22 to 24 years. Those six have no reliable NMF reconstruction: the
 only query with single-year age resolution is \code{"detailed"}, and summing
 the ~5,000 detailed cells one of these buckets marginalizes over
 produces a posterior far from its own observed value (most of those
-cells fall in PL94 constraint blocks with 3+ still-free cells, where the
-block total is only an upper bound rather than a tight joint
+cells fall in PL94 constraint blocks of many nearly empty cells, where
+the block total is only an upper bound rather than a tight joint
 constraint).
 Every other P12 code checks out: its reconstruction's credible interval
 sits tightly around its own observed value, as expected.

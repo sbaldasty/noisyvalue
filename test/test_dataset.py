@@ -4,6 +4,9 @@ Nothing here touches a dataset.  The Census products built on this are
 exercised in test_nmf.py.
 """
 
+import itertools
+import math
+
 import numpy as np
 import pytest
 
@@ -16,6 +19,7 @@ from noisyvalue.dataset import (
     DiscreteGaussianFamily,
     DiscreteLaplaceFamily,
     ExactHistogram,
+    ExactTotal,
     GeoLevel,
     GeographyUnavailable,
     Measurement,
@@ -307,21 +311,111 @@ def test_two_free_cells_stay_anti_correlated_around_the_exact_total():
     assert abs(a.mean() - 25) < 1.0
 
 
-def test_three_free_cells_keep_the_total_only_as_a_bound_and_say_so():
+def _enumerated_means(obs, log_pmf, total, lo=0, hi=None):
+    """Posterior means of integers in `[lo, hi]` with a known total."""
+    hi = total if hi is None else hi
+    points = np.array([p for p in itertools.product(range(lo, hi + 1), repeat=len(obs))
+                       if sum(p) == total])
+    weights = np.exp(log_pmf(points - np.array(obs)).sum(axis=1))
+    return weights @ points / weights.sum()
+
+
+@pytest.mark.parametrize("family, log_pmf", [
+    (DiscreteGaussianFamily(), lambda k: -k ** 2 / 32),
+    (DiscreteLaplaceFamily(),
+     lambda k: -np.abs(k) / DiscreteLaplaceFamily().scale_from_variance(16.0)),
+])
+@pytest.mark.parametrize("obs, total", [([4, 5, 6], 12), ([9, -3, 1], 4), ([4, 9], 10)])
+def test_free_cells_have_the_exact_posterior_given_their_total(family, log_pmf, obs, total):
+    universe = _universe()
+    covered = len(obs)
+    known = ExactHistogram(
+        marginal_coarsening(
+            universe, {"hhgq": tuple(0 if i < covered else 1 for i in range(4))}),
+        np.array([[total], [0]]))
+    values = [*obs, *[0] * (4 - covered)]
+    m = Measurement("m", universe, ("detailed", "*"))
+    resolution = solve(m, values, 16.0, [known], family=family)
+    assert not resolution.notes
+    draws = np.array([s.draws for s in sample_noisy_values(
+        *(resolution.prebuilt[i] for i in range(covered)), n=40_000, rng=2)])
+    assert np.all(draws.sum(axis=0) == total)
+    assert draws.mean(axis=1) == pytest.approx(
+        _enumerated_means(obs, log_pmf, total), abs=0.06)
+
+
+@pytest.mark.parametrize("specs", [((0, 0, 1, 1)), ((0, 0, 0, 1))])
+def test_bounds_on_single_cells_still_hold_under_an_exact_total(specs):
+    universe = _universe()
+    size = specs.count(0)
+    known = ExactHistogram(
+        marginal_coarsening(universe, {"hhgq": specs}), np.array([[12], [0]]))
+    bounds = BoundedHistogram(
+        marginal_coarsening(universe, {"hhgq": (0, 1, 2, 3)}),
+        hi=np.array([[5], [99], [99], [99]]))
+    _, values = _cells(universe, ("detailed", "*"), [9, 5, 4, 0], [known, bounds])
+    draws = np.array([s.draws for s in sample_noisy_values(*values[:size], n=2000, rng=2)])
+    assert np.all(draws.sum(axis=0) == 12)
+    assert draws[0].max() == 5 and draws.min() >= 0
+
+
+def test_a_cell_whose_bounds_meet_is_taken_off_the_block_total():
+    universe = _universe()
+    known = ExactHistogram(marginal_coarsening(universe, {}), np.array([[12]]))
+    bounds = BoundedHistogram(
+        marginal_coarsening(universe, {"hhgq": (0, 1, 2, 3)}),
+        lo=np.array([[0], [2], [0], [0]]), hi=np.array([[99], [2], [0], [0]]))
+    resolution, values = _cells(
+        universe, ("detailed", "*"), [9, 5, 4, 7], [known, bounds])
+    assert [int(v) for v in values] == [10, 2, 0, 0]
+    assert all(_noise(v) is None for v in values) and not resolution.notes
+
+
+def test_an_impossible_total_is_reported_not_imposed():
+    universe = _universe()
+    known = ExactHistogram(marginal_coarsening(universe, {}), np.array([[12]]))
+    bounds = BoundedHistogram(
+        marginal_coarsening(universe, {"hhgq": (0, 1, 2, 3)}), hi=np.full((4, 1), 2))
+    resolution, values = _cells(
+        universe, ("detailed", "*"), [1, 1, 1, 1], [known, bounds])
+    (note,) = resolution.notes
+    assert note["kind"].startswith("exact total") and note["cells"] == 4
+    assert not resolution.prebuilt
+
+
+def test_exact_total_declines_to_overrule_clear_measurements():
+    # One cell of 40 people among 60 cells, every one measured to within 4
+    obs = np.zeros(60, dtype=int)
+    obs[0] = 40
+    args = DiscreteGaussianFamily(), obs, 16.0, 40, np.zeros(60), np.full(60, np.inf), True
+    assert ExactTotal().build(*args) is None
+
+    # Imposing the total anyway drags the one large cell far below 40
+    cells = ExactTotal(max_pull=math.inf).build(*args)
+    draws = np.array([s.draws for s in sample_noisy_values(*cells.values(), n=500, rng=1)])
+    assert np.all(draws.sum(axis=0) == 40)
+    assert draws[0].mean() < 40 - 2 * 4
+
+    # With as many cells but room for them all, the total is imposed
+    args = DiscreteGaussianFamily(), obs + 40, 16.0, 60 * 41, *args[4:]
+    assert len(ExactTotal().build(*args)) == 60
+
+
+def test_the_total_can_be_kept_only_as_a_bound_and_says_so():
     universe = _universe()
     known = ExactHistogram(
         marginal_coarsening(universe, {"hhgq": (0, 0, 0, 1)}),
         np.array([[12], [5]]))
-    resolution, values = _cells(universe, ("detailed", "*"), [4, 5, 6, 5], [known])
-    weakened = [n for n in resolution.notes if n["kind"].startswith("exact total")]
-    assert weakened and weakened[0]["cells"] == 3
-    assert "bound only" in weakened[0]["detail"]
+    resolution, values = _cells(
+        universe, ("detailed", "*"), [4, 5, 6, 5], [known], strategy=BoundOnly())
+    (weakened,) = [n for n in resolution.notes if n["kind"].startswith("exact total")]
+    assert weakened["cells"] == 3 and "bound only" in weakened["detail"]
     draws = sample_noisy_values(values[0], n=500, rng=2)[0].draws
     assert draws.max() <= 12 and draws.min() >= 0
 
 
 class _EqualSplit(BlockStrategy):
-    """A stand-in for the lattice sampler the design leaves as future work."""
+    """A construction from outside the framework."""
 
     name = "equal split"
 
@@ -446,7 +540,7 @@ def test_laplace_dropping_an_inert_bound_leaves_the_posterior_unchanged():
 
 def test_laplace_family_has_no_pair_closed_form():
     family = DiscreteLaplaceFamily()
-    assert family.pair(10, 20, 1800.0, 25, True) is None
+    assert family.pair(10, 20, 1800.0, 25, (0, 0), (25, 25)) is None
 
 
 # ── suppressed cells ─────────────────────────────────────────────────────────
@@ -498,10 +592,6 @@ def test_solve_rejects_a_value_array_that_does_not_match_the_shape():
     m = Measurement("m", universe, ("detailed", "*"))
     with pytest.raises(ValueError, match="do not match its shape"):
         solve(m, [1, 2, 3], 1.0, ())
-
-
-def test_bound_only_is_the_default_strategy():
-    assert BoundOnly().build(None, [1, 2, 3], 1.0, 6, None, None, True) is None
 
 
 # ── the view ─────────────────────────────────────────────────────────────────
