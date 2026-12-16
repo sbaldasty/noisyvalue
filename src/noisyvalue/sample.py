@@ -4,6 +4,8 @@ from sympy import sympify
 
 from . import util
 from .core import NoisyValue
+from .latents import linear_terms
+from .latents import replace_latents
 from .latents import solve_theta_substitutions
 from .latents import sampler_inputs_from_roots
 from .consolidate import consolidate
@@ -20,6 +22,32 @@ def _cast_draws(arr, dtype):
             "outside [0, 1])"
         )
     return arr.astype(dtype)
+
+
+def _compiled(expr):
+    """A function from draws, a dict of arrays by symbol, to the value of `expr`.
+
+    Linear expressions, which nearly all are, skip `lambdify`: it costs about
+    a millisecond each time, and there may be many thousands of them.
+    """
+    linear = linear_terms(expr)
+    if linear is not None and all(
+            c.is_extended_real for c in (linear[0], *linear[1].values())):
+        offset, terms = linear
+        offset = int(offset) if offset.is_Integer else float(offset)
+        terms = [(symbol, float(coeff)) for symbol, coeff in terms.items()]
+
+        def evaluate(draws):
+            total = offset
+            for symbol, coeff in terms:
+                total = total + (draws[symbol] if coeff == 1 else coeff * draws[symbol])
+            return total
+
+        return evaluate
+
+    symbols = sorted(expr.free_symbols, key=str)
+    fn = sp.lambdify(symbols, expr, modules="numpy")
+    return lambda draws: fn(*(draws[s] for s in symbols))
 
 
 def noisy_value_sampler(*vals):
@@ -67,27 +95,15 @@ class NoisyValueSampler:
         # Each node's parameters (latents substituted out) compile to a
         # function of the symbols drawn before it, so one draw call per node
         # covers all `n` samples.
-        grouped = [sym for sym, node in independent_noise.items() if node.group is not None]
         self._groups = tuple(
-            group.solve([sym for sym in grouped if sym in group.nodes])
+            group.solve([sym for sym in group.nodes if sym in independent_noise])
             for group in groups_of(independent_noise.values()))
         noise_nodes = (tuple(node for node in independent_noise.values() if node.group is None)
                        + topological_sort_law_nodes(law_nodes))
-        available = list(grouped)
-        noise_entries = []
-        for node in noise_nodes:
-            syms = tuple(available)
-            param_fns = node.params.map(
-                lambda expr: sp.lambdify(syms, expr.subs(subs), modules="numpy"))
-            noise_entries.append((node, syms, param_fns))
-            available.append(node.expr)
-        self._noise_entries = tuple(noise_entries)
-
-        self._eval_symbols = tuple(sorted(available, key=str))
-        self._eval_fns = tuple(
-            sp.lambdify(self._eval_symbols, sympify(expr).subs(subs), modules="numpy")
-            for expr in exprs
-        )
+        compiled = lambda expr: _compiled(replace_latents(sympify(expr), subs))
+        self._noise_entries = tuple(
+            (node, node.params.map(compiled)) for node in noise_nodes)
+        self._eval_fns = tuple(compiled(expr) for expr in exprs)
 
     def sample(self, n=1000, rng=None):
         dtypes = tuple(type(value._obs) for value in self._vals)
@@ -99,14 +115,12 @@ class NoisyValueSampler:
         draws = {}
         for group in self._groups:
             draws.update(group.draw(rng, n))
-        for node, syms, param_fns in self._noise_entries:
-            args = tuple(draws[sym] for sym in syms)
-            params = param_fns.map(lambda fn: fn(*args))
+        for node, param_fns in self._noise_entries:
+            params = param_fns.map(lambda fn: fn(draws))
             draws[node.expr] = node.law.sample(params, rng, size=(n,))
 
-        eval_args = tuple(draws[sym] for sym in self._eval_symbols)
         return tuple(
-            SampleBatch(_cast_draws(np.broadcast_to(fn(*eval_args), (n,)), dtype))
+            SampleBatch(_cast_draws(np.broadcast_to(fn(draws), (n,)), dtype))
             for fn, dtype in zip(self._eval_fns, dtypes)
         )
 

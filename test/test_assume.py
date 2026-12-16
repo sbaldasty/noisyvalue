@@ -8,7 +8,7 @@ import sympy as sp
 import noisyvalue as nv
 from noisyvalue import (
     DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace, NoisyFloat, NoisyInt,
-    assume_between, assume_equal, assume_sum, sample_noisy_values)
+    assume_between, assume_equal, assume_sum, assume_sums, sample_noisy_values)
 from noisyvalue.dataset import DiscreteGaussianFamily, DiscreteLaplaceFamily
 from noisyvalue.graph import NoiseNode
 from noisyvalue.pandas import NoisyIntArray
@@ -621,3 +621,141 @@ def test_drawing_from_wide_tables_in_pieces_changes_nothing(monkeypatch):
     whole = np.array(_draws(*parts, n=500))
     monkeypatch.setattr(Table, "CHUNK", 1000)
     np.testing.assert_array_equal(whole, _draws(*parts, n=500))
+
+
+# ── assume_sums ──────────────────────────────────────────────────────────────
+
+def _hierarchy(seed=0, fans=(3, 4, 3)):
+    """Noisy counts of nested areas, as one dict per level, top first.  An
+    area's key is the path of positions that leads to it."""
+    rng = np.random.default_rng(seed)
+    truths = [{p: int(rng.integers(0, 30))
+               for p in itertools.product(*(range(f) for f in fans))}]
+    for _ in fans:
+        above = {}
+        for path, count in truths[0].items():
+            above[path[:-1]] = above.get(path[:-1], 0) + count
+        truths.insert(0, above)
+    return [{path: NoisyInt.observe(count + int(rng.normal(0, 4)), DiscreteGaussian, scale=4)
+             for path, count in level.items()} for level in truths]
+
+
+def _children(level):
+    parts = {}
+    for path, value in level.items():
+        parts.setdefault(path[:-1], []).append(value)
+    return parts
+
+
+def _state(values):
+    return [(n.params, n.group) for n in map(_source, values)]
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 0, 2)])
+def test_assume_sums_equals_one_assume_sum_per_key(order):
+    levels = _hierarchy()
+    values = [v for level in levels for v in level.values()]
+    for level in levels[1:]:
+        for value in level.values():
+            assume_between(value, 0)
+    one_by_one = nv.copy(*values)
+    renamed = dict(zip(map(id, values), one_by_one))
+    for i in (0, 1, 2):
+        for path, parts in _children(levels[i + 1]).items():
+            assume_sum(renamed[id(levels[i][path])], [renamed[id(p)] for p in parts])
+
+    for i in order:
+        assert assume_sums(levels[i], _children(levels[i + 1])) is None
+    (group,) = {_source(v).group for v in values}
+    assert len(group.facts) == 1 + 3 + 12
+
+    for value, other in zip(values, one_by_one):
+        beliefs = [
+            _source(v).group.solve([_source(v).expr])._belief for v in (value, other)]
+        assert beliefs[0].start == beliefs[1].start
+        np.testing.assert_allclose(beliefs[0].weights, beliefs[1].weights, atol=1e-12)
+
+
+def test_assume_sums_takes_pandas_groups():
+    levels = _hierarchy()
+    counties = pd.DataFrame({
+        "geoid": [p[0] for p in levels[1]],
+        "value": NoisyIntArray._from_sequence(list(levels[1].values()))})
+    tracts = pd.DataFrame({
+        "county": [p[0] for p in levels[2]],
+        "value": NoisyIntArray._from_sequence(list(levels[2].values()))})
+    tracts = tracts.sample(frac=1, random_state=0)
+    assume_sums(counties.set_index("geoid")["value"], tracts.groupby("county")["value"])
+    for (path, total), parts in zip(levels[1].items(), _children(levels[2]).values()):
+        draws = _draws(total, *parts, n=200)
+        assert np.all(draws[0] == sum(draws[1:]))
+
+
+def test_assume_sums_accepts_plain_totals_and_single_parts():
+    a, b, c = (NoisyInt.observe(o, DiscreteGaussian, scale=3) for o in (10, 20, 30))
+    assume_sums({"pair": 33, "single": 28, "known": 5}, {
+        "pair": [a, b], "single": [c], "known": [2, 3]})
+    a_draws, b_draws, c_draws = _draws(a, b, c)
+    assert np.all(a_draws + b_draws == 33) and np.all(c_draws == 28)
+    assume_sums({}, {})
+
+
+def _observed(*obs):
+    return [NoisyInt.observe(o, DiscreteGaussian, scale=3) for o in obs]
+
+
+@pytest.mark.parametrize("totals, parts, error, match", [
+    # Each is wrong about "bad" only, after something valid about "good"
+    (lambda v: 900, lambda v: [v[2], v[3]], ValueError, "'bad'.*contradicts"),
+    (lambda v: 900, lambda v: [v[2]], ValueError, "'bad'.*contradicts"),
+    (lambda v: 6, lambda v: [2, 3], ValueError, "'bad'.*differ by 1"),
+    (lambda v: v[0], lambda v: [v[1], v[2]], NotImplementedError, "'bad'.*already linked"),
+    (lambda v: v[0], lambda v: [v[2] * v[3]], NotImplementedError, "'bad'.*nonlinear"),
+    (lambda v: v[0], lambda v: [], ValueError, "'bad'.*at least one part"),
+    (lambda v: v[0], lambda v: v[2], TypeError, "'bad'.*collection"),
+    (lambda v: v[0], lambda v: "v2", TypeError, "'bad'.*collection"),
+    (lambda v: v[0], lambda v: ["v2"], TypeError, "'bad'.*number, got 'v2'"),
+    (lambda v: v[0], lambda v: [pd.NA], TypeError, "'bad'.*number, got <NA>"),
+    (lambda v: np.nan, lambda v: [v[2]], TypeError, "'bad'.*number, got nan"),
+    (lambda v: None, lambda v: [v[2]], TypeError, "'bad'.*number, got None"),
+])
+def test_assume_sums_does_everything_or_nothing(totals, parts, error, match):
+    v = _observed(10, 20, 30, 40)
+    assume_between(v[3], 35)
+    before = _state(v)
+    with pytest.raises(error, match=match):
+        assume_sums({"good": v[0], "single": 31, "bad": totals(v)},
+                    {"good": [v[1]], "single": [v[2]], "bad": parts(v)})
+    assert _state(v) == before
+
+
+def test_assume_sums_wants_the_same_keys_once_each():
+    a, b, c, d = _observed(10, 20, 30, 40)
+    with pytest.raises(ValueError, match="No parts given for 1 of the keys: 'y'"):
+        assume_sums({"x": a, "y": b}, {"x": [c]})
+    with pytest.raises(ValueError, match="No total given for 1 of the keys: 'y'"):
+        assume_sums({"x": a}, {"x": [c], "y": [d]})
+    with pytest.raises(ValueError, match="more than one entry for 'x'"):
+        assume_sums(pd.Series([1, 2], index=["x", "x"]), {"x": [c]})
+    with pytest.raises(TypeError, match="by key"):
+        assume_sums([a, b], [[c], [d]])
+    assert all(_source(v).group is None for v in (a, b, c, d))
+
+
+def test_a_loop_within_one_call_is_refused():
+    # Row and column totals of one table
+    a, b, c, d, r1, r2, c1, c2 = _observed(1, 2, 3, 4, 3, 7, 4, 6)
+    with pytest.raises(NotImplementedError, match="already linked"):
+        assume_sums({"r1": r1, "r2": r2, "c1": c1, "c2": c2},
+                    {"r1": [a, b], "r2": [c, d], "c1": [a, c], "c2": [b, d]})
+    assert _source(a).group is None
+
+
+def test_repeating_sums_changes_nothing():
+    levels = _hierarchy(fans=(2, 2))
+    values = [v for level in levels for v in level.values()]
+    for _ in range(2):
+        for i in (0, 1):
+            assume_sums(levels[i], _children(levels[i + 1]))
+    (group,) = {_source(v).group for v in values}
+    assert len(group.facts) == 3

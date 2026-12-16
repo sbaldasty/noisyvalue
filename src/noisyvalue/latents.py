@@ -1,13 +1,14 @@
-"""Helpers for solving latent symbols from the constraints in a node DAG.
+"""Helpers for reading the symbolic expressions in a node DAG.
 
-Shared by sampling, consolidation, and visualization, which all need to turn
-the latents and constraints under some root nodes into symbolic substitutions.
+Shared by sampling, consolidation, assumptions, and visualization, which all
+need to turn the latents and constraints under some root nodes into symbolic
+substitutions, and to recognize expressions that are linear in their symbols.
 """
 import sympy as sp
 
 from typing import NamedTuple
 
-from sympy import Eq, Equality
+from sympy import Add, Eq, Equality, Integer, Mul, Symbol
 from sympy import sympify
 
 from .graph import NoiseNode
@@ -45,6 +46,42 @@ def solve_theta_substitutions(thetas, eqns):
         raise ValueError(f"Latent variables are underidentified: {missing}")
 
     return chosen
+
+
+def replace_latents(expr, substitutions):
+    """`expr` with the latents in it replaced by their solutions."""
+    used = expr.free_symbols & substitutions.keys() if substitutions else ()
+    return expr.xreplace({s: substitutions[s] for s in used}) if used else expr
+
+
+def coeff_and_symbol(expr):
+    """Return (coefficient, symbol) if expr is c*sym or sym, else (None, None)."""
+    if isinstance(expr, Symbol):
+        return Integer(1), expr
+    if isinstance(expr, Mul):
+        nums = [a for a in expr.args if a.is_number]
+        others = [a for a in expr.args if not a.is_number]
+        if len(others) == 1 and isinstance(others[0], Symbol):
+            return Mul(*nums), others[0]
+    return None, None
+
+
+def linear_terms(expr):
+    """Split `expr` into `(offset, {symbol: coefficient})`.
+
+    Returns None unless `expr` is visibly a sum of multiples of symbols: it is
+    not expanded first, so `2 * (x + 1)` may not be recognized.
+    """
+    offset, terms = [], {}
+    for arg in Add.make_args(expr):
+        coeff, symbol = coeff_and_symbol(arg)
+        if symbol is not None:
+            terms[symbol] = coeff
+        elif arg.is_number:
+            offset.append(arg)
+        else:
+            return None
+    return Add(*offset), terms
 
 
 def filter_theta_equations(eqns, thetas, independent_noise_symbols):

@@ -1,30 +1,18 @@
 import sympy as sp
 
 from collections import Counter
-from sympy import Add, Integer, Mul, Symbol
+from sympy import Add
 from sympy import sympify
 
 from . import util
 from .core import NoisyValue
+from .latents import coeff_and_symbol
+from .latents import replace_latents
 from .latents import solve_theta_substitutions
 from .latents import sampler_inputs_from_roots
 from .graph import DerivedNode
 from .graph import NoiseNode
 from .laws import Gaussian
-
-
-def _extract_coeff_symbol(expr):
-    """Return (coefficient, symbol) if expr is c*sym or sym, else (None, None)."""
-    if isinstance(expr, Symbol):
-        return Integer(1), expr
-    if isinstance(expr, Mul):
-        nums = [a for a in expr.args if a.is_number]
-        syms = [a for a in expr.args if isinstance(a, Symbol)]
-        rest = [a for a in expr.args if not a.is_number and not isinstance(a, Symbol)]
-        if len(syms) == 1 and not rest:
-            coeff = Mul(*nums) if nums else Integer(1)
-            return coeff, syms[0]
-    return None, None
 
 
 class ConsolidationRule:
@@ -56,7 +44,7 @@ class NormalSumRule(ConsolidationRule):
         normal_terms = []
         other_args = []
         for arg in expr.args:
-            coeff, sym = _extract_coeff_symbol(arg)
+            coeff, sym = coeff_and_symbol(arg)
             if (
                 sym is not None
                 and sym in eligible
@@ -107,7 +95,7 @@ def consolidate(*values):
     inputs = sampler_inputs_from_roots([v._root for v in values])
     theta_subs = solve_theta_substitutions(inputs.thetas, inputs.theta_eqns)
     resolved_exprs = tuple(
-        sympify(v.expr).subs(theta_subs) for v in values
+        replace_latents(sympify(v.expr), theta_subs) for v in values
     )
 
     # Build a mutable symbol → node lookup; rules may add new entries.
@@ -171,7 +159,7 @@ def consolidate(*values):
 
     result = []
     for v, new_expr in zip(values, new_exprs):
-        dep_nodes = {node for expr, node in symbol_to_node.items() if expr in new_expr.free_symbols}
+        dep_nodes = {symbol_to_node[s] for s in new_expr.free_symbols if s in symbol_to_node}
         dep_nodes |= constraint_keepers
         root = DerivedNode(new_expr, deps=list(dep_nodes))
         result.append(type(v)(v._obs, root))

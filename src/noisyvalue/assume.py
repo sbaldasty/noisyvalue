@@ -20,6 +20,8 @@ knowledge from before.
 """
 
 import copy as _copy
+from contextlib import contextmanager
+from typing import NamedTuple
 
 import numpy as np
 import sympy as sp
@@ -28,12 +30,18 @@ from . import util
 from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .graph import DerivedNode, Name, Node, NoiseNode
 from .groups import Contradiction, Fact, Group, groups_of
-from .latents import sampler_inputs_from_roots, solve_theta_substitutions
+from .latents import (
+    linear_terms, replace_latents, sampler_inputs_from_roots, solve_theta_substitutions)
 
 
 _CONTRADICTION = (
     "This contradicts what is already known: it leaves no possible value with "
     "a probability that can be computed")
+
+_ZERO = sp.Integer(0)
+
+# Stands for the absence of a key, as any ordinary value might be one
+_NO_KEY = object()
 
 
 def assume_between(value, low=-sp.oo, high=sp.oo):
@@ -66,10 +74,12 @@ def assume_between(value, low=-sp.oo, high=sp.oo):
     if low > high:
         raise ValueError(f"The range [{low}, {high}] is empty")
 
-    form = _LinearForm([(1, value)])
+    (form,) = _linear_forms([[(1, value)]])
     if not form.slopes and not low <= form.offset <= high:
         raise ValueError(f"The value is known to be {form.offset}, outside [{low}, {high}]")
-    _bound_form(form, low, high)
+    plan = _Plan()
+    plan.add(form, low, high)
+    plan.carry_out()
 
 
 def assume_sum(total, parts):
@@ -84,6 +94,8 @@ def assume_sum(total, parts):
     other assumptions or a shared source, since the result is only exact for
     sums that nest like a tree.  Row and column totals of one table do not, for
     example.  Repeating an assumption is harmless.
+
+    To assume many sums, `assume_sums` is much faster than a loop.
 
     Raises `NotImplementedError` for values that do not qualify, and
     `ValueError` if the sum contradicts what is already known.
@@ -100,11 +112,49 @@ def assume_sum(total, parts):
     >>> [round(float(d.mean())) for d in draws]
     [12, 22, 34]
     """
-    parts = list(parts)
-    if not parts:
-        raise ValueError("Requires at least one part")
-    form = _LinearForm([(1, _as_number(total)), *((-1, _as_number(p)) for p in parts)])
-    _assume_zero(form)
+    _assume_zero([_sum_difference(total, parts)])
+
+
+def assume_sums(totals, parts):
+    """Assume many sums at once: each of `totals` is the sum of its `parts`.
+
+    `totals` gives one value for each key, and `parts` several values for each
+    of the same keys.  Each may be a dict or a pandas `Series`, or yield pairs
+    of a key and its value or values, as a pandas `groupby` of one column does:
+
+        assume_sums(counties.set_index("geoid")["value"],
+                    tracts.groupby("county")["value"])
+
+    The result is that of calling `assume_sum` once per key, but everything is
+    solved once at the end rather than after every sum.  For a hierarchy, such
+    as a state, its counties and their tracts, make one call per level.
+
+    Either every sum is assumed or, if any of them cannot be, none is, and the
+    error names the key.  A key without a total or without parts is an error,
+    but a part missing from an otherwise complete sum cannot be noticed.
+
+    Examples
+    --------
+    >>> import noisyvalue as nv
+    >>> observe = lambda n: nv.NoisyInt.observe(n, nv.DiscreteGaussian, scale=3)
+    >>> a, b, c, d = observe(10), observe(20), observe(30), observe(40)
+    >>> nv.assume_sums({"north": 36, "south": 70}, {"north": [a, b], "south": [c, d]})
+    >>> north, south = nv.sample_noisy_values(a + b, c + d, n=5000, rng=0)
+    >>> set(north.draws.tolist()), set(south.draws.tolist())
+    ({36}, {70})
+    """
+    totals, parts = _by_key(totals, "totals"), _by_key(parts, "parts")
+    for present, absent, kind in ((totals, parts, "parts"), (parts, totals, "total")):
+        missing = [key for key in present if key not in absent]
+        if missing:
+            listed = ", ".join(map(repr, missing[:5])) + (", ..." if len(missing) > 5 else "")
+            raise ValueError(f"No {kind} given for {len(missing)} of the keys: {listed}")
+
+    differences = []
+    for key in totals:
+        with _about(key):
+            differences.append(_sum_difference(totals[key], parts[key]))
+    _assume_zero(differences, keys=list(totals))
 
 
 def assume_equal(a, b):
@@ -126,7 +176,7 @@ def assume_equal(a, b):
     >>> bool((a_draws == b_draws).all())
     True
     """
-    _assume_zero(_LinearForm([(1, _as_number(a)), (-1, _as_number(b))]))
+    _assume_zero([[(1, _as_number(a)), (-1, _as_number(b))]])
 
 
 def copy(*values):
@@ -197,127 +247,225 @@ def _as_number(x):
         return x
     if isinstance(x, NoisyValue):
         raise TypeError(f"Expected a number, got {type(x).__name__}")
+    try:
+        usable = not isinstance(x, str) and np.isfinite(float(x))
+    except (TypeError, ValueError):
+        usable = False
+    if not usable:
+        raise TypeError(f"Expected a number, got {x!r}")
     return (NoisyInt if is_int_like(x) else NoisyFloat).lift(x)
 
 
-class _LinearForm:
-    """A signed sum of noisy numbers as `sum(slope * symbol) + offset`.
+def _sum_difference(total, parts):
+    """`total` minus the sum of `parts`, as signed values."""
+    if isinstance(parts, (NoisyValue, str)):
+        raise TypeError("The parts of a sum must be a collection of values")
+    parts = list(parts)
+    if not parts:
+        raise ValueError("Requires at least one part")
+    return [(1, _as_number(total)), *((-1, _as_number(p)) for p in parts)]
 
-    The symbols are those of independent random sources, whose nodes are in
-    `nodes`.  Raises `NotImplementedError` if the sum is not of this form.
+
+def _by_key(values, name):
+    pairs = values.items() if hasattr(values, "items") else values
+    result = {}
+    for pair in pairs:
+        if not (isinstance(pair, tuple) and len(pair) == 2):
+            raise TypeError(f"`{name}` must give values by key, as a dict does")
+        key, value = pair
+        if key in result:
+            raise ValueError(f"`{name}` has more than one entry for {key!r}")
+        result[key] = value
+    return result
+
+
+@contextmanager
+def _about(key):
+    """Name the key in any error about one of several assumptions."""
+    try:
+        yield
+    except (TypeError, ValueError, NotImplementedError) as error:
+        if key is _NO_KEY:
+            raise
+        kind = next(k for k in (TypeError, NotImplementedError, ValueError)
+                    if isinstance(error, k))
+        raise kind(f"In the sum for {key!r}: {error}") from None
+
+
+class _LinearForm(NamedTuple):
+    """`sum(slope * symbol) + offset`, over independent random sources, whose
+    nodes are in `nodes`."""
+    slopes: dict
+    offset: object
+    nodes: dict
+
+
+def _linear_forms(differences, keys=None):
+    """Each list of `(sign, noisy number)` pairs as a `_LinearForm`.
+
+    Raises `NotImplementedError` if one is not of this form.
     """
-
-    def __init__(self, signed_values):
-        inputs = sampler_inputs_from_roots([v._root for _, v in signed_values])
-        latents = solve_theta_substitutions(inputs.thetas, inputs.theta_eqns)
-        self.slopes = {}
-        self.offset = sp.Integer(0)
-        for sign, value in signed_values:
-            expr = sp.expand(value.expr.subs(latents))
-            for symbol in expr.free_symbols:
-                if symbol not in inputs.independent_noise:
+    roots = {id(v._root): v._root for pairs in differences for _, v in pairs}
+    inputs = sampler_inputs_from_roots(roots.values())
+    latents = solve_theta_substitutions(inputs.thetas, inputs.theta_eqns)
+    sources = inputs.independent_noise
+    forms = []
+    for key, pairs in zip(keys or [_NO_KEY] * len(differences), differences):
+        slopes = {}
+        offsets = []
+        with _about(key):
+            for sign, value in pairs:
+                expr = sp.expand(replace_latents(value.expr, latents))
+                if not expr.free_symbols <= sources.keys():
                     raise NotImplementedError(
                         "Cannot make this assumption about a value whose "
                         "distribution depends on other noisy values")
-                slope = expr.coeff(symbol, 1)
-                # The coefficient of x in x * y is y; leave such terms behind
-                if slope.is_number:
-                    self.slopes[symbol] = self.slopes.get(symbol, 0) + sign * slope
-                    expr -= slope * symbol
-            expr = sp.expand(expr)
-            if expr.free_symbols:
-                raise NotImplementedError(
-                    "Cannot make this assumption about a nonlinear function of "
-                    "noisy values; make it about the values themselves instead")
-            self.offset += sign * expr
-        self.slopes = {s: slope for s, slope in self.slopes.items() if slope != 0}
-        self.nodes = {s: inputs.independent_noise[s] for s in self.slopes}
+                linear = linear_terms(expr)
+                if linear is None:
+                    raise NotImplementedError(
+                        "Cannot make this assumption about a nonlinear function of "
+                        "noisy values; make it about the values themselves instead")
+                offset, terms = linear
+                offsets.append(sign * offset)
+                for symbol, slope in terms.items():
+                    slopes[symbol] = slopes.get(symbol, 0) + sign * slope
+        slopes = {s: slope for s, slope in slopes.items() if slope != 0}
+        forms.append(_LinearForm(slopes, sp.Add(*offsets), {s: sources[s] for s in slopes}))
+    return forms
 
 
-def _assume_zero(form):
-    if not form.slopes and form.offset != 0:
-        raise ValueError(f"The two sides are known to differ by {abs(form.offset)}")
-    _bound_form(form, sp.Integer(0), sp.Integer(0))
+def _assume_zero(differences, keys=None):
+    plan = _Plan()
+    keys = keys or [_NO_KEY] * len(differences)
+    for key, form in zip(keys, _linear_forms(differences, keys)):
+        with _about(key):
+            if not form.slopes and form.offset != 0:
+                raise ValueError(f"The two sides are known to differ by {abs(form.offset)}")
+            plan.add(form, _ZERO, _ZERO, key)
+    plan.carry_out()
 
 
-def _bound_form(form, low, high):
-    if len(form.slopes) > 1:
-        _link(form, low, high)
-    elif form.slopes:
-        _truncate(form, low, high)
+class _Cluster:
+    """Sources tied together, directly or not, and the facts that tie them."""
+
+    def __init__(self, nodes, facts=()):
+        self.nodes = {node.expr: node for node in nodes}
+        self.facts = {frozenset(fact.terms.items()): fact for fact in facts}
+
+    @property
+    def size(self):
+        return len(self.nodes) + len(self.facts)
 
 
-def _truncate(form, low, high):
-    """Make `low <= form <= high` hold by tightening its only source."""
-    ((symbol, slope),) = form.slopes.items()
-    node = form.nodes[symbol]
-    if not {"low", "high"} <= node.params.as_dict().keys():
-        raise NotImplementedError(
-            f"Cannot assume a range for a {node.law.__name__} value: the law "
-            "has no bounds to tighten")
-    ends = (low - form.offset) / slope, (high - form.offset) / slope
-    node_low, node_high = ends if slope > 0 else ends[::-1]
-    if node.law.integer_valued:
-        node_low, node_high = sp.ceiling(node_low), sp.floor(node_high)
-    before = node.params
-    params = before.replace(
-        low=sp.Max(before.low, node_low), high=sp.Min(before.high, node_high))
-    _check_possible(node.law, params)
+class _Plan:
+    """Assumptions to be made together, or not at all.
 
-    node.params = params
-    if node.group is not None:
+    `add` checks each one without changing anything, and `carry_out` changes
+    the sources.  In between, the plan holds the parameters to give to sources
+    that were narrowed on their own, and the clusters that sources end up in.
+    """
+
+    def __init__(self):
+        self._params = {}     # symbol -> (node, its new parameters)
+        self._clusters = {}   # symbol -> _Cluster, for the sources involved
+        self._keys = {}       # terms of a fact -> the key it was added for
+
+    def add(self, form, low, high, key=_NO_KEY):
+        """Plan for `low <= form <= high`."""
+        if len(form.slopes) == 1:
+            self._narrow(form, low, high)
+        elif form.slopes:
+            self._link(form, low, high, key)
+
+    def carry_out(self):
+        before = [(node, node.params) for node, _ in self._params.values()]
         try:
-            _solve(node.group)
-        except Exception:
-            node.params = before
+            for node, params in self._params.values():
+                node.params = params
+            clusters = {id(c): c for c in self._clusters.values() if c.facts}
+            groups = [Group(c.nodes.values(), c.facts.values()) for c in clusters.values()]
+            for group in groups:
+                self._solve(group)
+        except BaseException:
+            for node, params in before:
+                node.params = params
             raise
+        for group in groups:
+            group.attach()
 
+    def _narrow(self, form, low, high):
+        """Tighten the bounds of the only source of `form`."""
+        ((symbol, slope),) = form.slopes.items()
+        node = form.nodes[symbol]
+        _, before = self._params.get(symbol, (node, node.params))
+        if not {"low", "high"} <= before.as_dict().keys():
+            raise NotImplementedError(
+                f"Cannot assume a range for a {node.law.__name__} value: the law "
+                "has no bounds to tighten")
+        ends = (low - form.offset) / slope, (high - form.offset) / slope
+        node_low, node_high = ends if slope > 0 else ends[::-1]
+        if node.law.integer_valued:
+            node_low, node_high = sp.ceiling(node_low), sp.floor(node_high)
+        params = before.replace(
+            low=sp.Max(before.low, node_low), high=sp.Min(before.high, node_high))
+        _check_possible(node.law, params)
+        self._params[symbol] = node, params
+        self._cluster_of(node)
 
-def _link(form, low, high):
-    """Make `low <= form <= high` hold by tying its sources into one group."""
-    scale = min(abs(slope) for slope in form.slopes.values())
-    terms = {symbol: slope / scale for symbol, slope in form.slopes.items()}
-    if any(abs(slope) != 1 for slope in terms.values()):
-        raise NotImplementedError(
-            "Cannot make this assumption about a sum that counts some random "
-            "sources more than others, as in `x + 2 * y`")
-    low, high = (low - form.offset) / scale, (high - form.offset) / scale
+    def _link(self, form, low, high, key):
+        """Tie the sources of `form` into one cluster."""
+        scale = min(abs(slope) for slope in form.slopes.values())
+        terms = {symbol: slope / scale for symbol, slope in form.slopes.items()}
+        if any(abs(slope) != 1 for slope in terms.values()):
+            raise NotImplementedError(
+                "Cannot make this assumption about a sum that counts some random "
+                "sources more than others, as in `x + 2 * y`")
+        low, high = (low - form.offset) / scale, (high - form.offset) / scale
 
-    # One sign convention, so that a repeated fact is recognized
-    if terms[min(terms, key=str)] < 0:
-        terms = {symbol: -sign for symbol, sign in terms.items()}
-        low, high = -high, -low
-    fact = Fact({symbol: int(sign) for symbol, sign in terms.items()},
-                float(sp.ceiling(low)), float(sp.floor(high)))
+        # One sign convention, so that a repeated fact is recognized
+        if terms[min(terms, key=str)] < 0:
+            terms = {symbol: -sign for symbol, sign in terms.items()}
+            low, high = -high, -low
+        terms = {symbol: int(sign) for symbol, sign in terms.items()}
+        low, high = float(sp.ceiling(low)), float(sp.floor(high))
 
-    groups = groups_of(form.nodes.values())
-    facts = [f for group in groups for f in group.facts]
-    same = [f for f in facts if f.terms == fact.terms]
-    if same:
-        (known,) = same
-        facts.remove(known)
-        fact = Fact(fact.terms, max(known.low, fact.low), min(known.high, fact.high))
-    else:
-        loose = sum(node.group is None for node in form.nodes.values())
-        if len(groups) + loose < len(form.nodes):
+        clusters = [self._cluster_of(node) for node in form.nodes.values()]
+        clusters = list({id(c): c for c in clusters}.values())
+        same = frozenset(terms.items())
+        known = clusters[0].facts.get(same)
+        if known is not None:
+            low, high = max(known.low, low), min(known.high, high)
+        elif len(clusters) < len(terms):
             raise NotImplementedError(
                 "Cannot make this assumption because some of the values are "
-                "already linked to each other by earlier ones; only sums that "
-                "nest like a tree are supported")
+                "already linked to each other by others; only sums that nest "
+                "like a tree are supported")
 
-    members = dict(form.nodes)
-    for group in groups:
-        members.update(group.nodes)
-    group = Group(members.values(), [*facts, fact])
-    _solve(group)
-    group.attach()
+        # Into the largest, so that building up a big cluster stays cheap
+        merged = max(clusters, key=lambda c: c.size)
+        for cluster in clusters:
+            if cluster is not merged:
+                merged.nodes.update(cluster.nodes)
+                merged.facts.update(cluster.facts)
+                self._clusters.update(dict.fromkeys(cluster.nodes, merged))
+        merged.facts[same] = Fact(terms, low, high)
+        self._keys[same] = key
 
+    def _cluster_of(self, node):
+        if node.expr not in self._clusters:
+            group = node.group
+            cluster = _Cluster([node]) if group is None else _Cluster(
+                group.nodes.values(), group.facts)
+            self._clusters.update(dict.fromkeys(cluster.nodes, cluster))
+        return self._clusters[node.expr]
 
-def _solve(group):
-    try:
-        group.solve()
-    except Contradiction:
-        raise ValueError(_CONTRADICTION) from None
+    def _solve(self, group):
+        try:
+            group.solve()
+        except Contradiction as error:
+            terms = frozenset(error.fact.terms.items()) if error.fact else None
+            with _about(self._keys.get(terms, _NO_KEY)):
+                raise ValueError(_CONTRADICTION) from None
 
 
 def _check_possible(law, params):

@@ -129,3 +129,25 @@ def test_sampler_uses_root_output_definition():
     assert draws.shape == (8,)
     assert np.all(draws == 13.0)
 
+
+def test_linear_values_are_sampled_without_compiling(monkeypatch):
+    # Compiling takes about a millisecond per value, and used to take much
+    # longer for each value the more of them were sampled together
+    import sympy
+    from noisyvalue import DiscreteGaussian
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("lambdify was called")
+
+    x, y = (NoisyInt.observe(o, DiscreteGaussian, scale=3) for o in (5, 9))
+    values = [x, y, 2 * x - y + 1, x / 4, x - x, NoisyInt.lift(7)]
+    with monkeypatch.context() as patch:
+        patch.setattr(sympy, "lambdify", refuse)
+        a, b, c, d, e, f = (s.draws for s in sample_noisy_values(*values, n=500, rng=0))
+    np.testing.assert_array_equal(c, 2 * a - b + 1)
+    np.testing.assert_allclose(d, a / 4)
+    assert np.all(e == 0) and np.all(f == 7)
+    assert [v.dtype.kind for v in (a, d, e, f)] == ["i", "f", "i", "i"]
+
+    product = sample_noisy_values(x, x * y, y, n=500, rng=0)
+    np.testing.assert_array_equal(product[1].draws, product[0].draws * product[2].draws)

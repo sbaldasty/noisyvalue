@@ -29,7 +29,9 @@ from .graph import NoiseNode
 
 class Contradiction(ValueError):
     """The facts of a group leave no possible value, or none whose probability
-    is large enough to compute."""
+    is large enough to compute.  `fact` is the one at which that showed."""
+
+    fact = None
 
 
 class Fact:
@@ -264,8 +266,7 @@ class Group:
         beliefs = {symbol: kind.of(node) for symbol, node in self.nodes.items()}
         steps = []
         for fact, parent, children in reversed(reached):
-            parts = [beliefs[c] if fact.terms[c] > 0 else beliefs[c].negated()
-                     for c in children]
+            parts = [_signed(beliefs[c], fact.terms[c]) for c in children]
             sign = fact.terms[parent]
             slope = 0.0
             if fact.low == fact.high:
@@ -280,8 +281,12 @@ class Group:
                 halves[0] = _Sum(halves[0].message)
             total = _add_up(halves)
             # The tilt has to reach every term of the fact, the parent included
-            beliefs[parent] = _tilted(beliefs[parent], slope * sign).given_sum(
-                sign, total.message, fact.low, fact.high)
+            try:
+                beliefs[parent] = _tilted(beliefs[parent], slope * sign).given_sum(
+                    sign, total.message, fact.low, fact.high)
+            except Contradiction as error:
+                error.fact = fact
+                raise
             if drawn:
                 steps.append(_Step(fact, parent, total))
                 wanted.add(parent)
