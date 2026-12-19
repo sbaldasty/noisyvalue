@@ -32,7 +32,7 @@ from . import util
 from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .graph import DerivedNode, Name, Node, NoiseNode
 from .factors import Linear, Prior, Range, learn_prior
-from .groups import Contradiction, Group, groups_of
+from .groups import Contradiction, Group, Table, groups_of, has_bounds, own_params
 from .latents import (
     linear_terms, replace_latents, sampler_inputs_from_roots, solve_theta_substitutions)
 
@@ -204,8 +204,6 @@ def assume_prior(value, prior):
     util.require_instance(NoisyNumber, value)
     values, weights = _prior_table(prior)
     (form,) = _linear_forms([[(1, value)]])
-    if len(form.slopes) != 1:
-        raise NotImplementedError("Cannot assume a prior for a value that is not observed")
     plan = _Plan()
     plan.add_prior(form, values, weights)
     plan.carry_out()
@@ -250,16 +248,8 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     forms = _linear_forms([[(1, value)] for value in values])
     likelihoods = []
     for form in forms:
-        if len(form.slopes) != 1:
-            raise NotImplementedError("Cannot assume a prior for a value that is not observed")
-        symbol, slope = plan._single_source(form, "a prior")
-        node = form.nodes[symbol]
-        if not hasattr(node.law, "tabulate"):
-            raise NotImplementedError(
-                f"Cannot learn a prior for a {node.law.__name__} value: only "
-                "integer-valued noise is supported")
-        params = node.params if node.group is None else node.group.params(symbol)
-        support, weights = node.law.tabulate(params.map(float))
+        node, slope = _prior_source(form)
+        support, weights = node.law.tabulate(own_params(node).map(float))
         offset = int(form.offset)
         # The true value is offset + slope * noise
         if slope > 0:
@@ -464,7 +454,7 @@ class _Plan:
 
     def __init__(self):
         self._groups = {}   # symbol -> new Group, for the sources involved
-        self._keys = {}     # terms of a fact -> the key it was added for
+        self._keys = {}     # terms of a sum -> the key it was added for
 
     def add(self, form, low, high, key=_NO_KEY):
         """Plan for `low <= form <= high`."""
@@ -476,12 +466,8 @@ class _Plan:
     def add_prior(self, form, values, weights):
         """Plan for the prior `weights` of `values` on the true value `form`,
         an integer plus or minus one integer-valued source."""
-        symbol, slope = self._single_source(form, "a prior")
-        node = form.nodes[symbol]
-        if not hasattr(node.law, "tabulate"):
-            raise NotImplementedError(
-                f"Cannot assume a prior for a {node.law.__name__} value: only "
-                "integer-valued noise is supported")
+        node, slope = _prior_source(form)
+        symbol = node.expr
         group = self._group_of(node)
         if symbol in group.priors:
             raise ValueError(
@@ -501,19 +487,11 @@ class _Plan:
         for group in groups:
             group.attach()
 
-    def _single_source(self, form, what):
-        ((symbol, slope),) = form.slopes.items()
-        if abs(slope) != 1 or not form.offset.is_Integer:
-            raise NotImplementedError(
-                f"Cannot assume {what} for a value other than an observed "
-                "whole number, plus or minus a whole number")
-        return symbol, int(slope)
-
     def _narrow(self, form, low, high):
         """Add a range on the only source of `form`."""
         ((symbol, slope),) = form.slopes.items()
         node = form.nodes[symbol]
-        bounded = {"low", "high"} <= node.params.as_dict().keys()
+        bounded = has_bounds(node.law)
         if not (bounded or hasattr(node.law, "tabulate")):
             raise NotImplementedError(
                 f"Cannot assume a range for a {node.law.__name__} value: the law "
@@ -542,7 +520,7 @@ class _Plan:
                 "sources more than others, as in `x + 2 * y`")
         low, high = (low - form.offset) / scale, (high - form.offset) / scale
 
-        # One sign convention, so that a repeated fact is recognized
+        # One sign convention, so that a repeated sum is recognized
         if terms[min(terms, key=str)] < 0:
             terms = {symbol: -sign for symbol, sign in terms.items()}
             low, high = -high, -low
@@ -552,7 +530,7 @@ class _Plan:
         groups = [self._group_of(node) for node in form.nodes.values()]
         groups = list({id(g): g for g in groups}.values())
         same = frozenset(terms.items())
-        if same not in groups[0].facts and len(groups) < len(terms):
+        if same not in groups[0].linears and len(groups) < len(terms):
             raise NotImplementedError(
                 "Cannot make this assumption because some of the values are "
                 "already linked to each other by others; only sums that nest "
@@ -579,17 +557,42 @@ class _Plan:
         try:
             group.solve()
         except Contradiction as error:
-            terms = frozenset(error.fact.terms.items()) if error.fact else None
+            terms = frozenset(error.factor.terms.items()) if error.factor else None
             with _about(self._keys.get(terms, _NO_KEY)):
                 raise ValueError(_CONTRADICTION) from None
+
+
+def _prior_source(form):
+    """The noise node of `form`, a true value that a prior can be assumed
+    for, and its slope of 1 or -1.  Raises `NotImplementedError` otherwise."""
+    if len(form.slopes) != 1:
+        raise NotImplementedError("Cannot assume a prior for a value that is not observed")
+    ((symbol, slope),) = form.slopes.items()
+    if abs(slope) != 1 or not form.offset.is_Integer:
+        raise NotImplementedError(
+            "Cannot assume a prior for a value other than an observed whole "
+            "number, plus or minus a whole number")
+    node = form.nodes[symbol]
+    if not hasattr(node.law, "tabulate"):
+        raise NotImplementedError(
+            f"Cannot assume a prior for a {node.law.__name__} value: only "
+            "integer-valued noise is supported")
+    return node, int(slope)
 
 
 def _check_possible(law, params):
     """Refuse parameters that leave the law nothing it can sample.
 
-    Trial draws catch what comparing the bounds would miss, such as a range
-    so deep in a tail that its probability rounds to zero."""
-    if params.low <= params.high:
+    That is exact for a law with a table.  For others, trial draws catch what
+    comparing the bounds would miss, such as a range so deep in a tail that
+    its probability rounds to zero."""
+    if params.low <= params.high and hasattr(law, "tabulate"):
+        try:
+            Table.of(law, params.map(float))
+            return
+        except (Contradiction, ValueError):
+            pass
+    elif params.low <= params.high:
         with np.errstate(all="ignore"):
             draws = law.sample(params.map(float), np.random.default_rng(0), size=(32,))
         slack = 1e-9 * max(1.0, *(abs(float(b)) for b in (params.low, params.high) if b.is_finite))

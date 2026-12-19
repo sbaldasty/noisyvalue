@@ -32,6 +32,7 @@ from ..assume import assume_sum
 from ..core import NoisyInt
 from ..graph import DerivedNode
 from ..graph import NoiseNode
+from ..groups import bounded
 from ..laws import DiscreteGaussian, DiscreteLaplace
 from ..laws import GaussianCensored, LaplaceCensored
 from .evidence import BoundedHistogram, ExactHistogram, ZeroRegion
@@ -101,8 +102,9 @@ class LatticeFamily(NoiseFamily):
     # to bind, it is *provably* inert: the law's `_pmf` only ever puts
     # support on a grid of `grid_width(scale)` either side, so a bound beyond
     # that leaves the sampled distribution bit-for-bit unchanged. Dropping it
-    # keeps the node's params free of symbols, which skips the (small) bound
-    # substitution cost at sample time.  This matters because evidence is
+    # keeps the cell out of a group (a bound is a `Range` factor, attached by
+    # `groups.bounded`), which saves work when sampling and saving.  This
+    # matters because evidence is
     # applied generically -- a query that marginalizes an axis away picks up
     # the sum of every category bound on it, a real but useless number a
     # per-dataset rule would simply not have bothered to compute.
@@ -123,9 +125,10 @@ class LatticeFamily(NoiseFamily):
         low = -sp.oo if hi is None else sp.Integer(obs - int(hi))
         high = sp.oo if lo is None else sp.Integer(obs - int(lo))
         node = NoiseNode(
-            self.law_cls, loc=sp.Integer(0), scale=sp.Float(scale), low=low, high=high)
+            self.law_cls, loc=sp.Integer(0), scale=sp.Float(scale), low=-sp.oo, high=sp.oo)
         if symbol is not None:
             node.expr = sp.Symbol(symbol)
+        bounded(node, low, high)
         return NoisyInt(obs, DerivedNode(sp.Integer(obs) - node.expr, deps=(node,)))
 
     def _drop_inert(self, obs, scale, lo, hi):
@@ -205,7 +208,9 @@ class DiscreteGaussianFamily(LatticeFamily):
             return None
         low = sp.Integer(obs_a - int(a_hi)) if math.isfinite(a_hi) else -sp.oo
         high = sp.Integer(obs_a - int(a_lo)) if math.isfinite(a_lo) else sp.oo
-        node = NoiseNode(DiscreteGaussian, loc=delta, scale=scale, low=low, high=high)
+        node = bounded(
+            NoiseNode(DiscreteGaussian, loc=delta, scale=scale, low=-sp.oo, high=sp.oo),
+            low, high)
         a_root = DerivedNode(sp.Integer(obs_a) - node.expr, deps=(node,))
         b_root = DerivedNode(sp.Integer(total) - a_root.expr, deps=(a_root,))
         return NoisyInt(obs_a, a_root), NoisyInt(obs_b, b_root)

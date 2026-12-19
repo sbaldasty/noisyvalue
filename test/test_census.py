@@ -22,6 +22,7 @@ from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.dataset import BoundOnly, GeographyUnavailable
 from noisyvalue.graph import NoiseNode
+from noisyvalue.groups import own_params
 from noisyvalue.laws import DiscreteGaussian
 from sympy import oo
 
@@ -213,16 +214,17 @@ def test_hhgq_lower_bounds_do_not_reach_a_sliced_category(pl94_root):
     node = _only_noise(whole[whole["hhgq"] == "correctional"]["value"].array[0])
     # the cell *is* the category total, so its lower bound of 5 binds; in
     # eps space that is a ceiling of obs - 5 = -2
+    # (a factor of the noise; its law, the likelihood, is not truncated)
     assert node.law is DiscreteGaussian
-    assert node.params.high != oo
-    assert float(node.params.high) == -2
+    assert node.params.high == oo
+    assert float(own_params(node).high) == -2
 
     # the detailed query slices the category by age, ethnicity and race, and a
     # slice is not bounded below by what the whole category must hold
     detailed = view.query("detailed")
     sliced_node = _only_noise(detailed[detailed["hhgq"] == "correctional"]["value"].array[0])
     assert sliced_node.law is DiscreteGaussian
-    assert sliced_node.params.low == -oo and sliced_node.params.high == oo
+    assert sliced_node.group is None
 
 
 def test_nonnegativity_can_be_declined(pl94_root):

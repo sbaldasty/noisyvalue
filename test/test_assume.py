@@ -170,6 +170,16 @@ def test_a_range_too_deep_in_a_tail_is_refused():
         assume_between(x, -1000, -900)
 
 
+def test_a_range_deep_in_a_tail_of_integer_noise_is_exact_not_refused():
+    # Lattice laws are tabulated in log space, so no range of integers is too
+    # far out; only an empty one is impossible.
+    x = NoisyInt.observe(0, DiscreteGaussian, scale=1)
+    assume_between(x, 10_000, 10_002)
+    assert set(_draws(x, n=2000).tolist()) == {10_000}
+    with pytest.raises(ValueError, match="contradicts"):
+        assume_between(NoisyInt.observe(0, DiscreteGaussian, scale=1), 0.2, 0.8)
+
+
 def _noisy_scale():
     return NoisyFloat.observe(
         1.0, Gaussian, scale=NoisyFloat.gaussian(3, 1, low=1, high=5, obs=3.0))
@@ -668,7 +678,7 @@ def test_assume_sums_equals_one_assume_sum_per_key(order):
     for i in order:
         assert assume_sums(levels[i], _children(levels[i + 1])) is None
     (group,) = {_source(v).group for v in values}
-    assert len(group.facts) == 1 + 3 + 12
+    assert len(group.linears) == 1 + 3 + 12
 
     for value, other in zip(values, one_by_one):
         beliefs = [
@@ -759,7 +769,7 @@ def test_repeating_sums_changes_nothing():
         for i in (0, 1):
             assume_sums(levels[i], _children(levels[i + 1]))
     (group,) = {_source(v).group for v in values}
-    assert len(group.facts) == 3
+    assert len(group.linears) == 3
 
 
 # ── factors: ranges and priors ────────────────────────────────────────────────

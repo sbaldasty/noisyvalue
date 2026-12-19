@@ -35,6 +35,7 @@ from noisyvalue.dataset import (
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.dataset.solve import build_values
 from noisyvalue.graph import NoiseNode
+from noisyvalue.groups import own_params
 from noisyvalue.laws import DiscreteGaussian
 from sympy import oo
 
@@ -470,15 +471,17 @@ def test_a_bound_outside_the_sampled_support_is_dropped_as_inert():
     # 0 and 10**9 are both hundreds of sd away, so neither can bind
     node = _noise(values[0])
     assert node.law is DiscreteGaussian
-    assert node.params.low == -oo and node.params.high == oo
+    assert node.group is None
 
     tight = BoundedHistogram(marginal_coarsening(universe, {}),
                              hi=np.array([[505]]))
     _, values = _cells(universe, ("*", "*"), [500], [tight])
     node = _noise(values[0])
     assert node.law is DiscreteGaussian
-    # theta <= 505 becomes a lower bound in eps-space (eps = obs - theta)
-    assert node.params.low != -oo
+    # theta <= 505 becomes a lower bound in eps-space (eps = obs - theta),
+    # as a factor: the law itself stays untruncated
+    assert node.params.low == -oo
+    assert own_params(node).low != -oo
     assert sample_noisy_values(values[0], n=400, rng=1)[0].draws.max() <= 505
 
 

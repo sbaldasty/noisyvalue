@@ -16,6 +16,7 @@ import sympy as sp
 
 from .core import NoisyFloat, NoisyInt
 from .graph import NoiseNode
+from .groups import bounded
 from .laws import DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
 
 
@@ -61,8 +62,9 @@ def _posterior_node(mechanism, discrete, center, scale, low=None, high=None):
     choice `dataset/solve.py` makes for release cells).  `low`/`high` are
     prior knowledge that the true value cannot fall outside them (e.g. zero
     as a lower bound for counts, or a released statistic's own declared
-    sensitivity bounds) -- both `Gaussian`/`Laplace` and their
-    discrete-lattice counterparts accept truncation the same way.
+    sensitivity bounds), so they become a `Range` factor (`groups.bounded`)
+    and the law stays the likelihood; values bounded alone are still drawn
+    from the truncated law.
     """
     law_cls = _LAWS[(mechanism, discrete)]
     center = float(center)
@@ -73,12 +75,13 @@ def _posterior_node(mechanism, discrete, center, scale, low=None, high=None):
     if high is not None and high > center + slack:
         high = None
     to_bound = (lambda v: sp.Integer(int(v))) if discrete else (lambda v: sp.Float(float(v)))
-    return NoiseNode(
-        law_cls,
-        loc=sp.Float(center),
-        scale=sp.Float(scale),
-        low=-sp.oo if low is None else to_bound(low),
-        high=sp.oo if high is None else to_bound(high))
+    node = NoiseNode(
+        law_cls, loc=sp.Float(center), scale=sp.Float(scale), low=-sp.oo, high=sp.oo)
+    # The bounds are prior knowledge, so a factor, not part of the law
+    return bounded(
+        node,
+        -sp.oo if low is None else to_bound(low),
+        sp.oo if high is None else to_bound(high))
 
 
 def _issue(obs, node, discrete):

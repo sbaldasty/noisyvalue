@@ -2,7 +2,7 @@
 
 A `Group` holds noise nodes and factors over them (see `factors.py`).  Each
 member keeps its own law, and the joint posterior is the product of the laws
-and every factor: `Range`s and `Prior`s of one member, and `Linear` facts that
+and every factor: `Range`s and `Prior`s of one member, and `Linear`s that
 bound a signed sum of members and so make them dependent.  Nothing derived is
 stored, so the order in which factors became known cannot matter.
 
@@ -11,8 +11,8 @@ them (`drawn_alone`, `own_params`), which works for every law with bounds,
 continuous ones included.  Everything else is solved as described below.
 
 The posterior is solved exactly by message passing, which needs the group to be
-a tree: following facts from source to source never leads back to the start.
-`assume.py` refuses facts that would close a loop, such as the row *and* column
+a tree: following `Linear`s from source to source never leads back to the start.
+`assume.py` refuses sums that would close a loop, such as the row *and* column
 totals of one table.
 
 One pass over the tree turns each subtree into a `Message`, a distribution over
@@ -34,10 +34,11 @@ from .graph import NoiseNode
 
 
 class Contradiction(ValueError):
-    """The facts of a group leave no possible value, or none whose probability
-    is large enough to compute.  `fact` is the one at which that showed."""
+    """The factors of a group leave no possible value, or none whose
+    probability is large enough to compute.  `factor` is the `Linear` at
+    which that showed, if any."""
 
-    fact = None
+    factor = None
 
 
 # ── messages ─────────────────────────────────────────────────────────────────
@@ -223,7 +224,7 @@ class Group:
     """Noise nodes and the factors over them; the `Linear` ones form a tree.
 
     Factors are kept combined: one `Range` and at most one `Prior` per member,
-    and one `Linear` per set of signed terms, so `facts` maps those terms to
+    and one `Linear` per set of signed terms, so `linears` maps those terms to
     it.  A group is built up with `add` and `absorb`, and never modified once
     attached: a new factor makes a new group and points the members' `group`
     at it.  The members' own parameters may change at any time, so a group is
@@ -232,7 +233,7 @@ class Group:
 
     def __init__(self, nodes, factors=()):
         self.nodes = {node.expr: node for node in nodes}
-        self.facts = {}    # frozenset of the terms of a Linear -> the Linear
+        self.linears = {}  # frozenset of the terms of a Linear -> the Linear
         self.ranges = {}   # symbol -> Range
         self.priors = {}   # symbol -> Prior
         for factor in factors:
@@ -240,11 +241,11 @@ class Group:
 
     @property
     def factors(self):
-        return (*self.facts.values(), *self.ranges.values(), *self.priors.values())
+        return (*self.linears.values(), *self.ranges.values(), *self.priors.values())
 
     @property
     def size(self):
-        return len(self.nodes) + len(self.facts)
+        return len(self.nodes) + len(self.linears)
 
     def add(self, factor):
         """Add a factor about members, combined with what is known: ranges
@@ -252,11 +253,11 @@ class Group:
         Raises `ValueError` for a second prior on a member."""
         if isinstance(factor, Linear):
             terms = frozenset(factor.terms.items())
-            known = self.facts.get(terms)
+            known = self.linears.get(terms)
             if known is not None:
                 factor = Linear(
                     factor.terms, max(known.low, factor.low), min(known.high, factor.high))
-            self.facts[terms] = factor
+            self.linears[terms] = factor
         elif isinstance(factor, Range):
             known = self.ranges.get(factor.symbol)
             if known is not None:
@@ -273,7 +274,7 @@ class Group:
     def absorb(self, other):
         """Add the members and factors of `other`, which shares none."""
         self.nodes.update(other.nodes)
-        self.facts.update(other.facts)
+        self.linears.update(other.linears)
         self.ranges.update(other.ranges)
         self.priors.update(other.priors)
 
@@ -283,26 +284,27 @@ class Group:
         node = self.nodes[symbol]
         params = node.params
         r = self.ranges.get(symbol)
-        if r is not None and _has_bounds(node.law):
+        if r is not None and has_bounds(node.law):
             params = params.replace(
-                low=sp.Max(params.low, r.low), high=sp.Min(params.high, r.high))
+                low=_narrower(sp.Max, params.low, r.low, -sp.oo),
+                high=_narrower(sp.Min, params.high, r.high, sp.oo))
         return params
 
     @property
     def lone(self):
         """Whether this is one member drawn from its own law: no factor but
         a range, which its law takes in as truncation."""
-        if len(self.nodes) != 1 or self.facts or self.priors:
+        if len(self.nodes) != 1 or self.linears or self.priors:
             return False
         (node,) = self.nodes.values()
-        return _has_bounds(node.law)
+        return has_bounds(node.law)
 
     def _belief(self, kind, symbol):
         node = self.nodes[symbol]
         belief = kind.of(node.law, self.params(symbol).map(float))
         # A range is in the parameters already, where the law has bounds
         weights = [self.priors.get(symbol)]
-        if not _has_bounds(node.law):
+        if not has_bounds(node.law):
             weights.append(self.ranges.get(symbol))
         for factor in weights:
             if factor is not None:
@@ -316,38 +318,38 @@ class Group:
     def solve(self, wanted=None):
         """The joint posterior of the symbols `wanted` (default all).
 
-        Raises `Contradiction` if the facts cannot all hold, and
+        Raises `Contradiction` if the factors cannot all hold, and
         `NotImplementedError` if no kind of message suits every member.
         """
         kind = self._message_kind()
         wanted = set(self.nodes if wanted is None else wanted)
         root = min(wanted, key=str)
 
-        # Top-down: each fact with the member it was reached from
-        facts_at = {symbol: [] for symbol in self.nodes}
-        for fact in self.facts.values():
-            for symbol in fact.terms:
-                facts_at[symbol].append(fact)
+        # Top-down: each sum with the member it was reached from
+        linears_at = {symbol: [] for symbol in self.nodes}
+        for linear in self.linears.values():
+            for symbol in linear.terms:
+                linears_at[symbol].append(linear)
         reached = []
         frontier = [(root, None)]
         while frontier:
             parent, via = frontier.pop()
-            for fact in facts_at[parent]:
-                if fact is via:
+            for linear in linears_at[parent]:
+                if linear is via:
                     continue
-                children = [symbol for symbol in fact.terms if symbol != parent]
-                reached.append((fact, parent, children))
-                frontier.extend((child, fact) for child in children)
+                children = [symbol for symbol in linear.terms if symbol != parent]
+                reached.append((linear, parent, children))
+                frontier.extend((child, linear) for child in children)
 
-        # Bottom-up: fold each fact into the member it was reached from
+        # Bottom-up: fold each sum into the member it was reached from
         beliefs = {symbol: self._belief(kind, symbol) for symbol in self.nodes}
         steps = []
-        for fact, parent, children in reversed(reached):
-            parts = [_signed(beliefs[c], fact.terms[c]) for c in children]
-            sign = fact.terms[parent]
+        for linear, parent, children in reversed(reached):
+            parts = [_signed(beliefs[c], linear.terms[c]) for c in children]
+            sign = linear.terms[parent]
             slope = 0.0
-            if fact.low == fact.high:
-                slope = _centring_tilt([*parts, _signed(beliefs[parent], sign)], fact.low)
+            if linear.low == linear.high:
+                slope = _centring_tilt([*parts, _signed(beliefs[parent], sign)], linear.low)
                 if slope:
                     parts = [part.tilted(slope) for part in parts]
             # Parts nobody wants are summed on their own and never drawn
@@ -357,15 +359,15 @@ class Group:
             if unwanted:
                 halves[0] = _Sum(halves[0].message)
             total = _add_up(halves)
-            # The tilt has to reach every term of the fact, the parent included
+            # The tilt has to reach every term of the sum, the parent included
             try:
                 beliefs[parent] = _tilted(beliefs[parent], slope * sign).given_sum(
-                    sign, total.message, fact.low, fact.high)
+                    sign, total.message, linear.low, linear.high)
             except Contradiction as error:
-                error.fact = fact
+                error.factor = linear
                 raise
             if drawn:
-                steps.append(_Step(fact, parent, total))
+                steps.append(_Step(linear, parent, total))
                 wanted.add(parent)
         return SolvedGroup(root, beliefs[root], steps[::-1])
 
@@ -380,7 +382,7 @@ class Group:
 
 
 class _Sum(NamedTuple):
-    """A node of the binary tree that adds up the parts of a fact."""
+    """A node of the binary tree that adds up the parts of a `Linear`."""
     message: Message
     symbol: object = None  # at a leaf, the member to draw, if it is wanted
     halves: tuple = ()     # the two nodes this one is the sum of
@@ -435,8 +437,8 @@ def _centring_tilt(messages, total):
 
 
 class _Step(NamedTuple):
-    """Drawing the wanted members of `fact` other than `parent`, given it."""
-    fact: Linear
+    """Drawing the wanted members of `linear` other than `parent`, given it."""
+    linear: Linear
     parent: object
     total: _Sum
 
@@ -453,7 +455,7 @@ class SolvedGroup:
         self._belief = belief
         self._steps = steps
         self.dims = 1 + sum(
-            (step.fact.low != step.fact.high) + step.total.splits for step in steps)
+            (step.linear.low != step.linear.high) + step.total.splits for step in steps)
 
     @property
     def belief(self):
@@ -470,11 +472,11 @@ class SolvedGroup:
         u = iter(u)
         values = {self._root: self._belief.draw(next(u))}
         for step in self._steps:
-            fact = step.fact
-            offset = fact.terms[step.parent] * values[step.parent]
-            total = fact.low - offset
-            if fact.low != fact.high:
-                total = step.total.message.draw_between(total, fact.high - offset, next(u))
+            linear = step.linear
+            offset = linear.terms[step.parent] * values[step.parent]
+            total = linear.low - offset
+            if linear.low != linear.high:
+                total = step.total.message.draw_between(total, linear.high - offset, next(u))
             pending = [(step.total, total)]
             while pending:
                 node, total = pending.pop()
@@ -483,13 +485,39 @@ class SolvedGroup:
                     part = right.message.draw_part(left.message, total, next(u))
                     pending += (left, total - part), (right, part)
                 elif node.symbol is not None:
-                    values[node.symbol] = fact.terms[node.symbol] * total
+                    values[node.symbol] = linear.terms[node.symbol] * total
         # Adding 0.0 turns a negated zero back into plain zero
         return {symbol: np.asarray(v, dtype=float) + 0.0 for symbol, v in values.items()}
 
 
-def _has_bounds(law):
+def _narrower(pick, a, b, open_end):
+    """`pick(a, b)`, without SymPy's work when either end is open, as the
+    law's own usually is: that is a large part of sampling many values."""
+    if a == open_end:
+        return b
+    if b == open_end:
+        return a
+    return pick(a, b)
+
+
+def has_bounds(law):
+    """Whether `law` has `low` and `high` parameters, and so takes a range in
+    as truncation."""
     return {"low", "high"} <= {f.name for f in dataclasses.fields(law.Params)}
+
+
+def bounded(node, low=-sp.oo, high=sp.oo):
+    """`node`, new and in no group, with the factor `low <= node <= high`
+    attached; infinite ends add nothing.
+
+    The law is left as it is, the likelihood, and the range becomes a factor,
+    as `assume_between` would make it, but without its checks: for code that
+    builds many values at once and knows the range is possible.
+    """
+    low, high = sp.sympify(low), sp.sympify(high)
+    if low != -sp.oo or high != sp.oo:
+        Group([node], [Range(node.expr, low, high)]).attach()
+    return node
 
 
 def drawn_alone(node):

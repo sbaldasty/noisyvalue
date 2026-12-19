@@ -12,7 +12,7 @@ from sympy import Add, Eq, Equality, Integer, Mul, Symbol
 from sympy import sympify
 
 from .graph import NoiseNode
-from .groups import groups_of
+from .groups import drawn_alone, groups_of, own_params
 
 
 def solve_theta_substitutions(thetas, eqns):
@@ -125,8 +125,14 @@ class SamplerInputs(NamedTuple):
 
 
 def _same_distribution(a, b):
-    return (a.law is b.law and a.params.as_dict() == b.params.as_dict()
-            and a.group is b.group)
+    if a.law is not b.law or a.params.as_dict() != b.params.as_dict():
+        return False
+    if a.group is b.group:
+        return True
+    # Two reads of one cell each come with a range of their own: alike if
+    # each is drawn alone, from equal truncations
+    return (drawn_alone(a) and drawn_alone(b)
+            and own_params(a).as_dict() == own_params(b).as_dict())
 
 
 def _register(node, known_nodes):
