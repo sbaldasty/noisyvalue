@@ -453,48 +453,18 @@ def _assume_zero(differences, keys=None):
     plan.carry_out()
 
 
-class _Cluster:
-    """Sources tied together, directly or not, and the factors about them."""
-
-    def __init__(self, nodes, factors=()):
-        self.nodes = {node.expr: node for node in nodes}
-        self.facts = {}    # terms of a Linear -> the Linear
-        self.ranges = {}   # symbol -> (low, high), all its ranges in one
-        self.priors = {}   # symbol -> its Prior
-        for factor in factors:
-            if isinstance(factor, Linear):
-                self.facts[frozenset(factor.terms.items())] = factor
-            elif isinstance(factor, Range):
-                self.narrow(factor.symbol, factor.low, factor.high)
-            else:
-                self.priors[factor.symbol] = factor
-
-    def narrow(self, symbol, low, high):
-        before = self.ranges.get(symbol, (-sp.oo, sp.oo))
-        self.ranges[symbol] = sp.Max(before[0], low), sp.Min(before[1], high)
-
-    @property
-    def size(self):
-        return len(self.nodes) + len(self.facts)
-
-    def group(self):
-        return Group(self.nodes.values(), [
-            *self.facts.values(),
-            *(Range(symbol, *ends) for symbol, ends in self.ranges.items()),
-            *self.priors.values()])
-
-
 class _Plan:
     """Assumptions to be made together, or not at all.
 
     `add` and `add_prior` check each one without changing anything, and
-    `carry_out` changes the sources.  In between, the plan holds the clusters
-    that the sources involved end up in, with all their factors.
+    `carry_out` changes the sources.  In between, the plan holds new groups
+    for the sources involved, with all their factors, which are attached only
+    at the end.
     """
 
     def __init__(self):
-        self._clusters = {}   # symbol -> _Cluster, for the sources involved
-        self._keys = {}       # terms of a fact -> the key it was added for
+        self._groups = {}   # symbol -> new Group, for the sources involved
+        self._keys = {}     # terms of a fact -> the key it was added for
 
     def add(self, form, low, high, key=_NO_KEY):
         """Plan for `low <= form <= high`."""
@@ -512,21 +482,19 @@ class _Plan:
             raise NotImplementedError(
                 f"Cannot assume a prior for a {node.law.__name__} value: only "
                 "integer-valued noise is supported")
-        cluster = self._cluster_of(node)
-        if symbol in cluster.priors:
+        group = self._group_of(node)
+        if symbol in group.priors:
             raise ValueError(
                 "This value already has a prior; use `copy` to try another")
         # The noise is (true value - offset) / slope
         offset = int(form.offset)
         if slope > 0:
-            prior = Prior(symbol, int(values[0]) - offset, weights)
+            group.add(Prior(symbol, int(values[0]) - offset, weights))
         else:
-            prior = Prior(symbol, offset - int(values[-1]), weights[::-1])
-        cluster.priors[symbol] = prior
+            group.add(Prior(symbol, offset - int(values[-1]), weights[::-1]))
 
     def carry_out(self):
-        clusters = {id(c): c for c in self._clusters.values()}
-        groups = [c.group() for c in clusters.values()]
+        groups = list({id(g): g for g in self._groups.values()}.values())
         for group in groups:
             if not group.lone:
                 self._solve(group)
@@ -554,9 +522,9 @@ class _Plan:
         node_low, node_high = ends if slope > 0 else ends[::-1]
         if node.law.integer_valued:
             node_low, node_high = sp.ceiling(node_low), sp.floor(node_high)
-        cluster = self._cluster_of(node)
-        cluster.narrow(symbol, node_low, node_high)
-        new_low, new_high = cluster.ranges[symbol]
+        group = self._group_of(node)
+        group.add(Range(symbol, node_low, node_high))
+        new_low, new_high = group.ranges[symbol].low, group.ranges[symbol].high
         if new_low > new_high:
             raise ValueError(_CONTRADICTION)
         if bounded:
@@ -565,7 +533,7 @@ class _Plan:
             _check_possible(node.law, params)
 
     def _link(self, form, low, high, key):
-        """Tie the sources of `form` into one cluster."""
+        """Tie the sources of `form` into one group."""
         scale = min(abs(slope) for slope in form.slopes.values())
         terms = {symbol: slope / scale for symbol, slope in form.slopes.items()}
         if any(abs(slope) != 1 for slope in terms.values()):
@@ -581,37 +549,31 @@ class _Plan:
         terms = {symbol: int(sign) for symbol, sign in terms.items()}
         low, high = float(sp.ceiling(low)), float(sp.floor(high))
 
-        clusters = [self._cluster_of(node) for node in form.nodes.values()]
-        clusters = list({id(c): c for c in clusters}.values())
+        groups = [self._group_of(node) for node in form.nodes.values()]
+        groups = list({id(g): g for g in groups}.values())
         same = frozenset(terms.items())
-        known = clusters[0].facts.get(same)
-        if known is not None:
-            low, high = max(known.low, low), min(known.high, high)
-        elif len(clusters) < len(terms):
+        if same not in groups[0].facts and len(groups) < len(terms):
             raise NotImplementedError(
                 "Cannot make this assumption because some of the values are "
                 "already linked to each other by others; only sums that nest "
                 "like a tree are supported")
 
-        # Into the largest, so that building up a big cluster stays cheap
-        merged = max(clusters, key=lambda c: c.size)
-        for cluster in clusters:
-            if cluster is not merged:
-                merged.nodes.update(cluster.nodes)
-                merged.facts.update(cluster.facts)
-                merged.ranges.update(cluster.ranges)
-                merged.priors.update(cluster.priors)
-                self._clusters.update(dict.fromkeys(cluster.nodes, merged))
-        merged.facts[same] = Linear(terms, low, high)
+        # Into the largest, so that building up a big group stays cheap
+        merged = max(groups, key=lambda g: g.size)
+        for group in groups:
+            if group is not merged:
+                merged.absorb(group)
+                self._groups.update(dict.fromkeys(group.nodes, merged))
+        merged.add(Linear(terms, low, high))
         self._keys[same] = key
 
-    def _cluster_of(self, node):
-        if node.expr not in self._clusters:
-            group = node.group
-            cluster = _Cluster([node]) if group is None else _Cluster(
-                group.nodes.values(), group.factors)
-            self._clusters.update(dict.fromkeys(cluster.nodes, cluster))
-        return self._clusters[node.expr]
+    def _group_of(self, node):
+        """The new group of `node`, which starts as a copy of its current one."""
+        if node.expr not in self._groups:
+            old = node.group
+            group = Group([node]) if old is None else Group(old.nodes.values(), old.factors)
+            self._groups.update(dict.fromkeys(group.nodes, group))
+        return self._groups[node.expr]
 
     def _solve(self, group):
         try:

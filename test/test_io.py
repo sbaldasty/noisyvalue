@@ -200,6 +200,25 @@ def test_groups_are_saved_as_members_and_tagged_factors(tmp_path):
     assert sorted(f["tag"] for f in group["factors"]) == ["linear", "prior", "range"]
 
 
+def test_a_prior_shared_by_many_values_is_saved_once(tmp_path):
+    rng = np.random.default_rng(0)
+    values = [NoisyInt.observe(int(o), DiscreteGaussian, scale=30)
+              for o in rng.integers(0, 500, size=50)]
+    nv.assume_alike(values)
+    p = tmp_path / "data.json"
+    save(p, np.array(values, dtype=object))
+    doc = json.loads(p.read_text())
+    assert len(doc["tables"]) == 1
+    loaded = load(p)
+    priors = {id(f.weights_table)
+              for v in loaded for n in v._root.closure() if isinstance(n, NoiseNode)
+              for f in n.group.factors}
+    assert len(priors) == 1
+    before, after = (sample_noisy_values(*vs[:5], n=4000, rng=0) for vs in (values, loaded))
+    for b, a in zip(before, after):
+        assert a.draws.mean() == pytest.approx(b.draws.mean(), abs=3)
+
+
 def test_load_rejects_an_unknown_factor(tmp_path):
     p = tmp_path / "data.json"
     save(p, _assumed_values())

@@ -26,9 +26,10 @@ from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 VERSION = 10
 
 # Version 9 added groups; a version 8 file is one without any.  Version 10
-# lists a group's members and all its factors, each with a tag; a version 9
-# group has only sums, under "facts", and a range was written into the noise
-# node's parameters instead.
+# lists a group's members and all its factors, each with a tag, and keeps the
+# weights of priors in "tables", each distinct one once; a version 9 group has
+# only sums, under "facts", and a range was written into the noise node's
+# parameters instead.
 READABLE_VERSIONS = (8, 9, 10)
 
 
@@ -390,12 +391,37 @@ class LaplaceCensoredSerializer(LawSerializer):
 # ----------------------------------------------------------------------------
 
 
+class Tables:
+    """Arrays of numbers that factors refer to by position, each distinct one
+    saved once: one prior learned for thousands of values is one table."""
+
+    def __init__(self, saved=()):
+        self.arrays = [np.asarray(t, dtype=float) for t in saved]
+        self._positions = {}
+
+    def add(self, array):
+        """The position of `array`, which is added if it is new."""
+        array = np.asarray(array, dtype=float)
+        key = (array.shape, array.tobytes())
+        if key not in self._positions:
+            self._positions[key] = len(self.arrays)
+            self.arrays.append(array)
+        return self._positions[key]
+
+    def __getitem__(self, position):
+        return self.arrays[position]
+
+    def to_list(self):
+        return [array.tolist() for array in self.arrays]
+
+
 class FactorSerializer(Serializer):
     """Saves the factors of a group (see `factors.py`) of one `factor_type`.
 
     Defining a subclass with a `tag`, a `factor_type`, `to_dict` and
     `from_dict` registers it.  `to_dict` leaves out the tag, which is added
-    for it.  Types are matched exactly.
+    for it.  Both get the file's `Tables`, for large arrays that many factors
+    may share.  Types are matched exactly.
     """
 
     factor_type = None
@@ -405,7 +431,11 @@ class FactorSerializer(Serializer):
         return type(obj) is cls.factor_type
 
     @classmethod
-    def from_dict(cls, d, name_map):
+    def to_dict(cls, factor, tables):
+        raise NotImplementedError
+
+    @classmethod
+    def from_dict(cls, d, name_map, tables):
         raise NotImplementedError
 
 
@@ -414,7 +444,7 @@ class LinearSerializer(FactorSerializer):
     factor_type = Linear
 
     @classmethod
-    def to_dict(cls, factor):
+    def to_dict(cls, factor, tables):
         return {
             "terms": {str(symbol): sign for symbol, sign in factor.terms.items()},
             "low": expr_to_dict(factor.low),
@@ -422,7 +452,7 @@ class LinearSerializer(FactorSerializer):
         }
 
     @classmethod
-    def from_dict(cls, d, name_map):
+    def from_dict(cls, d, name_map, tables):
         return Linear({name_map[name]: sign for name, sign in d["terms"].items()},
                       float(expr_from_dict(d["low"], name_map)),
                       float(expr_from_dict(d["high"], name_map)))
@@ -433,12 +463,12 @@ class RangeSerializer(FactorSerializer):
     factor_type = Range
 
     @classmethod
-    def to_dict(cls, factor):
+    def to_dict(cls, factor, tables):
         return {"symbol": str(factor.symbol),
                 "low": expr_to_dict(factor.low), "high": expr_to_dict(factor.high)}
 
     @classmethod
-    def from_dict(cls, d, name_map):
+    def from_dict(cls, d, name_map, tables):
         return Range(name_map[d["symbol"]], expr_from_dict(d["low"], name_map),
                      expr_from_dict(d["high"], name_map))
 
@@ -448,13 +478,13 @@ class PriorSerializer(FactorSerializer):
     factor_type = Prior
 
     @classmethod
-    def to_dict(cls, factor):
+    def to_dict(cls, factor, tables):
         return {"symbol": str(factor.symbol), "start": factor.start,
-                "weights": factor.weights_table.tolist()}
+                "table": tables.add(factor.weights_table)}
 
     @classmethod
-    def from_dict(cls, d, name_map):
-        return Prior(name_map[d["symbol"]], d["start"], d["weights"])
+    def from_dict(cls, d, name_map, tables):
+        return Prior(name_map[d["symbol"]], d["start"], tables[d["table"]])
 
 
 # ----------------------------------------------------------------------------
@@ -763,30 +793,30 @@ def expr_from_dict(d, name_map):
     cls = serializer_for_tag(SympySerializer, tag)
     return cls.from_dict(d, name_map)
 
-def group_to_dict(group):
+def group_to_dict(group, tables):
     return {
         "members": [str(symbol) for symbol in group.nodes],
-        "factors": [factor_to_dict(factor) for factor in group.factors],
+        "factors": [factor_to_dict(factor, tables) for factor in group.factors],
     }
 
-def group_from_dict(d, built, name_map):
+def group_from_dict(d, built, name_map, tables):
     if "factors" in d:
-        factors = [factor_from_dict(f, name_map) for f in d["factors"]]
+        factors = [factor_from_dict(f, name_map, tables) for f in d["factors"]]
     else:
         # Version 9: sums only, without a tag
-        factors = [LinearSerializer.from_dict(f, name_map) for f in d["facts"]]
+        factors = [LinearSerializer.from_dict(f, name_map, tables) for f in d["facts"]]
     members = d.get("members") or {name for f in d["facts"] for name in f["terms"]}
     return Group([built[name] for name in members], factors)
 
-def factor_to_dict(factor):
+def factor_to_dict(factor, tables):
     cls = serializer_for_obj(factor, FactorSerializer)
-    return {"tag": cls.tag, **cls.to_dict(factor)}
+    return {"tag": cls.tag, **cls.to_dict(factor, tables)}
 
-def factor_from_dict(d, name_map):
+def factor_from_dict(d, name_map, tables):
     tag = d["tag"]
     if tag not in Serializer.subclasses:
         raise ValueError(f"Unknown kind of factor in file: {tag!r}")
-    return serializer_for_tag(FactorSerializer, tag).from_dict(d, name_map)
+    return serializer_for_tag(FactorSerializer, tag).from_dict(d, name_map, tables)
 
 def save(path, container):
     """Save a NoisyValue, ndarray of NoisyValues, or list/tuple of either to a JSON file."""
@@ -806,10 +836,12 @@ def save(path, container):
         for node in group.nodes.values():
             nodes.setdefault(_node_name(node), node)
 
+    tables = Tables()
     doc = {
         "version": VERSION,
         "nodes": {name: node_to_dict(node) for name, node in nodes.items()},
-        "groups": [group_to_dict(group) for group in groups],
+        "groups": [group_to_dict(group, tables) for group in groups],
+        "tables": tables.to_list(),
         "container": serializer.to_dict(container),
     }
     with open(path, "w") as f:
@@ -849,7 +881,8 @@ def load(path):
         name_map[old_name] = node.expr
         built[old_name] = node
 
+    tables = Tables(doc.get("tables", []))
     for group in doc.get("groups", []):
-        group_from_dict(group, built, name_map).attach()
+        group_from_dict(group, built, name_map, tables).attach()
 
     return container_from_dict(ContainerSerializer, doc["container"], built)

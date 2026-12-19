@@ -222,45 +222,77 @@ MESSAGE_KINDS = (Table,)
 class Group:
     """Noise nodes and the factors over them; the `Linear` ones form a tree.
 
-    Never modified: a new factor makes a new group and points the members'
-    `group` at it.  The members' own parameters may change at any time, so a
-    group is solved afresh whenever its posterior is needed.
+    Factors are kept combined: one `Range` and at most one `Prior` per member,
+    and one `Linear` per set of signed terms, so `facts` maps those terms to
+    it.  A group is built up with `add` and `absorb`, and never modified once
+    attached: a new factor makes a new group and points the members' `group`
+    at it.  The members' own parameters may change at any time, so a group is
+    solved afresh whenever its posterior is needed.
     """
 
-    def __init__(self, nodes, factors):
+    def __init__(self, nodes, factors=()):
         self.nodes = {node.expr: node for node in nodes}
-        self.factors = tuple(factors)
-        self.facts = tuple(f for f in self.factors if isinstance(f, Linear))
-        self._ranges = {}
-        self._priors = {}
-        for factor in self.factors:
-            if isinstance(factor, Range):
-                self._ranges.setdefault(factor.symbol, []).append(factor)
-            elif isinstance(factor, Prior):
-                self._priors.setdefault(factor.symbol, []).append(factor)
+        self.facts = {}    # frozenset of the terms of a Linear -> the Linear
+        self.ranges = {}   # symbol -> Range
+        self.priors = {}   # symbol -> Prior
+        for factor in factors:
+            self.add(factor)
 
-    def ranges(self, symbol):
-        return tuple(self._ranges.get(symbol, ()))
+    @property
+    def factors(self):
+        return (*self.facts.values(), *self.ranges.values(), *self.priors.values())
 
-    def priors(self, symbol):
-        return tuple(self._priors.get(symbol, ()))
+    @property
+    def size(self):
+        return len(self.nodes) + len(self.facts)
+
+    def add(self, factor):
+        """Add a factor about members, combined with what is known: ranges
+        of one member, and sums over the same terms, narrow each other.
+        Raises `ValueError` for a second prior on a member."""
+        if isinstance(factor, Linear):
+            terms = frozenset(factor.terms.items())
+            known = self.facts.get(terms)
+            if known is not None:
+                factor = Linear(
+                    factor.terms, max(known.low, factor.low), min(known.high, factor.high))
+            self.facts[terms] = factor
+        elif isinstance(factor, Range):
+            known = self.ranges.get(factor.symbol)
+            if known is not None:
+                factor = Range(factor.symbol, sp.Max(known.low, factor.low),
+                               sp.Min(known.high, factor.high))
+            self.ranges[factor.symbol] = factor
+        elif isinstance(factor, Prior):
+            if factor.symbol in self.priors:
+                raise ValueError(f"{factor.symbol} already has a prior")
+            self.priors[factor.symbol] = factor
+        else:
+            raise TypeError(f"Not a factor: {factor!r}")
+
+    def absorb(self, other):
+        """Add the members and factors of `other`, which shares none."""
+        self.nodes.update(other.nodes)
+        self.facts.update(other.facts)
+        self.ranges.update(other.ranges)
+        self.priors.update(other.priors)
 
     def params(self, symbol):
-        """The parameters of a member's law, truncated to its ranges where
+        """The parameters of a member's law, truncated to its range where
         the law has bounds."""
         node = self.nodes[symbol]
         params = node.params
-        if _has_bounds(node.law):
-            for r in self.ranges(symbol):
-                params = params.replace(
-                    low=sp.Max(params.low, r.low), high=sp.Min(params.high, r.high))
+        r = self.ranges.get(symbol)
+        if r is not None and _has_bounds(node.law):
+            params = params.replace(
+                low=sp.Max(params.low, r.low), high=sp.Min(params.high, r.high))
         return params
 
     @property
     def lone(self):
         """Whether this is one member drawn from its own law: no factor but
-        ranges, which its law takes in as truncation."""
-        if len(self.nodes) != 1 or self.facts or self._priors:
+        a range, which its law takes in as truncation."""
+        if len(self.nodes) != 1 or self.facts or self.priors:
             return False
         (node,) = self.nodes.values()
         return _has_bounds(node.law)
@@ -268,11 +300,13 @@ class Group:
     def _belief(self, kind, symbol):
         node = self.nodes[symbol]
         belief = kind.of(node.law, self.params(symbol).map(float))
+        # A range is in the parameters already, where the law has bounds
+        weights = [self.priors.get(symbol)]
         if not _has_bounds(node.law):
-            for r in self.ranges(symbol):
-                belief = belief.weighted(r)
-        for prior in self.priors(symbol):
-            belief = belief.weighted(prior)
+            weights.append(self.ranges.get(symbol))
+        for factor in weights:
+            if factor is not None:
+                belief = belief.weighted(factor)
         return belief
 
     def attach(self):
@@ -291,7 +325,7 @@ class Group:
 
         # Top-down: each fact with the member it was reached from
         facts_at = {symbol: [] for symbol in self.nodes}
-        for fact in self.facts:
+        for fact in self.facts.values():
             for symbol in fact.terms:
                 facts_at[symbol].append(fact)
         reached = []
