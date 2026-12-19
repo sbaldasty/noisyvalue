@@ -39,7 +39,7 @@ def _to_expr(value):
 
 def gaussian(loc, scale):
     return NoiseNode(
-        Gaussian, loc=_to_expr(loc), scale=_to_expr(scale), low=-sp.oo, high=sp.oo)
+        Gaussian, loc=_to_expr(loc), scale=_to_expr(scale))
 
 
 def binomial(n, p):
@@ -47,4 +47,4 @@ def binomial(n, p):
 
 
 def discrete_gaussian(scale):
-    return NoiseNode(DiscreteGaussian, loc=_to_expr(0), scale=_to_expr(scale), low=-sp.oo, high=sp.oo)
+    return NoiseNode(DiscreteGaussian, loc=_to_expr(0), scale=_to_expr(scale))

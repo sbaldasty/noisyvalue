@@ -35,7 +35,7 @@ from noisyvalue.dataset import (
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.dataset.solve import build_values
 from noisyvalue.graph import NoiseNode
-from noisyvalue.groups import own_params
+from noisyvalue.groups import range_of
 from noisyvalue.laws import DiscreteGaussian
 from sympy import oo
 
@@ -480,8 +480,7 @@ def test_a_bound_outside_the_sampled_support_is_dropped_as_inert():
     assert node.law is DiscreteGaussian
     # theta <= 505 becomes a lower bound in eps-space (eps = obs - theta),
     # as a factor: the law itself stays untruncated
-    assert node.params.low == -oo
-    assert own_params(node).low != -oo
+    assert range_of(node)[0] != -oo
     assert sample_noisy_values(values[0], n=400, rng=1)[0].draws.max() <= 505
 
 

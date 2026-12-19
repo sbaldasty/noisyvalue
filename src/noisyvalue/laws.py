@@ -11,9 +11,16 @@ A record holds whatever the context calls for: SymPy expressions inside a
 NumPy arrays for `sample`, anything `float()` accepts for `quantile`.  SymPy
 numbers such as `sp.Float(2)` or `-sp.oo` count as numeric.
 
+A law is untruncated: what is known to bound a source is a `Range` factor
+(`factors.py`), not a parameter.  So `sample`, `quantile` and `tabulate` take
+the ends of a range as arguments, `low` and `high`, and give the law
+restricted to it.  Only the censored laws keep bounds among their parameters,
+since without a finite `low` they are not distributions at all.
+
 To add a law, subclass `Law` with a `Params` type and `_sample`, plus either
-`quantile(params, u)` or `sympy_rv(params)` if it is to be plotted; to save
-values that use it, also give it a `LawSerializer` (see `io.py`).
+`quantile(params, u, low, high)` or `sympy_rv(params)` if it is to be
+plotted; to save values that use it, also give it a `LawSerializer` (see
+`io.py`).
 """
 
 import dataclasses
@@ -64,15 +71,10 @@ class Params:
 
 @dataclass(frozen=True, eq=False)
 class LocationScale(Params):
-    """A location and scale, truncated to `[low, high]`; pass `-oo`/`oo` for
-    an unbounded side.  The bounds have no defaults: truncation is always an
-    explicit choice here, and convenience defaults belong to the `core.py`
-    API layer."""
+    """A location and scale."""
 
     loc: Param
     scale: Param
-    low: Param
-    high: Param
 
 
 @dataclass(frozen=True, eq=False)
@@ -86,7 +88,7 @@ class Trials(Params):
 @dataclass(frozen=True, eq=False)
 class Censored(Params):
     """A censoring cutoff and the scale of the noise behind it, on the
-    support `[low, high]` -- see `LocationScale` for the bounds."""
+    support `[low, high]`; `high` may be `oo`, but `low` must be finite."""
 
     cutoff: Param
     scale: Param
@@ -100,30 +102,34 @@ class Law:
     record of the type named by the law's `Params` attribute.
     `integer_valued` says whether every draw is a whole number.
 
-    A law may also define `quantile(params, u)`, which plotting uses, and
-    `tabulate(params)`, returning consecutive integers and their
-    probabilities, which lets its values take part in `assume_sum` and the
-    like."""
+    A law may also define `quantile(params, u, low=-inf, high=inf)`, which
+    plotting uses, and `tabulate(params, low=-inf, high=inf)`, returning
+    consecutive integers and their probabilities, which lets its values take
+    part in `assume_sum` and the like.  Both give the law restricted to
+    `[low, high]`, as `sample` does."""
 
     Params = None
     integer_valued = False
 
     @classmethod
-    def sample(cls, params, rng, size=None):
-        """Draw one value per element of the broadcast parameters.
+    def sample(cls, params, rng, size=None, low=-np.inf, high=np.inf):
+        """Draw one value per element of the broadcast parameters, from the
+        law restricted to `[low, high]`.
 
         With `size`, the parameters are first broadcast to that shape, so
         constant parameters give `size` independent draws.  The result is a
         float array (0-d for scalar parameters), NaN wherever a parameter
-        combination is invalid.
+        combination is invalid or leaves nothing in `[low, high]`.
         """
         if size is not None:
             params = params.map(
                 lambda v: np.broadcast_to(np.asarray(v, dtype=float), size))
-        return cls._sample(params, rng)
+        return cls._sample(params, float(low), float(high), rng)
 
     @classmethod
-    def _sample(cls, params, rng):
+    def _sample(cls, params, low, high, rng):
+        """Draws at `params` (float arrays, broadcast) within the floats
+        `low` and `high`, which may be infinite."""
         raise NotImplementedError
 
     @classmethod
@@ -139,7 +145,7 @@ class Law:
 
 
 class Gaussian(Law):
-    """A Gaussian, truncated to `[low, high]`."""
+    """A Gaussian."""
 
     Params = LocationScale
 
@@ -148,8 +154,8 @@ class Gaussian(Law):
         return Normal("x", params.loc, params.scale)
 
     @classmethod
-    def _sample(cls, params, rng):
-        loc, scale, low, high = _float_arrays(params.loc, params.scale, params.low, params.high)
+    def _sample(cls, params, low, high, rng):
+        loc, scale, low, high = _float_arrays(params.loc, params.scale, low, high)
         valid = np.isfinite(loc) & (scale > 0) & (low <= high)
         unbounded = valid & np.isneginf(low) & np.isposinf(high)
         if np.all(unbounded):
@@ -166,16 +172,15 @@ class Gaussian(Law):
         return result
 
     @classmethod
-    def quantile(cls, params, u):
-        params = params.map(float)
-        a = -np.inf if params.low == -np.inf else (params.low - params.loc) / params.scale
-        b = np.inf if params.high == np.inf else (params.high - params.loc) / params.scale
+    def quantile(cls, params, u, low=-np.inf, high=np.inf):
+        params, low, high = params.map(float), float(low), float(high)
+        a = -np.inf if low == -np.inf else (low - params.loc) / params.scale
+        b = np.inf if high == np.inf else (high - params.loc) / params.scale
         return scipy.stats.truncnorm.ppf(u, a, b, loc=params.loc, scale=params.scale)
 
 
 class Laplace(Law):
-    """A Laplace, truncated to `[low, high]`.  Truncated sampling and
-    quantiles go through the inverse CDF (scipy has no two-sided truncated
+    """A Laplace.  Truncated sampling and quantiles go through the inverse CDF (scipy has no two-sided truncated
     Laplace); the CDF and its inverse are the closed forms below."""
 
     Params = LocationScale
@@ -199,8 +204,8 @@ class Laplace(Law):
         return loc - scale * np.sign(u - 0.5) * np.log1p(-2.0 * np.abs(u - 0.5))
 
     @classmethod
-    def _sample(cls, params, rng):
-        loc, scale, low, high = _float_arrays(params.loc, params.scale, params.low, params.high)
+    def _sample(cls, params, low, high, rng):
+        loc, scale, low, high = _float_arrays(params.loc, params.scale, low, high)
         valid = np.isfinite(loc) & (scale > 0) & (low <= high)
         safe_loc = np.where(valid, loc, 0.0)
         safe_scale = np.where(valid, scale, 1.0)
@@ -213,36 +218,13 @@ class Laplace(Law):
         return np.where(valid, result, np.nan)
 
     @classmethod
-    def quantile(cls, params, u):
-        params = params.map(float)
-        lo_cdf = 0.0 if params.low == -np.inf else float(cls._cdf(params.low, params.loc, params.scale))
-        hi_cdf = 1.0 if params.high == np.inf else float(cls._cdf(params.high, params.loc, params.scale))
+    def quantile(cls, params, u, low=-np.inf, high=np.inf):
+        params, low, high = params.map(float), float(low), float(high)
+        lo_cdf = 0.0 if low == -np.inf else float(cls._cdf(low, params.loc, params.scale))
+        hi_cdf = 1.0 if high == np.inf else float(cls._cdf(high, params.loc, params.scale))
         u = np.asarray(u, dtype=float)
         v = lo_cdf + u * (hi_cdf - lo_cdf)
         return cls._ppf(v, params.loc, params.scale)
-
-
-class Binomial(Law):
-    Params = Trials
-    integer_valued = True
-
-    @classmethod
-    def sympy_rv(cls, params):
-        return rv("x", BinomialDistribution, params.trials, params.prob, check=False)
-
-    @classmethod
-    def _sample(cls, params, rng):
-        n, p = _float_arrays(params.trials, params.prob)
-        valid = np.isfinite(n) & (n >= 0) & np.isfinite(p) & (p >= 0) & (p <= 1)
-        result = np.asarray(rng.binomial(
-            np.where(valid, n, 0).astype(int),
-            np.where(valid, p, 0.5)), dtype=float)
-        return np.where(valid, result, np.nan)
-
-    @classmethod
-    def tabulate(cls, params):
-        k = np.arange(int(params.trials) + 1)
-        return k, scipy.stats.binom.pmf(k, int(params.trials), params.prob)
 
 
 class TabulatedLattice(Law):
@@ -250,20 +232,21 @@ class TabulatedLattice(Law):
     parameter combination.  Subclasses supply `_valid(params)` and
     `_pmf(params) -> (support, probabilities)`, both given floats; sampling
     and quantiles read that one table, so they are exact for the law as
-    tabulated."""
+    tabulated.  Both also take the ends of the range to restrict the law
+    to, as floats."""
 
     integer_valued = True
 
     @classmethod
-    def _valid(cls, params):
+    def _valid(cls, params, low, high):
         raise NotImplementedError
 
     @classmethod
-    def _pmf(cls, params):
+    def _pmf(cls, params, low, high):
         raise NotImplementedError
 
     @classmethod
-    def _sample(cls, params, rng):
+    def _sample(cls, params, low, high, rng):
         """Each distinct parameter combination is tabulated once and all its
         draws are taken in one `rng.choice`; combinations failing `_valid`
         yield NaN.  So the cost scales with the number of distinct
@@ -279,9 +262,10 @@ class TabulatedLattice(Law):
 
         def draw(combo, idx, size):
             one = params.replace(**{n: float(x) for n, x in zip(names, combo)})
-            if cls._valid(one):
-                k, p = cls._pmf(one)
-                result[idx] = rng.choice(k, size=size, p=p)
+            if cls._valid(one, low, high):
+                k, p = cls._pmf(one, low, high)
+                if p.sum() > 0:
+                    result[idx] = rng.choice(k, size=size, p=p / p.sum())
 
         if np.all(rows == rows[0]):
             draw(rows[0], slice(None), rows.shape[0])
@@ -295,15 +279,16 @@ class TabulatedLattice(Law):
         return result.reshape(shape)
 
     @classmethod
-    def tabulate(cls, params):
-        params = params.map(float)
-        if not cls._valid(params):
-            raise ValueError(f"cannot tabulate {cls.describe(params)}")
-        return cls._pmf(params)
+    def tabulate(cls, params, low=-np.inf, high=np.inf):
+        params, low, high = params.map(float), float(low), float(high)
+        if not cls._valid(params, low, high):
+            raise ValueError(f"cannot tabulate {cls.describe(params)} in [{low}, {high}]")
+        return cls._pmf(params, low, high)
 
     @classmethod
-    def quantile(cls, params, u):
-        k, pmf = cls.tabulate(params)
+    def quantile(cls, params, u, low=-np.inf, high=np.inf):
+        k, pmf = cls.tabulate(params, low, high)
+        pmf = pmf / pmf.sum()
         cdf = np.cumsum(pmf)
         u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
         idx = np.minimum(np.searchsorted(cdf, u), len(k) - 1)
@@ -311,9 +296,44 @@ class TabulatedLattice(Law):
         return values if values.ndim else float(values)
 
 
+class Binomial(TabulatedLattice):
+    """Successes in `trials` independent trials of probability `prob`."""
+
+    Params = Trials
+
+    @classmethod
+    def sympy_rv(cls, params):
+        return rv("x", BinomialDistribution, params.trials, params.prob, check=False)
+
+    @classmethod
+    def _sample(cls, params, low, high, rng):
+        if np.isfinite(low) or np.isfinite(high):
+            return super()._sample(params, low, high, rng)
+        n, p = _float_arrays(params.trials, params.prob)
+        valid = np.isfinite(n) & (n >= 0) & np.isfinite(p) & (p >= 0) & (p <= 1)
+        result = np.asarray(rng.binomial(
+            np.where(valid, n, 0).astype(int),
+            np.where(valid, p, 0.5)), dtype=float)
+        return np.where(valid, result, np.nan)
+
+    @classmethod
+    def _valid(cls, params, low, high):
+        n, p = params.trials, params.prob
+        return bool(np.isfinite(n) and n >= 0 and 0 <= p <= 1
+                    and max(np.ceil(low), 0) <= min(np.floor(high), n))
+
+    @classmethod
+    def _pmf(cls, params, low, high):
+        n = int(params.trials)
+        k = np.arange(max(0, np.ceil(low)), min(n, np.floor(high)) + 1).astype(np.int64)
+        pmf = scipy.stats.binom.pmf(k, n, params.prob)
+        with np.errstate(invalid="ignore"):
+            return k, pmf / pmf.sum()
+
+
 class LocationScaleLattice(TabulatedLattice):
-    """Noise discretized onto the integer lattice, truncated to `[low,
-    high]`.  Subclasses supply the grid width and log density."""
+    """Noise discretized onto the integer lattice.  Subclasses supply the
+    grid width and log density."""
 
     Params = LocationScale
 
@@ -326,13 +346,13 @@ class LocationScaleLattice(TabulatedLattice):
         raise NotImplementedError
 
     @classmethod
-    def _valid(cls, params):
+    def _valid(cls, params, low, high):
         return bool(np.isfinite(params.loc) and np.isfinite(params.scale)
-                    and params.scale > 0 and params.low <= params.high)
+                    and params.scale > 0 and np.ceil(low) <= np.floor(high))
 
     @classmethod
-    def _pmf(cls, params):
-        loc, scale, low, high = params.loc, params.scale, params.low, params.high
+    def _pmf(cls, params, low, high):
+        loc, scale = params.loc, params.scale
         width = cls.grid_width(scale)
         # Nudge center inside [low, high] to capture mass near the closer boundary
         k_center = int(np.round(loc))
@@ -395,20 +415,22 @@ class CensoredLattice(TabulatedLattice):
         raise NotImplementedError
 
     @classmethod
-    def _pmf(cls, params):
+    def _pmf(cls, params, low, high):
+        low, high = max(low, params.low), min(high, params.high)
         # beyond the noise law's own grid width the shoulder carries no
         # sampled mass, so the support can stop there
         hi = int(np.floor(params.cutoff)) + cls.noise_law.grid_width(params.scale)
-        if np.isfinite(params.high):
-            hi = min(hi, int(np.floor(params.high)))
-        k = np.arange(int(np.ceil(params.low)), hi + 1)
+        if np.isfinite(high):
+            hi = min(hi, int(np.floor(high)))
+        k = np.arange(int(np.ceil(low)), hi + 1)
         return k, _normalized_pmf(cls.noise_log_cdf(params.cutoff - k, params.scale))
 
     @classmethod
-    def _valid(cls, params):
+    def _valid(cls, params, low, high):
+        low, high = max(low, params.low), min(high, params.high)
         return bool(np.isfinite(params.cutoff) and np.isfinite(params.scale)
                     and params.scale > 0 and np.isfinite(params.low)
-                    and params.low <= params.high)
+                    and np.ceil(low) <= np.floor(high))
 
 
 class GaussianCensored(CensoredLattice):

@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+import sympy as sp
 
 import conftest as noise
 import noisyvalue as nv
@@ -13,7 +14,7 @@ from noisyvalue.core import NoisyBool, NoisyFloat, NoisyInt
 from noisyvalue.graph import NoiseNode
 from noisyvalue.laws import DiscreteGaussian, Law, Params
 from noisyvalue.sample import noisy_value_sampler, sample_noisy_values
-from noisyvalue.io import LawSerializer, load, save
+from noisyvalue.io import LawSerializer, expr_to_dict, load, save
 from noisyvalue.pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
@@ -172,14 +173,14 @@ def test_saved_file_is_valid_json_with_expected_keys(tmp_path):
     p = tmp_path / "data.json"
     save(p, v)
     doc = json.loads(p.read_text())
-    assert doc["version"] == 10
+    assert doc["version"] == 11
     assert "nodes" in doc
     assert "container" in doc
     assert doc["container"]["tag"] == "noisy_float"
     noise_nodes = [d for d in doc["nodes"].values() if d["tag"] == "noise"]
     assert len(noise_nodes) == 1
     assert noise_nodes[0]["law"] == "gaussian"
-    assert list(noise_nodes[0]["params"]) == ["loc", "scale", "low", "high"]
+    assert list(noise_nodes[0]["params"]) == ["loc", "scale"]
 
 
 def _assumed_values():
@@ -243,6 +244,60 @@ def test_version_9_groups_still_load(tmp_path):
     p.write_text(json.dumps(doc))
     draws = [s.draws for s in sample_noisy_values(*load(p), n=2000, rng=0)]
     assert (draws[0] + draws[1] == draws[2]).all()
+
+
+def test_truncated_noise_with_a_noisy_parent_survives_roundtrip(tmp_path):
+    parent = NoisyFloat.gaussian(0, 1, obs=0.0)
+    child = NoisyFloat.gaussian(parent, 1, low=0, obs=1.0)
+    orig = [s.draws for s in sample_noisy_values(parent, child, n=500, rng=0)]
+    loaded = [s.draws for s in sample_noisy_values(*_roundtrip(tmp_path, (parent, child)),
+                                                   n=500, rng=0)]
+    np.testing.assert_array_equal(orig, loaded)
+    assert loaded[1].min() >= 0
+
+
+def _as_version_10(doc, bounds):
+    """`doc` as version 10 wrote it: truncation among the parameters of the
+    location-scale laws.  `bounds` gives the ends for nodes by name; the rest
+    are unbounded."""
+    doc["version"] = 10
+    for name, node in doc["nodes"].items():
+        if node["tag"] == "noise" and node["law"] in ("gaussian", "discrete_gaussian"):
+            low, high = bounds.get(name, (-sp.oo, sp.oo))
+            node["params"].update(low=expr_to_dict(low), high=expr_to_dict(high))
+    return doc
+
+
+def test_version_10_truncation_in_parameters_becomes_a_range(tmp_path):
+    p = tmp_path / "data.json"
+    save(p, NoisyFloat.gaussian(0, 1, obs=0.5))
+    doc = json.loads(p.read_text())
+    (name,) = [k for k, d in doc["nodes"].items() if d["tag"] == "noise"]
+    p.write_text(json.dumps(_as_version_10(doc, {name: (0, sp.oo)})))
+    draws = sample_noisy_values(load(p), n=2000, rng=0)[0].draws
+    assert draws.min() >= 0 and draws.max() > 1
+
+
+def test_version_10_truncation_joins_the_ranges_of_a_group(tmp_path):
+    a = NoisyInt.observe(4, DiscreteGaussian, scale=3)
+    b = NoisyInt.observe(6, DiscreteGaussian, scale=3)
+    nv.assume_sum(10, [a, b])
+    nv.assume_between(a, -10, 10)
+    p = tmp_path / "data.json"
+    save(p, (a, b))
+    doc = json.loads(p.read_text())
+    (group,) = doc["groups"]
+    (ranged,) = [f["symbol"] for f in group["factors"] if f["tag"] == "range"]
+    # the noise of `a` truncated to [-1, 3] by its law, as version 10 kept it
+    p.write_text(json.dumps(_as_version_10(doc, {ranged: (-1, 3)})))
+    a, b = load(p)
+    (node,) = [n for n in a._root.closure() if isinstance(n, NoiseNode)]
+    assert len(node.group.nodes) == 2
+    # a = 4 - noise, so a in [-10, 10] is noise in [-6, 14], here narrowed
+    assert node.group.range(node.expr) == (-1, 3)
+    draws = [s.draws for s in sample_noisy_values(a, b, n=2000, rng=0)]
+    assert (draws[0] + draws[1] == 10).all()
+    assert draws[0].min() >= 1 and draws[0].max() <= 5
 
 
 def test_load_rejects_unknown_version(tmp_path):
@@ -401,7 +456,7 @@ class Exponential(Law):
     Params = Rate
 
     @classmethod
-    def _sample(cls, params, rng):
+    def _sample(cls, params, low, high, rng):
         return np.asarray(rng.exponential(1.0 / np.asarray(params.rate, dtype=float)))
 
 

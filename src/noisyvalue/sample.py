@@ -10,7 +10,7 @@ from .latents import solve_theta_substitutions
 from .latents import sampler_inputs_from_roots
 from .consolidate import consolidate
 from .graph import topological_sort_law_nodes
-from .groups import drawn_alone, groups_of, own_params
+from .groups import drawn_alone, groups_of, range_of
 
 
 def _cast_draws(arr, dtype):
@@ -91,7 +91,7 @@ class NoisyValueSampler:
         subs = dict(subs)
 
         # Groups first, each drawn whole, except those that are one source
-        # with ranges, drawn from its truncated law.  Then independent noise
+        # with ranges, drawn from its law restricted to them.  Then independent noise
         # (constant parameters), then dependent noise with every node after
         # its parents.  Each node's parameters (latents substituted out)
         # compile to a function of the symbols drawn before it, so one draw
@@ -103,7 +103,8 @@ class NoisyValueSampler:
                        + topological_sort_law_nodes(law_nodes))
         compiled = lambda expr: _compiled(replace_latents(sympify(expr), subs))
         self._noise_entries = tuple(
-            (node, own_params(node).map(compiled)) for node in noise_nodes)
+            (node, node.params.map(compiled), *map(float, range_of(node)))
+            for node in noise_nodes)
         self._eval_fns = tuple(compiled(expr) for expr in exprs)
 
     def sample(self, n=1000, rng=None):
@@ -116,9 +117,9 @@ class NoisyValueSampler:
         draws = {}
         for group in self._groups:
             draws.update(group.draw(rng, n))
-        for node, param_fns in self._noise_entries:
+        for node, param_fns, low, high in self._noise_entries:
             params = param_fns.map(lambda fn: fn(draws))
-            draws[node.expr] = node.law.sample(params, rng, size=(n,))
+            draws[node.expr] = node.law.sample(params, rng, size=(n,), low=low, high=high)
 
         return tuple(
             SampleBatch(_cast_draws(np.broadcast_to(fn(draws), (n,)), dtype))

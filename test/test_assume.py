@@ -63,7 +63,7 @@ def test_ranges_accumulate_in_any_order():
         for low, high in order:
             assume_between(x, low, high)
         node = _source(x)
-        ends.add((node.group.params(node.expr).low, node.group.params(node.expr).high))
+        ends.add(node.group.range(node.expr))
         draws = _draws(x)
         assert (draws.min(), draws.max()) == (2, 8)
     assert len(ends) == 1
@@ -553,7 +553,7 @@ def test_copy_preserves_hierarchical_noise():
 
 def test_copy_preserves_latents_solved_from_constraints():
     from noisyvalue.graph import DerivedNode, LatentNode
-    theta, eps = LatentNode(), NoiseNode(Gaussian, loc=0, scale=1, low=-sp.oo, high=sp.oo)
+    theta, eps = LatentNode(), NoiseNode(Gaussian, loc=0, scale=1)
     x = NoisyFloat(5.0, DerivedNode(
         theta.expr, constraints=(theta.expr + eps.expr - 5,), deps=(theta, eps)))
     before = nv.copy(x)

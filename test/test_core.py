@@ -2,6 +2,8 @@ import noisyvalue as nv
 import numpy as np
 import pytest
 import scipy.stats
+
+from noisyvalue.groups import range_of
 import conftest as noise
 import sympy as sp
 
@@ -271,8 +273,8 @@ def test_noisyfloat_gaussian_samples_from_correct_distribution():
 def test_noisyfloat_gaussian_unbounded_by_default():
     x = NoisyFloat.gaussian(3.0, 2.0, rng=42)
 
-    assert x._root.params.low == -sp.oo
-    assert x._root.params.high == sp.oo
+    assert range_of(x._root) == (-sp.oo, sp.oo)
+    assert x._root.group is None
 
 
 def test_noisyfloat_gaussian_truncated_samples_stay_within_bounds():
@@ -321,8 +323,8 @@ def test_noisyfloat_laplace_samples_from_correct_distribution():
 def test_noisyfloat_laplace_unbounded_by_default():
     x = NoisyFloat.laplace(3.0, 2.0, rng=42)
 
-    assert x._root.params.low == -sp.oo
-    assert x._root.params.high == sp.oo
+    assert range_of(x._root) == (-sp.oo, sp.oo)
+    assert x._root.group is None
 
 
 def test_noisyfloat_laplace_truncated_samples_stay_within_bounds():
@@ -335,7 +337,8 @@ def test_noisyfloat_laplace_truncated_samples_stay_within_bounds():
 
 def test_noisyfloat_laplace_truncated_quantile_stays_within_bounds():
     x = NoisyFloat.laplace(3.0, 2.0, low=1.0, high=5.0, obs=3.0)
-    q = x._root.law.quantile(x._root.params, np.array([0.0, 0.1, 0.5, 0.9, 1.0]))
+    q = x._root.law.quantile(
+        x._root.params, np.array([0.0, 0.1, 0.5, 0.9, 1.0]), *range_of(x._root))
 
     assert np.all(q >= 1.0) and np.all(q <= 5.0)
     assert q[0] == pytest.approx(1.0)
@@ -744,7 +747,7 @@ def test_bool_has_no_ordering_or_hash():
 def test_observe_centres_the_posterior_on_the_observation(cls, law):
     x = cls.observe(72, law, scale=3)
     draws = sample_noisy_values(x, n=50_000, rng=0)[0].draws
-    expected = law.sample(law.Params(loc=0, scale=3, low=-np.inf, high=np.inf),
+    expected = law.sample(law.Params(loc=0, scale=3),
                           default_rng(1), size=(50_000,))
     assert type(x) is cls and float(x) == 72
     assert draws.mean() == pytest.approx(72, abs=0.1)
@@ -765,6 +768,21 @@ def test_observe_accepts_a_noisy_scale():
     draws, scales = (s.draws for s in sample_noisy_values(x, scale, n=50_000, rng=0))
     assert ((draws - 10) / scales).std() == pytest.approx(1, abs=0.02)
     assert float(NoisyFloat.draw(10.0, Gaussian, scale=scale, rng=0)) != 10.0
+
+
+def test_truncated_noise_with_a_noisy_parent_is_truncated_given_it():
+    # the range restricts the child draw by draw; it says nothing about the parent
+    parent = NoisyFloat.gaussian(0, 1, obs=0.0)
+    child = NoisyFloat.gaussian(parent, 1, low=0, obs=1.0)
+    p, c = (s.draws for s in sample_noisy_values(parent, child, n=20_000, rng=0))
+    assert c.min() >= 0
+    assert p.mean() == pytest.approx(0, abs=0.03)
+    assert np.corrcoef(p, c)[0, 1] > 0.3
+
+
+def test_noise_bounds_must_be_plain_numbers():
+    with pytest.raises(TypeError, match="plain numbers"):
+        NoisyFloat.gaussian(0, 1, low=NoisyFloat.gaussian(0, 1, obs=0.0), obs=1.0)
 
 
 def test_draw_forwards_noise_parameters_and_seed():

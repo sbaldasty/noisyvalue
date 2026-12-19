@@ -6,9 +6,14 @@ and every factor: `Range`s and `Prior`s of one member, and `Linear`s that
 bound a signed sum of members and so make them dependent.  Nothing derived is
 stored, so the order in which factors became known cannot matter.
 
-A member whose only factors are ranges is drawn from its own law, truncated to
-them (`drawn_alone`, `own_params`), which works for every law with bounds,
-continuous ones included.  Everything else is solved as described below.
+A member whose only factors are ranges is drawn from its own law, restricted
+to them (`drawn_alone`, `range_of`), which works for every law, continuous ones
+included.  Everything else is solved as described below.
+
+For a source with parents (`deps`) a range is not evidence about the parents:
+it restricts the source's law given them, draw by draw, as the truncated noise
+of `NoisyFloat.gaussian(..., low=0)` is.  Such a source only ever has ranges,
+since assumptions refuse it.
 
 The posterior is solved exactly by message passing, which needs the group to be
 a tree: following `Linear`s from source to source never leads back to the start.
@@ -23,7 +28,6 @@ another family of laws exactly means adding a `Message` class to
 `MESSAGE_KINDS`.
 """
 
-import dataclasses
 from typing import NamedTuple
 
 import numpy as np
@@ -52,8 +56,9 @@ class Message:
         raise NotImplementedError
 
     @classmethod
-    def of(cls, law, params):
-        """The law at these parameters, which are floats."""
+    def of(cls, law, params, low=-np.inf, high=np.inf):
+        """The law at these parameters, which are floats, restricted to
+        `[low, high]`."""
         raise NotImplementedError
 
     def weighted(self, factor):
@@ -124,8 +129,11 @@ class Table(Message):
         return hasattr(node.law, "tabulate")
 
     @classmethod
-    def of(cls, law, params):
-        support, weights = law.tabulate(params)
+    def of(cls, law, params, low=-np.inf, high=np.inf):
+        try:
+            support, weights = law.tabulate(params, low, high)
+        except ValueError:
+            raise Contradiction from None
         return cls(support[0], weights)
 
     def weighted(self, factor):
@@ -228,7 +236,10 @@ class Group:
     it.  A group is built up with `add` and `absorb`, and never modified once
     attached: a new factor makes a new group and points the members' `group`
     at it.  The members' own parameters may change at any time, so a group is
-    solved afresh whenever its posterior is needed.
+    solved afresh whenever its posterior is needed.  A member's range is
+    passed to its law, which restricts itself to it more exactly than
+    weighting its table would (a table spans only so far from the law's
+    centre).
     """
 
     def __init__(self, nodes, factors=()):
@@ -278,38 +289,23 @@ class Group:
         self.ranges.update(other.ranges)
         self.priors.update(other.priors)
 
-    def params(self, symbol):
-        """The parameters of a member's law, truncated to its range where
-        the law has bounds."""
-        node = self.nodes[symbol]
-        params = node.params
+    def range(self, symbol):
+        """The ends of a member's range, as SymPy numbers."""
         r = self.ranges.get(symbol)
-        if r is not None and has_bounds(node.law):
-            params = params.replace(
-                low=_narrower(sp.Max, params.low, r.low, -sp.oo),
-                high=_narrower(sp.Min, params.high, r.high, sp.oo))
-        return params
+        return (-sp.oo, sp.oo) if r is None else (r.low, r.high)
 
     @property
     def lone(self):
         """Whether this is one member drawn from its own law: no factor but
-        a range, which its law takes in as truncation."""
-        if len(self.nodes) != 1 or self.linears or self.priors:
-            return False
-        (node,) = self.nodes.values()
-        return has_bounds(node.law)
+        a range, which its law is restricted to."""
+        return len(self.nodes) == 1 and not self.linears and not self.priors
 
     def _belief(self, kind, symbol):
         node = self.nodes[symbol]
-        belief = kind.of(node.law, self.params(symbol).map(float))
-        # A range is in the parameters already, where the law has bounds
-        weights = [self.priors.get(symbol)]
-        if not has_bounds(node.law):
-            weights.append(self.ranges.get(symbol))
-        for factor in weights:
-            if factor is not None:
-                belief = belief.weighted(factor)
-        return belief
+        low, high = self.range(symbol)
+        belief = kind.of(node.law, node.params.map(float), float(low), float(high))
+        prior = self.priors.get(symbol)
+        return belief if prior is None else belief.weighted(prior)
 
     def attach(self):
         for node in self.nodes.values():
@@ -490,29 +486,14 @@ class SolvedGroup:
         return {symbol: np.asarray(v, dtype=float) + 0.0 for symbol, v in values.items()}
 
 
-def _narrower(pick, a, b, open_end):
-    """`pick(a, b)`, without SymPy's work when either end is open, as the
-    law's own usually is: that is a large part of sampling many values."""
-    if a == open_end:
-        return b
-    if b == open_end:
-        return a
-    return pick(a, b)
-
-
-def has_bounds(law):
-    """Whether `law` has `low` and `high` parameters, and so takes a range in
-    as truncation."""
-    return {"low", "high"} <= {f.name for f in dataclasses.fields(law.Params)}
-
-
 def bounded(node, low=-sp.oo, high=sp.oo):
     """`node`, new and in no group, with the factor `low <= node <= high`
     attached; infinite ends add nothing.
 
-    The law is left as it is, the likelihood, and the range becomes a factor,
-    as `assume_between` would make it, but without its checks: for code that
-    builds many values at once and knows the range is possible.
+    The range becomes a factor, as `assume_between` would make it, but
+    without its checks: for code that builds many values at once and knows
+    the range is possible.  It is also how a law is truncated, as in
+    `NoisyFloat.gaussian(..., low=0)`.
     """
     low, high = sp.sympify(low), sp.sympify(high)
     if low != -sp.oo or high != sp.oo:
@@ -525,9 +506,11 @@ def drawn_alone(node):
     return node.group is None or node.group.lone
 
 
-def own_params(node):
-    """The parameters `node` is drawn with when `drawn_alone`."""
-    return node.params if node.group is None else node.group.params(node.expr)
+def range_of(node):
+    """The ends of the range `node` is known to lie in, as SymPy numbers;
+    infinite if none is.  A node `drawn_alone` is drawn from its law
+    restricted to them."""
+    return (-sp.oo, sp.oo) if node.group is None else node.group.range(node.expr)
 
 
 def groups_of(nodes):

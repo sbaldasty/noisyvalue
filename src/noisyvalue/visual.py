@@ -3,7 +3,7 @@ import sympy as sp
 
 from sympy.stats import quantile
 
-from .groups import drawn_alone, groups_of, own_params
+from .groups import drawn_alone, groups_of, range_of
 from .latents import sampler_inputs_from_roots
 from .latents import solve_theta_substitutions
 
@@ -41,11 +41,14 @@ def _unit_interval_nodes(quadrature_points, eps=1e-8):
     return np.clip(u, eps, 1.0 - eps), 0.5 * weights
 
 
-def _quantile_nodes_for_law(law, params, u):
+def _quantile_nodes_for_law(law, params, u, low=-sp.oo, high=sp.oo):
     # A law may supply its own closed-form quantile, for distributions
     # sympy cannot invert.
     if hasattr(law, "quantile"):
-        return np.asarray(law.quantile(params, u), dtype=float)
+        return np.asarray(law.quantile(params, u, low, high), dtype=float)
+    if low != -sp.oo or high != sp.oo:
+        raise ValueError(
+            f"Cannot plot {law.__name__} restricted to a range: the law has no quantile")
 
     qfun = quantile(law.sympy_rv(params))
     rv_values = []
@@ -110,7 +113,7 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
     sym_to_values = {}
     for sym, positions in zip(plain_syms, grid):
         node = independent_noise[sym]
-        nodes = _quantile_nodes_for_law(node.law, own_params(node), u)
+        nodes = _quantile_nodes_for_law(node.law, node.params, u, *range_of(node))
         sym_to_values[sym] = nodes[positions]
     axis = len(plain_syms)
     for group in groups:

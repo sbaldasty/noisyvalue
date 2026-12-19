@@ -1,5 +1,6 @@
 """File I/O for NoisyValue containers."""
 
+import dataclasses
 import json
 import numpy as np
 import pandas as pd
@@ -17,20 +18,22 @@ from .consolidate import consolidate
 from .core import NoisyFloat, NoisyInt, NoisyBool
 from .graph import DerivedNode, LatentNode, NoiseNode
 from .factors import Linear, Prior, Range
-from .groups import Group, groups_of
+from .groups import Group, bounded, groups_of
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
 from .laws import GaussianCensored, LaplaceCensored
 from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
-VERSION = 10
+VERSION = 11
 
 # Version 9 added groups; a version 8 file is one without any.  Version 10
 # lists a group's members and all its factors, each with a tag, and keeps the
 # weights of priors in "tables", each distinct one once; a version 9 group has
 # only sums, under "facts", and a range was written into the noise node's
-# parameters instead.
-READABLE_VERSIONS = (8, 9, 10)
+# parameters instead.  Version 11 saves no bounds among the parameters of
+# laws that have none any more (the location-scale laws): before it, they
+# held truncation, which becomes a range on loading.
+READABLE_VERSIONS = (8, 9, 10, 11)
 
 
 class Serializer:
@@ -318,7 +321,11 @@ class NoiseNodeSerializer(NodeSerializer):
             raise ValueError(f"Unknown law in file: {d['law']!r}")
         law_serializer = serializer_for_tag(LawSerializer, d["law"])
         params = law_serializer.from_dict(d["params"], name_map)
-        return NoiseNode(law_serializer.law, deps=deps, **params)
+        # Before version 11, truncation was among the parameters
+        names = {f.name for f in dataclasses.fields(law_serializer.law.Params)}
+        ends = [params.pop(end, default) if end not in names else default
+                for end, default in (("low", -sp.oo), ("high", sp.oo))]
+        return bounded(NoiseNode(law_serializer.law, deps=deps, **params), *ends)
 
 
 # ----------------------------------------------------------------------------
@@ -805,8 +812,11 @@ def group_from_dict(d, built, name_map, tables):
     else:
         # Version 9: sums only, without a tag
         factors = [LinearSerializer.from_dict(f, name_map, tables) for f in d["facts"]]
-    members = d.get("members") or {name for f in d["facts"] for name in f["terms"]}
-    return Group([built[name] for name in members], factors)
+    members = [built[name] for name in
+               d.get("members") or {name for f in d["facts"] for name in f["terms"]}]
+    # Ranges that a file before version 11 had among a member's parameters
+    factors += [f for node in members if node.group is not None for f in node.group.factors]
+    return Group(members, factors)
 
 def factor_to_dict(factor, tables):
     cls = serializer_for_obj(factor, FactorSerializer)

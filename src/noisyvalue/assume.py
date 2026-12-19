@@ -32,7 +32,7 @@ from . import util
 from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .graph import DerivedNode, Name, Node, NoiseNode
 from .factors import Linear, Prior, Range, learn_prior
-from .groups import Contradiction, Group, Table, groups_of, has_bounds, own_params
+from .groups import Contradiction, Group, Table, groups_of, range_of
 from .latents import (
     linear_terms, replace_latents, sampler_inputs_from_roots, solve_theta_substitutions)
 
@@ -249,7 +249,7 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     likelihoods = []
     for form in forms:
         node, slope = _prior_source(form)
-        support, weights = node.law.tabulate(own_params(node).map(float))
+        support, weights = node.law.tabulate(node.params.map(float), *range_of(node))
         offset = int(form.offset)
         # The true value is offset + slope * noise
         if slope > 0:
@@ -491,11 +491,6 @@ class _Plan:
         """Add a range on the only source of `form`."""
         ((symbol, slope),) = form.slopes.items()
         node = form.nodes[symbol]
-        bounded = has_bounds(node.law)
-        if not (bounded or hasattr(node.law, "tabulate")):
-            raise NotImplementedError(
-                f"Cannot assume a range for a {node.law.__name__} value: the law "
-                "has no bounds to tighten")
         ends = (low - form.offset) / slope, (high - form.offset) / slope
         node_low, node_high = ends if slope > 0 else ends[::-1]
         if node.law.integer_valued:
@@ -505,10 +500,7 @@ class _Plan:
         new_low, new_high = group.ranges[symbol].low, group.ranges[symbol].high
         if new_low > new_high:
             raise ValueError(_CONTRADICTION)
-        if bounded:
-            params = node.params.replace(
-                low=sp.Max(node.params.low, new_low), high=sp.Min(node.params.high, new_high))
-            _check_possible(node.law, params)
+        _check_possible(node.law, node.params, new_low, new_high)
 
     def _link(self, form, low, high, key):
         """Tie the sources of `form` into one group."""
@@ -580,24 +572,25 @@ def _prior_source(form):
     return node, int(slope)
 
 
-def _check_possible(law, params):
-    """Refuse parameters that leave the law nothing it can sample.
+def _check_possible(law, params, low, high):
+    """Refuse a range that leaves the law at `params` nothing it can sample.
 
     That is exact for a law with a table.  For others, trial draws catch what
-    comparing the bounds would miss, such as a range so deep in a tail that
+    comparing the ends would miss, such as a range so deep in a tail that
     its probability rounds to zero."""
-    if params.low <= params.high and hasattr(law, "tabulate"):
+    if low <= high and hasattr(law, "tabulate"):
         try:
-            Table.of(law, params.map(float))
+            Table.of(law, params.map(float), float(low), float(high))
             return
-        except (Contradiction, ValueError):
+        except Contradiction:
             pass
-    elif params.low <= params.high:
+    elif low <= high:
         with np.errstate(all="ignore"):
-            draws = law.sample(params.map(float), np.random.default_rng(0), size=(32,))
-        slack = 1e-9 * max(1.0, *(abs(float(b)) for b in (params.low, params.high) if b.is_finite))
+            draws = law.sample(params.map(float), np.random.default_rng(0), size=(32,),
+                               low=low, high=high)
+        slack = 1e-9 * max(1.0, *(abs(float(b)) for b in (low, high) if b.is_finite))
         if np.all(np.isfinite(draws)
-                  & (draws >= float(params.low) - slack)
-                  & (draws <= float(params.high) + slack)):
+                  & (draws >= float(low) - slack)
+                  & (draws <= float(high) + slack)):
             return
     raise ValueError(_CONTRADICTION)

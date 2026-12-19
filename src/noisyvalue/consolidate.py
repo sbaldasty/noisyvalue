@@ -52,8 +52,6 @@ class NormalSumRule(ConsolidationRule):
                 and isinstance(symbol_to_node[sym], NoiseNode)
                 and symbol_to_node[sym].law is Gaussian
                 and not symbol_to_node[sym].deps
-                and symbol_to_node[sym].params.low == -sp.oo
-                and symbol_to_node[sym].params.high == sp.oo
             ):
                 normal_terms.append((coeff, symbol_to_node[sym]))
             else:
@@ -70,8 +68,7 @@ class NormalSumRule(ConsolidationRule):
         normal_terms, other_args = self._parse(expr, symbol_to_node, eligible)
         combined_mu = sum(c * node.params.loc for c, node in normal_terms)
         combined_sigma = sp.sqrt(sum((c * node.params.scale) ** 2 for c, node in normal_terms))
-        new_node = NoiseNode(
-            Gaussian, loc=combined_mu, scale=combined_sigma, low=-sp.oo, high=sp.oo)
+        new_node = NoiseNode(Gaussian, loc=combined_mu, scale=combined_sigma)
         symbol_to_node[new_node.expr] = new_node
         for _, node in normal_terms:
             eligible.discard(node.expr)

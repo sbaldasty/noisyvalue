@@ -20,6 +20,7 @@ from . import util
 from .graph import DerivedNode
 from .graph import Node
 from .graph import NoiseNode
+from .groups import bounded, range_of
 from .laws import Binomial
 from .laws import DiscreteGaussian
 from .laws import DiscreteLaplace
@@ -29,13 +30,25 @@ from .laws import Law
 from .laws import LocationScale
 
 
-def _draw_one(law, params, rng):
-    """One draw from `law` at concrete `params`, refusing the NaN that
-    `sample` returns for an invalid parameter combination."""
-    value = law.sample(params, rng).item()
+def _draw_one(node, params, rng):
+    """One draw of `node` at concrete `params`, within its range, refusing
+    the NaN that `sample` returns for an invalid parameter combination."""
+    low, high = range_of(node)
+    value = node.law.sample(params, rng, low=low, high=high).item()
     if np.isnan(value):
-        raise ValueError(f"cannot draw from {law.describe(params)}")
+        raise ValueError(f"cannot draw from {node.law.describe(params)} in [{low}, {high}]")
     return value
+
+
+def _truncated(law, low=-sp.oo, high=sp.oo, **params):
+    """A new noise node for `law`, restricted to `[low, high]`: a range
+    factor, since laws have no bounds of their own."""
+    ends = []
+    for end in (low, high):
+        if isinstance(end, NoisyValue) or sympify(end).free_symbols:
+            raise TypeError("The ends of a range of noise must be plain numbers")
+        ends.append(sympify(end))
+    return bounded(NoiseNode(law, **params), *ends)
 
 
 # What a law's parameters default to when noise is described by name.
@@ -43,7 +56,8 @@ _NOISE_DEFAULTS = {"loc": 0, "low": -sp.oo, "high": sp.oo}
 
 
 def _noise_node(noise, params):
-    """The node for noise given as a law and its parameters, or as a node."""
+    """The node for noise given as a law and its parameters, or as a node.
+    `low` and `high`, unless the law has such parameters, restrict it."""
     if isinstance(noise, NoiseNode):
         if params:
             raise TypeError("A NoiseNode already has its parameters")
@@ -53,7 +67,10 @@ def _noise_node(noise, params):
     names = {f.name for f in dataclasses.fields(noise.Params)}
     defaults = {k: v for k, v in _NOISE_DEFAULTS.items() if k in names}
     params = {k: v._root if isinstance(v, NoisyValue) else v for k, v in params.items()}
-    return NoiseNode(noise, **{**defaults, **params})
+    params = {**defaults, **params}
+    if {"low", "high"} & names:
+        return NoiseNode(noise, **params)
+    return _truncated(noise, **params)
 
 
 class NoisyValue:
@@ -205,7 +222,7 @@ class NoisyNumber(NoisyValue):
         node = _noise_node(noise, params)
         concrete = node.params.replace(
             **{k: v._obs for k, v in params.items() if isinstance(v, NoisyValue)})
-        noise = _draw_one(node.law, concrete, util.generator(rng))
+        noise = _draw_one(node, concrete, util.generator(rng))
         return cls.observe(true_value + noise, node)
 
     def __abs__(self):
@@ -373,11 +390,10 @@ class NoisyFloat(NoisyNumber):
         """
         loc = NoisyFloat.lift(loc)
         scale = NoisyFloat.lift(scale)
-        node = NoiseNode(Gaussian, loc=loc._root, scale=scale._root, low=low, high=high)
+        node = _truncated(Gaussian, low, high, loc=loc._root, scale=scale._root)
         if obs is None:
-            rng = util.generator(rng)
             obs = _draw_one(
-                Gaussian, LocationScale(loc=float(loc), scale=float(scale), low=low, high=high), rng)
+                node, LocationScale(loc=float(loc), scale=float(scale)), util.generator(rng))
         return cls(obs, node)
 
     @classmethod
@@ -395,11 +411,10 @@ class NoisyFloat(NoisyNumber):
         """
         loc = NoisyFloat.lift(loc)
         scale = NoisyFloat.lift(scale)
-        node = NoiseNode(Laplace, loc=loc._root, scale=scale._root, low=low, high=high)
+        node = _truncated(Laplace, low, high, loc=loc._root, scale=scale._root)
         if obs is None:
-            rng = util.generator(rng)
             obs = _draw_one(
-                Laplace, LocationScale(loc=float(loc), scale=float(scale), low=low, high=high), rng)
+                node, LocationScale(loc=float(loc), scale=float(scale)), util.generator(rng))
         return cls(obs, node)
 
 
@@ -470,11 +485,10 @@ class NoisyInt(NoisyNumber):
         ~2
         """
         scale = NoisyFloat.lift(scale)
-        node = NoiseNode(DiscreteGaussian, loc=loc, scale=scale._root, low=low, high=high)
+        node = _truncated(DiscreteGaussian, low, high, loc=loc, scale=scale._root)
         if obs is None:
-            rng = util.generator(rng)
             obs = int(_draw_one(
-                DiscreteGaussian, LocationScale(loc=loc, scale=float(scale), low=low, high=high), rng))
+                node, LocationScale(loc=loc, scale=float(scale)), util.generator(rng)))
         return cls(obs, node)
 
     @classmethod
@@ -491,11 +505,10 @@ class NoisyInt(NoisyNumber):
         ~-1
         """
         scale = NoisyFloat.lift(scale)
-        node = NoiseNode(DiscreteLaplace, loc=loc, scale=scale._root, low=low, high=high)
+        node = _truncated(DiscreteLaplace, low, high, loc=loc, scale=scale._root)
         if obs is None:
-            rng = util.generator(rng)
             obs = int(_draw_one(
-                DiscreteLaplace, LocationScale(loc=loc, scale=float(scale), low=low, high=high), rng))
+                node, LocationScale(loc=loc, scale=float(scale)), util.generator(rng)))
         return cls(obs, node)
 
 

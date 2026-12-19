@@ -124,8 +124,7 @@ class LatticeFamily(NoiseFamily):
         # theta = obs - eps lies in [lo, hi] iff eps lies in [obs-hi, obs-lo].
         low = -sp.oo if hi is None else sp.Integer(obs - int(hi))
         high = sp.oo if lo is None else sp.Integer(obs - int(lo))
-        node = NoiseNode(
-            self.law_cls, loc=sp.Integer(0), scale=sp.Float(scale), low=-sp.oo, high=sp.oo)
+        node = NoiseNode(self.law_cls, loc=sp.Integer(0), scale=sp.Float(scale))
         if symbol is not None:
             node.expr = sp.Symbol(symbol)
         bounded(node, low, high)
@@ -209,7 +208,7 @@ class DiscreteGaussianFamily(LatticeFamily):
         low = sp.Integer(obs_a - int(a_hi)) if math.isfinite(a_hi) else -sp.oo
         high = sp.Integer(obs_a - int(a_lo)) if math.isfinite(a_lo) else sp.oo
         node = bounded(
-            NoiseNode(DiscreteGaussian, loc=delta, scale=scale, low=-sp.oo, high=sp.oo),
+            NoiseNode(DiscreteGaussian, loc=delta, scale=scale),
             low, high)
         a_root = DerivedNode(sp.Integer(obs_a) - node.expr, deps=(node,))
         b_root = DerivedNode(sp.Integer(total) - a_root.expr, deps=(a_root,))

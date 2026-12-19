@@ -22,7 +22,7 @@ from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.dataset import BoundOnly, GeographyUnavailable
 from noisyvalue.graph import NoiseNode
-from noisyvalue.groups import own_params
+from noisyvalue.groups import range_of
 from noisyvalue.laws import DiscreteGaussian
 from sympy import oo
 
@@ -216,8 +216,7 @@ def test_hhgq_lower_bounds_do_not_reach_a_sliced_category(pl94_root):
     # eps space that is a ceiling of obs - 5 = -2
     # (a factor of the noise; its law, the likelihood, is not truncated)
     assert node.law is DiscreteGaussian
-    assert node.params.high == oo
-    assert float(own_params(node).high) == -2
+    assert float(range_of(node)[1]) == -2
 
     # the detailed query slices the category by age, ethnicity and race, and a
     # slice is not bounded below by what the whole category must hold
@@ -535,8 +534,9 @@ def test_the_catalog_is_checked_against_the_file(dhc_root, tmp_path):
 # Not census-specific, but exercised here because the census evidence ladder
 # is what builds truncated discrete Gaussians in practice.
 
-def _draws(rng, n, **params):
-    return DiscreteGaussian.sample(DiscreteGaussian.Params(**params), rng, size=n)
+def _draws(rng, n, low, high, **params):
+    return DiscreteGaussian.sample(
+        DiscreteGaussian.Params(**params), rng, size=n, low=low, high=high)
 
 
 def test_truncated_discrete_gaussian_respects_bounds():
@@ -562,7 +562,7 @@ def test_truncated_discrete_gaussian_window_far_from_loc():
 
 
 def test_observe_posterior_centers_on_observation():
-    node = NoiseNode(DiscreteGaussian, loc=0, scale=3, low=-sp.oo, high=sp.oo)
+    node = NoiseNode(DiscreteGaussian, loc=0, scale=3)
     value = NoisyInt.observe(100, node)
     batch = sample_noisy_values(value, n=4000, rng=11)[0]
     assert int(value) == 100

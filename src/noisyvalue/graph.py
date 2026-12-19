@@ -75,16 +75,17 @@ class NoiseNode(Node):
     plain value, a SymPy expression, or a `Node`; a node stands for its own
     expression and, when that expression has free symbols, becomes a
     dependency.  So hierarchical noise is built by passing parent nodes as
-    parameters, e.g. `NoiseNode(Gaussian, loc=theta, scale=1, low=-oo,
-    high=oo)`, and the dependencies cannot disagree with the parameters.
+    parameters, e.g. `NoiseNode(Gaussian, loc=theta, scale=1)`, and the
+    dependencies cannot disagree with the parameters.
     `deps` is for callers that already hold parameters as expressions over
     known nodes (e.g. deserialization); either way, every free symbol of the
     parameters must belong to a node reachable through the dependencies.
 
     `group` is the `groups.Group` holding the factors assumed about this node
-    (and the other nodes they tie it to), or None.  Unless its only factors
-    are ranges (`groups.drawn_alone`), a node in a group is not distributed as
-    `law` alone and must be drawn through its group.  The other members are
+    (and the other nodes they tie it to), or None.  Its ranges restrict
+    `law` (`groups.range_of`), which has no bounds of its own; unless they
+    are its only factors (`groups.drawn_alone`), a node in a group is not
+    distributed as `law` alone and must be drawn through its group.  The other members are
     not dependencies, so `closure` leaves them out.
     """
 

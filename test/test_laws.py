@@ -14,14 +14,14 @@ from noisyvalue.laws import LocationScale
 
 
 def test_params_are_the_dataclass_fields_in_order():
-    params = LocationScale(loc=1, scale=2, low=-sp.oo, high=sp.oo)
-    assert params.as_dict() == {"loc": 1, "scale": 2, "low": -sp.oo, "high": sp.oo}
+    params = LocationScale(loc=1, scale=2)
+    assert params.as_dict() == {"loc": 1, "scale": 2}
     censored = GaussianCensored.Params(cutoff=5, scale=2, low=0, high=sp.oo)
     assert list(censored.as_dict()) == ["cutoff", "scale", "low", "high"]
 
 
 def test_params_are_frozen_and_replace_returns_a_copy():
-    params = LocationScale(loc=1, scale=2, low=-sp.oo, high=sp.oo)
+    params = LocationScale(loc=1, scale=2)
     with pytest.raises(dataclasses.FrozenInstanceError):
         params.loc = 3
     moved = params.replace(loc=3)
@@ -30,14 +30,14 @@ def test_params_are_frozen_and_replace_returns_a_copy():
 
 
 def test_params_map_applies_to_every_parameter():
-    params = LocationScale(loc=1, scale=2, low=-sp.oo, high=sp.oo).map(float)
+    params = LocationScale(loc=1, scale=2).map(float)
     assert type(params) is LocationScale
-    assert params.as_dict() == {"loc": 1.0, "scale": 2.0, "low": -np.inf, "high": np.inf}
+    assert params.as_dict() == {"loc": 1.0, "scale": 2.0}
 
 
-def test_bounds_are_required():
+def test_location_scale_laws_have_no_bounds():
     with pytest.raises(TypeError):
-        LocationScale(loc=0, scale=1)
+        LocationScale(loc=0, scale=1, low=0, high=1)
 
 
 def test_describe_names_the_law_and_its_parameters():
@@ -47,20 +47,22 @@ def test_describe_names_the_law_and_its_parameters():
 
 def test_scalar_params_give_a_0d_draw():
     rng = np.random.default_rng(0)
-    for law, params in (
-            (Gaussian, dict(loc=0, scale=1, low=-sp.oo, high=sp.oo)),
-            (Laplace, dict(loc=0, scale=1, low=0, high=sp.oo)),
-            (Binomial, dict(trials=10, prob=0.5)),
-            (DiscreteGaussian, dict(loc=0, scale=3, low=-sp.oo, high=sp.oo)),
-            (GaussianCensored, dict(cutoff=5, scale=2, low=0, high=sp.oo))):
-        draw = law.sample(law.Params(**params), rng)
+    for law, params, low in (
+            (Gaussian, dict(loc=0, scale=1), -np.inf),
+            (Laplace, dict(loc=0, scale=1), 0),
+            (Binomial, dict(trials=10, prob=0.5), -np.inf),
+            (Binomial, dict(trials=10, prob=0.5), 3),
+            (DiscreteGaussian, dict(loc=0, scale=3), -np.inf),
+            (GaussianCensored, dict(cutoff=5, scale=2, low=0, high=sp.oo), -np.inf)):
+        draw = law.sample(law.Params(**params), rng, low=low)
         assert draw.shape == ()
         assert np.isfinite(draw)
+        assert draw >= low
 
 
 def test_size_broadcasts_constant_params_to_independent_draws():
     rng = np.random.default_rng(0)
-    params = LocationScale(loc=0, scale=3, low=-sp.oo, high=sp.oo)
+    params = LocationScale(loc=0, scale=3)
     for law in (Gaussian, DiscreteGaussian):
         draws = law.sample(params, rng, size=500)
         assert draws.shape == (500,)
@@ -70,7 +72,7 @@ def test_size_broadcasts_constant_params_to_independent_draws():
 def test_sample_broadcasts_scalar_against_array_params():
     rng = np.random.default_rng(0)
     loc = np.array([0.0, 100.0, 200.0])
-    params = LocationScale(loc=loc, scale=1.0, low=-np.inf, high=np.inf)
+    params = LocationScale(loc=loc, scale=1.0)
     for law in (Gaussian, Laplace):
         draws = law.sample(params, rng)
         assert draws.shape == (3,)
@@ -81,7 +83,7 @@ def test_grouped_lattice_sampling_draws_each_row_from_its_own_params():
     rng = np.random.default_rng(0)
     loc = np.repeat([0.0, 1000.0, 5000.0], 2000)
     scale = np.where(loc == 5000.0, -1.0, 2.0)   # last group is invalid
-    params = LocationScale(loc=loc, scale=scale, low=-np.inf, high=np.inf)
+    params = LocationScale(loc=loc, scale=scale)
     draws = DiscreteGaussian.sample(params, rng)
     assert draws.shape == loc.shape
     assert np.all(np.abs(draws[:2000]) < 20)
@@ -93,7 +95,7 @@ def test_grouped_lattice_sampling_draws_each_row_from_its_own_params():
 def test_grouped_lattice_sampling_preserves_row_order_when_groups_interleave():
     rng = np.random.default_rng(0)
     loc = np.tile([0.0, 1000.0], 500)
-    params = LocationScale(loc=loc, scale=1.0, low=-np.inf, high=np.inf)
+    params = LocationScale(loc=loc, scale=1.0)
     draws = DiscreteGaussian.sample(params, rng)
     assert np.all(np.abs(draws - loc) < 10)
 
@@ -111,25 +113,37 @@ def test_censored_sampling_respects_support_per_row():
 
 
 @pytest.mark.parametrize("law", [DiscreteGaussian, DiscreteLaplace])
-def test_lattice_quantiles_are_integers_within_the_truncation(law):
-    params = LocationScale(loc=2, scale=10, low=0, high=sp.oo)
-    q = law.quantile(params, np.array([0.0, 0.01, 0.5, 0.99, 1.0]))
+def test_lattice_quantiles_are_integers_within_the_range(law):
+    params = LocationScale(loc=2, scale=10)
+    q = law.quantile(params, np.array([0.0, 0.01, 0.5, 0.99, 1.0]), low=0)
     assert np.all(q == np.round(q))
     assert np.all(q >= 0)
     assert np.all(np.diff(q) >= 0)
-    # truncating at 0 pushes mass right of loc
-    assert law.quantile(params, 0.5) > 2
+    # restricting to 0 and above pushes mass right of loc
+    assert law.quantile(params, 0.5, low=0) > 2
 
 
 def test_lattice_quantiles_match_the_sampled_law():
     rng = np.random.default_rng(0)
-    params = LocationScale(loc=5, scale=3, low=0, high=20)
-    draws = DiscreteLaplace.sample(params, rng, size=20000)
+    params = LocationScale(loc=5, scale=3)
+    draws = DiscreteLaplace.sample(params, rng, size=20000, low=0, high=20)
+    assert draws.min() >= 0 and draws.max() <= 20
     for u in [0.1, 0.5, 0.9]:
-        assert abs(DiscreteLaplace.quantile(params, u) - np.quantile(draws, u)) <= 1
+        assert abs(DiscreteLaplace.quantile(params, u, 0, 20) - np.quantile(draws, u)) <= 1
 
 
-def test_lattice_quantiles_refuse_invalid_params():
-    params = LocationScale(loc=0, scale=1, low=5, high=1)
+def test_lattice_quantiles_refuse_an_empty_range():
+    params = LocationScale(loc=0, scale=1)
     with pytest.raises(ValueError, match="DiscreteGaussian"):
-        DiscreteGaussian.quantile(params, 0.5)
+        DiscreteGaussian.quantile(params, 0.5, low=5, high=1)
+
+
+def test_binomial_restricted_to_a_range_is_its_table_renormalized():
+    rng = np.random.default_rng(0)
+    params = Binomial.Params(trials=10, prob=0.5)
+    draws = Binomial.sample(params, rng, size=4000, low=3, high=5)
+    assert set(np.unique(draws)) == {3.0, 4.0, 5.0}
+    k, pmf = Binomial.tabulate(params, 3, 5)
+    assert list(k) == [3, 4, 5]
+    assert pmf == pytest.approx([120 / 582, 210 / 582, 252 / 582])
+    assert np.isnan(Binomial.sample(params, rng, low=11))

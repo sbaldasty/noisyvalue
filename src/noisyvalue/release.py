@@ -75,8 +75,7 @@ def _posterior_node(mechanism, discrete, center, scale, low=None, high=None):
     if high is not None and high > center + slack:
         high = None
     to_bound = (lambda v: sp.Integer(int(v))) if discrete else (lambda v: sp.Float(float(v)))
-    node = NoiseNode(
-        law_cls, loc=sp.Float(center), scale=sp.Float(scale), low=-sp.oo, high=sp.oo)
+    node = NoiseNode(law_cls, loc=sp.Float(center), scale=sp.Float(scale))
     # The bounds are prior knowledge, so a factor, not part of the law
     return bounded(
         node,
