@@ -378,6 +378,12 @@ class SolvedGroup:
         self.dims = 1 + sum(
             (step.fact.low != step.fact.high) + step.total.splits for step in steps)
 
+    @property
+    def belief(self):
+        """The marginal posterior of the root, the first wanted symbol by
+        name, as a `Message`."""
+        return self._belief
+
     def draw(self, rng, n):
         """`n` joint draws, as a dict of float arrays by symbol."""
         return self.transform(rng.random((self.dims, n)))

@@ -44,5 +44,6 @@ nav:
       - Dataset framework: api/dataset.md
   - Design notes:
       - Dataset framework: dataset-framework.md
+      - Factors (prototype): factors.md
       - Wikimedia errata: wikimedia-errata.md
       - True pageviews: wikimedia-true-pageviews.md
