@@ -26,8 +26,9 @@ from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 VERSION = 10
 
 # Version 9 added groups; a version 8 file is one without any.  Version 10
-# lists a group's members and adds ranges and priors to its sums; in a version
-# 9 file a range was written into the noise node's parameters instead.
+# lists a group's members and all its factors, each with a tag; a version 9
+# group has only sums, under "facts", and a range was written into the noise
+# node's parameters instead.
 READABLE_VERSIONS = (8, 9, 10)
 
 
@@ -385,6 +386,78 @@ class LaplaceCensoredSerializer(LawSerializer):
 
 
 # ----------------------------------------------------------------------------
+# Factor serializers
+# ----------------------------------------------------------------------------
+
+
+class FactorSerializer(Serializer):
+    """Saves the factors of a group (see `factors.py`) of one `factor_type`.
+
+    Defining a subclass with a `tag`, a `factor_type`, `to_dict` and
+    `from_dict` registers it.  `to_dict` leaves out the tag, which is added
+    for it.  Types are matched exactly.
+    """
+
+    factor_type = None
+
+    @classmethod
+    def matches(cls, obj):
+        return type(obj) is cls.factor_type
+
+    @classmethod
+    def from_dict(cls, d, name_map):
+        raise NotImplementedError
+
+
+class LinearSerializer(FactorSerializer):
+    tag = "linear"
+    factor_type = Linear
+
+    @classmethod
+    def to_dict(cls, factor):
+        return {
+            "terms": {str(symbol): sign for symbol, sign in factor.terms.items()},
+            "low": expr_to_dict(factor.low),
+            "high": expr_to_dict(factor.high),
+        }
+
+    @classmethod
+    def from_dict(cls, d, name_map):
+        return Linear({name_map[name]: sign for name, sign in d["terms"].items()},
+                      float(expr_from_dict(d["low"], name_map)),
+                      float(expr_from_dict(d["high"], name_map)))
+
+
+class RangeSerializer(FactorSerializer):
+    tag = "range"
+    factor_type = Range
+
+    @classmethod
+    def to_dict(cls, factor):
+        return {"symbol": str(factor.symbol),
+                "low": expr_to_dict(factor.low), "high": expr_to_dict(factor.high)}
+
+    @classmethod
+    def from_dict(cls, d, name_map):
+        return Range(name_map[d["symbol"]], expr_from_dict(d["low"], name_map),
+                     expr_from_dict(d["high"], name_map))
+
+
+class PriorSerializer(FactorSerializer):
+    tag = "prior"
+    factor_type = Prior
+
+    @classmethod
+    def to_dict(cls, factor):
+        return {"symbol": str(factor.symbol), "start": factor.start,
+                "weights": factor.weights_table.tolist()}
+
+    @classmethod
+    def from_dict(cls, d, name_map):
+        return Prior(name_map[d["symbol"]], d["start"], d["weights"])
+
+
+# ----------------------------------------------------------------------------
 # Container serializers
 # ----------------------------------------------------------------------------
 
@@ -693,35 +766,27 @@ def expr_from_dict(d, name_map):
 def group_to_dict(group):
     return {
         "members": [str(symbol) for symbol in group.nodes],
-        "facts": [
-            {
-                "terms": {str(symbol): sign for symbol, sign in fact.terms.items()},
-                "low": expr_to_dict(fact.low),
-                "high": expr_to_dict(fact.high),
-            }
-            for fact in group.facts],
-        "ranges": [
-            {"symbol": str(f.symbol), "low": expr_to_dict(f.low), "high": expr_to_dict(f.high)}
-            for f in group.factors if isinstance(f, Range)],
-        "priors": [
-            {"symbol": str(f.symbol), "start": f.start, "weights": f.weights_table.tolist()}
-            for f in group.factors if isinstance(f, Prior)],
+        "factors": [factor_to_dict(factor) for factor in group.factors],
     }
 
 def group_from_dict(d, built, name_map):
-    factors = [
-        Linear({name_map[name]: sign for name, sign in fact["terms"].items()},
-               float(expr_from_dict(fact["low"], name_map)),
-               float(expr_from_dict(fact["high"], name_map)))
-        for fact in d["facts"]]
-    factors += [
-        Range(name_map[r["symbol"]], expr_from_dict(r["low"], name_map),
-              expr_from_dict(r["high"], name_map))
-        for r in d.get("ranges", [])]
-    factors += [
-        Prior(name_map[p["symbol"]], p["start"], p["weights"]) for p in d.get("priors", [])]
-    members = d.get("members") or {name for fact in d["facts"] for name in fact["terms"]}
+    if "factors" in d:
+        factors = [factor_from_dict(f, name_map) for f in d["factors"]]
+    else:
+        # Version 9: sums only, without a tag
+        factors = [LinearSerializer.from_dict(f, name_map) for f in d["facts"]]
+    members = d.get("members") or {name for f in d["facts"] for name in f["terms"]}
     return Group([built[name] for name in members], factors)
+
+def factor_to_dict(factor):
+    cls = serializer_for_obj(factor, FactorSerializer)
+    return {"tag": cls.tag, **cls.to_dict(factor)}
+
+def factor_from_dict(d, name_map):
+    tag = d["tag"]
+    if tag not in Serializer.subclasses:
+        raise ValueError(f"Unknown kind of factor in file: {tag!r}")
+    return serializer_for_tag(FactorSerializer, tag).from_dict(d, name_map)
 
 def save(path, container):
     """Save a NoisyValue, ndarray of NoisyValues, or list/tuple of either to a JSON file."""

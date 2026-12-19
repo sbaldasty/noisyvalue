@@ -7,10 +7,11 @@ import pandas as pd
 import pytest
 
 import conftest as noise
+import noisyvalue as nv
 from noisyvalue.contingency import NoisyContingencyTable
 from noisyvalue.core import NoisyBool, NoisyFloat, NoisyInt
 from noisyvalue.graph import NoiseNode
-from noisyvalue.laws import Law, Params
+from noisyvalue.laws import DiscreteGaussian, Law, Params
 from noisyvalue.sample import noisy_value_sampler, sample_noisy_values
 from noisyvalue.io import LawSerializer, load, save
 from noisyvalue.pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
@@ -179,6 +180,50 @@ def test_saved_file_is_valid_json_with_expected_keys(tmp_path):
     assert len(noise_nodes) == 1
     assert noise_nodes[0]["law"] == "gaussian"
     assert list(noise_nodes[0]["params"]) == ["loc", "scale", "low", "high"]
+
+
+def _assumed_values():
+    a, b, total = (NoisyInt.observe(o, DiscreteGaussian, scale=s)
+                   for o, s in ((3, 50), (4, 50), (7, 1)))
+    nv.assume_prior(a, (np.arange(1, 7), np.full(6, 1 / 6)))
+    nv.assume_between(b, 2, 5)
+    nv.assume_sum(total, [a, b])
+    return a, b, total
+
+
+def test_groups_are_saved_as_members_and_tagged_factors(tmp_path):
+    p = tmp_path / "data.json"
+    save(p, _assumed_values())
+    (group,) = json.loads(p.read_text())["groups"]
+    assert set(group) == {"members", "factors"}
+    assert len(group["members"]) == 3
+    assert sorted(f["tag"] for f in group["factors"]) == ["linear", "prior", "range"]
+
+
+def test_load_rejects_an_unknown_factor(tmp_path):
+    p = tmp_path / "data.json"
+    save(p, _assumed_values())
+    doc = json.loads(p.read_text())
+    doc["groups"][0]["factors"][0]["tag"] = "mystery"
+    p.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="mystery"):
+        load(p)
+
+
+def test_version_9_groups_still_load(tmp_path):
+    a, b, total = (NoisyInt.observe(o, DiscreteGaussian, scale=3) for o in (10, 20, 36))
+    nv.assume_sum(total, [a, b])
+    p = tmp_path / "data.json"
+    save(p, (a, b, total))
+    # Rewritten as version 9 wrote it: sums under "facts", untagged, no members
+    doc = json.loads(p.read_text())
+    doc["version"] = 9
+    doc["groups"] = [
+        {"facts": [{k: v for k, v in f.items() if k != "tag"} for f in g["factors"]]}
+        for g in doc["groups"]]
+    p.write_text(json.dumps(doc))
+    draws = [s.draws for s in sample_noisy_values(*load(p), n=2000, rng=0)]
+    assert (draws[0] + draws[1] == draws[2]).all()
 
 
 def test_load_rejects_unknown_version(tmp_path):
