@@ -25,13 +25,29 @@ nv.assume_sums(tracts.set_index("geoid")["value"], blocks.groupby("tract")["valu
 
 ## A caution about many small parts
 
-Before any assumption, every true value is taken to be equally likely. Requiring
-many parts to be at least 0 *and* to share a modest total then says that most of
-them are small, and that can overrule the measurement of one that is not. In a
-simulation of census blocks holding 35 people on average, measured with a noise
-standard deviation of 89, 95% intervals covered the blocks of 200 people or more
-only 41% of the time. Without the lower limit of 0, coverage was 94% for blocks
-of every size, with intervals three times as wide. It matters when the noise is
-large compared to a typical part.
+Before any assumption, every true value is taken to be equally likely. That is
+an opinion about everything computed from many values: flat priors on many
+small parts, each at least 0, say that their total is large and that a few of
+them are huge. Measurements outweigh that opinion when their noise is small
+compared to the values, but not when it is large, as for census blocks holding
+35 people on average, measured with a noise standard deviation of 89.
+
+`assume_alike` replaces the flat prior with one learned from the values
+themselves, which suits many values of one kind, such as the blocks of a state:
+
+```python
+nv.assume_alike(blocks["value"])
+```
+
+In a simulation of such blocks, each tied to its block group's total, 95%
+intervals covered the truth this often:
+
+| Prior | half a block group | its largest block | blocks over 100 people |
+|---|---|---|---|
+| flat, at least 0 | 89% | 84% | 98% |
+| flat, no lower limit | 94% | 24% | 6% |
+| learned (`assume_alike`) | 96% | 91% | 99% |
+
+See [Factors](../factors.md) for why.
 
 ::: noisyvalue.assume

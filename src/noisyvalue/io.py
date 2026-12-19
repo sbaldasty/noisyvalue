@@ -16,16 +16,19 @@ from .contingency import NoisyContingencyTable
 from .consolidate import consolidate
 from .core import NoisyFloat, NoisyInt, NoisyBool
 from .graph import DerivedNode, LatentNode, NoiseNode
-from .groups import Fact, Group, groups_of
+from .factors import Linear, Prior, Range
+from .groups import Group, groups_of
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
 from .laws import GaussianCensored, LaplaceCensored
 from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
-VERSION = 9
+VERSION = 10
 
-# Version 9 added groups; a version 8 file is one without any.
-READABLE_VERSIONS = (8, 9)
+# Version 9 added groups; a version 8 file is one without any.  Version 10
+# lists a group's members and adds ranges and priors to its sums; in a version
+# 9 file a range was written into the noise node's parameters instead.
+READABLE_VERSIONS = (8, 9, 10)
 
 
 class Serializer:
@@ -688,22 +691,37 @@ def expr_from_dict(d, name_map):
     return cls.from_dict(d, name_map)
 
 def group_to_dict(group):
-    return {"facts": [
-        {
-            "terms": {str(symbol): sign for symbol, sign in fact.terms.items()},
-            "low": expr_to_dict(fact.low),
-            "high": expr_to_dict(fact.high),
-        }
-        for fact in group.facts]}
+    return {
+        "members": [str(symbol) for symbol in group.nodes],
+        "facts": [
+            {
+                "terms": {str(symbol): sign for symbol, sign in fact.terms.items()},
+                "low": expr_to_dict(fact.low),
+                "high": expr_to_dict(fact.high),
+            }
+            for fact in group.facts],
+        "ranges": [
+            {"symbol": str(f.symbol), "low": expr_to_dict(f.low), "high": expr_to_dict(f.high)}
+            for f in group.factors if isinstance(f, Range)],
+        "priors": [
+            {"symbol": str(f.symbol), "start": f.start, "weights": f.weights_table.tolist()}
+            for f in group.factors if isinstance(f, Prior)],
+    }
 
 def group_from_dict(d, built, name_map):
-    facts = [
-        Fact({name_map[name]: sign for name, sign in fact["terms"].items()},
-             float(expr_from_dict(fact["low"], name_map)),
-             float(expr_from_dict(fact["high"], name_map)))
+    factors = [
+        Linear({name_map[name]: sign for name, sign in fact["terms"].items()},
+               float(expr_from_dict(fact["low"], name_map)),
+               float(expr_from_dict(fact["high"], name_map)))
         for fact in d["facts"]]
-    members = {name for fact in d["facts"] for name in fact["terms"]}
-    return Group([built[name] for name in members], facts)
+    factors += [
+        Range(name_map[r["symbol"]], expr_from_dict(r["low"], name_map),
+              expr_from_dict(r["high"], name_map))
+        for r in d.get("ranges", [])]
+    factors += [
+        Prior(name_map[p["symbol"]], p["start"], p["weights"]) for p in d.get("priors", [])]
+    members = d.get("members") or {name for fact in d["facts"] for name in fact["terms"]}
+    return Group([built[name] for name in members], factors)
 
 def save(path, container):
     """Save a NoisyValue, ndarray of NoisyValues, or list/tuple of either to a JSON file."""

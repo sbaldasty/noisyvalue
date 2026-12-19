@@ -62,7 +62,8 @@ def test_ranges_accumulate_in_any_order():
         x = NoisyInt.observe(3, DiscreteGaussian, scale=3)
         for low, high in order:
             assume_between(x, low, high)
-        ends.add((_source(x).params.low, _source(x).params.high))
+        node = _source(x)
+        ends.add((node.group.params(node.expr).low, node.group.params(node.expr).high))
         draws = _draws(x)
         assert (draws.min(), draws.max()) == (2, 8)
     assert len(ends) == 1
@@ -182,7 +183,6 @@ def _noisy_scale():
     (lambda x: x * x, "nonlinear"),
     (lambda x: x.round_nearest(), "nonlinear"),
     (lambda x: nv.noisy_max(x, 0), "nonlinear"),
-    (lambda x: NoisyInt.binomial(10, 0.5, obs=4), "no bounds"),
     (lambda x: _noisy_scale(), "other noisy values"),
 ])
 def test_unsupported_values_are_refused(make, match):
@@ -377,8 +377,9 @@ def test_a_long_chain_of_equalities():
     values = [_observe(5) for _ in range(1500)]
     for x in values:
         assert _source(x).group is None
-    from noisyvalue.groups import Fact, Group
-    facts = [Fact({_source(x).expr: 1, _source(y).expr: -1}, 0.0, 0.0)
+    from noisyvalue.factors import Linear
+    from noisyvalue.groups import Group
+    facts = [Linear({_source(x).expr: 1, _source(y).expr: -1}, 0.0, 0.0)
              for x, y in zip(values, values[1:])]
     solved = Group([_source(x) for x in values], facts).solve()
     draws = solved.draw(np.random.default_rng(0), 2_000)
@@ -759,3 +760,125 @@ def test_repeating_sums_changes_nothing():
             assume_sums(levels[i], _children(levels[i + 1]))
     (group,) = {_source(v).group for v in values}
     assert len(group.facts) == 3
+
+
+# ── factors: ranges and priors ────────────────────────────────────────────────
+
+_DIE = (np.arange(1, 7), np.full(6, 1 / 6))
+
+
+def test_a_range_is_a_factor_and_leaves_the_law_alone():
+    x = NoisyFloat.observe(1.0, Gaussian, scale=1)
+    before = _source(x).params
+    assume_between(x, 0)
+    node = _source(x)
+    assert node.params is before
+    assert node.group.lone and len(node.group.factors) == 1
+    assert _draws(x).min() >= 0
+
+
+def test_a_binomial_can_be_given_a_range():
+    k = NoisyInt.binomial(10, 0.5, obs=4)
+    assume_between(k, 7)
+    draws = _draws(k)
+    assert set(draws.tolist()) == {7, 8, 9, 10}
+    # Probabilities 120, 45, 10 and 1 out of 1024, renormalized
+    assert np.mean(draws == 7) == pytest.approx(120 / 176, abs=0.01)
+
+
+def test_assume_prior_multiplies_the_measurement():
+    x = _observe(9, scale=100)
+    nv.assume_prior(x, _DIE)
+    assert set(_draws(x).tolist()) == set(range(1, 7))
+    # Through a difference, the prior still applies to the true value
+    y = _observe(2, scale=2)
+    nv.assume_prior(10 - y, _DIE)
+    assert set((10 - _draws(y)).tolist()) <= set(range(1, 7))
+
+
+def test_a_second_prior_is_refused():
+    x = _observe(3)
+    nv.assume_prior(x, _DIE)
+    with pytest.raises(ValueError, match="already has a prior"):
+        nv.assume_prior(x, _DIE)
+
+
+@pytest.mark.parametrize("prior, error", [
+    (([1, 3], [0.5, 0.5]), ValueError),
+    (([1, 2], [0.5, -0.5]), ValueError),
+    (([1, 2], [0.0, 0.0]), ValueError),
+    ((np.arange(3), np.ones(2)), ValueError),
+    ("die", TypeError),
+])
+def test_bad_priors_are_refused(prior, error):
+    x = _observe(3)
+    with pytest.raises(error):
+        nv.assume_prior(x, prior)
+    assert _source(x).group is None
+
+
+@pytest.mark.parametrize("make", [
+    lambda: NoisyFloat.observe(3.0, Gaussian, scale=1),
+    lambda: 2 * _observe(3),
+    lambda: _observe(3) + _observe(4),
+])
+def test_priors_need_one_integer_source(make):
+    with pytest.raises(NotImplementedError):
+        nv.assume_prior(make(), _DIE)
+
+
+def test_a_prior_that_contradicts_a_range_changes_nothing():
+    x = _observe(50, scale=1)
+    assume_between(x, 40, 60)
+    group = _source(x).group
+    with pytest.raises(ValueError, match="contradicts"):
+        nv.assume_prior(x, _DIE)
+    assert _source(x).group is group
+
+
+def test_priors_and_sums_combine_exactly():
+    # Two dice that are only measured badly, but whose sum is known to be 7
+    a, b = _observe(3, scale=50), _observe(3, scale=50)
+    nv.assume_prior(a, _DIE)
+    nv.assume_prior(b, _DIE)
+    assume_sum(7, [a, b])
+    group = _source(a).group
+    belief = group.solve([_source(a).expr]).belief
+    np.testing.assert_allclose(belief.weights, np.full(6, 1 / 6), atol=0.02)
+
+
+def test_assume_alike_learns_a_shared_prior():
+    rng = np.random.default_rng(0)
+    truth = rng.choice([0, 200], size=800)
+    values = [NoisyInt.observe(int(t + round(rng.normal(0, 30))), DiscreteGaussian, scale=30)
+              for t in truth]
+    flat = np.array([v._obs for v in values])
+    nv.assume_alike(values)
+    means = np.array([_draws(v, n=500).mean() for v in values[:100]])
+    assert np.abs(means - truth[:100]).mean() < 0.5 * np.abs(flat[:100] - truth[:100]).mean()
+    with pytest.raises(ValueError, match="already has a prior"):
+        nv.assume_alike(values[:2])
+
+
+def test_assume_alike_is_all_or_nothing():
+    values = [_observe(5), _observe(6), NoisyFloat.observe(1.0, Gaussian, scale=1)]
+    with pytest.raises(NotImplementedError):
+        nv.assume_alike(values)
+    assert all(_source(v).group is None for v in values)
+
+
+def test_copy_and_save_keep_every_factor(tmp_path):
+    a, b, total = _observe(3, scale=50), _observe(4, scale=50), _observe(7, scale=1)
+    nv.assume_prior(a, _DIE)
+    assume_between(b, 2, 5)
+    assume_sum(total, [a, b])
+    copied = nv.copy(a, b, total)
+    path = tmp_path / "values.json"
+    nv.save(path, (a, b, total))
+    loaded = nv.load(path)
+    for values in (copied, loaded):
+        group = _source(values[0]).group
+        assert sorted(type(f).__name__ for f in group.factors) == ["Linear", "Prior", "Range"]
+        expected = _draws(a, b, total, n=4000)
+        for got, want in zip(_draws(*values, n=4000), expected):
+            assert got.mean() == pytest.approx(want.mean(), abs=0.15)

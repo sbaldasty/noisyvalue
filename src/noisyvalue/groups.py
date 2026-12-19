@@ -1,11 +1,14 @@
-"""Random sources tied together by facts about their sums.
+"""Random sources and the factors that are known about them.
 
-Saying that a total equals the sum of its parts makes the sources beneath them
-dependent.  A `Group` records that: its members are noise nodes, each of which
-keeps its own law (what is known about that source alone), and its `Fact`s each
-bound a signed sum of members.  The joint posterior is the product of the laws,
-restricted to where every fact holds.  Nothing derived is stored, so the order
-in which facts and laws became known cannot matter.
+A `Group` holds noise nodes and factors over them (see `factors.py`).  Each
+member keeps its own law, and the joint posterior is the product of the laws
+and every factor: `Range`s and `Prior`s of one member, and `Linear` facts that
+bound a signed sum of members and so make them dependent.  Nothing derived is
+stored, so the order in which factors became known cannot matter.
+
+A member whose only factors are ranges is drawn from its own law, truncated to
+them (`drawn_alone`, `own_params`), which works for every law with bounds,
+continuous ones included.  Everything else is solved as described below.
 
 The posterior is solved exactly by message passing, which needs the group to be
 a tree: following facts from source to source never leads back to the start.
@@ -20,10 +23,13 @@ another family of laws exactly means adding a `Message` class to
 `MESSAGE_KINDS`.
 """
 
+import dataclasses
 from typing import NamedTuple
 
 import numpy as np
+import sympy as sp
 
+from .factors import Linear, Prior, Range
 from .graph import NoiseNode
 
 
@@ -32,22 +38,6 @@ class Contradiction(ValueError):
     is large enough to compute.  `fact` is the one at which that showed."""
 
     fact = None
-
-
-class Fact:
-    """`low <= sum(sign * symbol) <= high`, over the symbols of noise nodes.
-
-    `terms` maps each symbol to a sign of 1 or -1.  `low` and `high` are plain
-    numbers, possibly infinite, and equal for an exact sum.
-    """
-
-    def __init__(self, terms, low, high):
-        self.terms = dict(terms)
-        self.low = low
-        self.high = high
-
-    def renamed(self, symbols):
-        return Fact({symbols[s]: sign for s, sign in self.terms.items()}, self.low, self.high)
 
 
 # ── messages ─────────────────────────────────────────────────────────────────
@@ -61,7 +51,12 @@ class Message:
         raise NotImplementedError
 
     @classmethod
-    def of(cls, node):
+    def of(cls, law, params):
+        """The law at these parameters, which are floats."""
+        raise NotImplementedError
+
+    def weighted(self, factor):
+        """This distribution times a one-source factor with `weights(k)`."""
         raise NotImplementedError
 
     def negated(self):
@@ -128,9 +123,13 @@ class Table(Message):
         return hasattr(node.law, "tabulate")
 
     @classmethod
-    def of(cls, node):
-        support, weights = node.law.tabulate(node.params.map(float))
+    def of(cls, law, params):
+        support, weights = law.tabulate(params)
         return cls(support[0], weights)
+
+    def weighted(self, factor):
+        k = self.start + np.arange(len(self.weights))
+        return Table(self.start, self.weights * factor.weights(k))
 
     def negated(self):
         return Table(-(self.start + len(self.weights) - 1), self.weights[::-1])
@@ -221,16 +220,60 @@ MESSAGE_KINDS = (Table,)
 # ── groups ───────────────────────────────────────────────────────────────────
 
 class Group:
-    """Noise nodes and the facts that tie them, forming a tree.
+    """Noise nodes and the factors over them; the `Linear` ones form a tree.
 
-    Never modified: a new fact makes a new group and points the members' `group`
-    at it.  The members' own parameters may change at any time, so a group is
-    solved afresh whenever its posterior is needed.
+    Never modified: a new factor makes a new group and points the members'
+    `group` at it.  The members' own parameters may change at any time, so a
+    group is solved afresh whenever its posterior is needed.
     """
 
-    def __init__(self, nodes, facts):
+    def __init__(self, nodes, factors):
         self.nodes = {node.expr: node for node in nodes}
-        self.facts = tuple(facts)
+        self.factors = tuple(factors)
+        self.facts = tuple(f for f in self.factors if isinstance(f, Linear))
+        self._ranges = {}
+        self._priors = {}
+        for factor in self.factors:
+            if isinstance(factor, Range):
+                self._ranges.setdefault(factor.symbol, []).append(factor)
+            elif isinstance(factor, Prior):
+                self._priors.setdefault(factor.symbol, []).append(factor)
+
+    def ranges(self, symbol):
+        return tuple(self._ranges.get(symbol, ()))
+
+    def priors(self, symbol):
+        return tuple(self._priors.get(symbol, ()))
+
+    def params(self, symbol):
+        """The parameters of a member's law, truncated to its ranges where
+        the law has bounds."""
+        node = self.nodes[symbol]
+        params = node.params
+        if _has_bounds(node.law):
+            for r in self.ranges(symbol):
+                params = params.replace(
+                    low=sp.Max(params.low, r.low), high=sp.Min(params.high, r.high))
+        return params
+
+    @property
+    def lone(self):
+        """Whether this is one member drawn from its own law: no factor but
+        ranges, which its law takes in as truncation."""
+        if len(self.nodes) != 1 or self.facts or self._priors:
+            return False
+        (node,) = self.nodes.values()
+        return _has_bounds(node.law)
+
+    def _belief(self, kind, symbol):
+        node = self.nodes[symbol]
+        belief = kind.of(node.law, self.params(symbol).map(float))
+        if not _has_bounds(node.law):
+            for r in self.ranges(symbol):
+                belief = belief.weighted(r)
+        for prior in self.priors(symbol):
+            belief = belief.weighted(prior)
+        return belief
 
     def attach(self):
         for node in self.nodes.values():
@@ -263,7 +306,7 @@ class Group:
                 frontier.extend((child, fact) for child in children)
 
         # Bottom-up: fold each fact into the member it was reached from
-        beliefs = {symbol: kind.of(node) for symbol, node in self.nodes.items()}
+        beliefs = {symbol: self._belief(kind, symbol) for symbol in self.nodes}
         steps = []
         for fact, parent, children in reversed(reached):
             parts = [_signed(beliefs[c], fact.terms[c]) for c in children]
@@ -298,7 +341,7 @@ class Group:
                 return kind
         laws = sorted({node.law.__name__ for node in self.nodes.values()})
         raise NotImplementedError(
-            "Sums and equalities are only supported between values with "
+            "Sums, equalities and priors are only supported for values with "
             f"integer-valued noise, not {', '.join(laws)}")
 
 
@@ -359,7 +402,7 @@ def _centring_tilt(messages, total):
 
 class _Step(NamedTuple):
     """Drawing the wanted members of `fact` other than `parent`, given it."""
-    fact: Fact
+    fact: Linear
     parent: object
     total: _Sum
 
@@ -409,6 +452,20 @@ class SolvedGroup:
                     values[node.symbol] = fact.terms[node.symbol] * total
         # Adding 0.0 turns a negated zero back into plain zero
         return {symbol: np.asarray(v, dtype=float) + 0.0 for symbol, v in values.items()}
+
+
+def _has_bounds(law):
+    return {"low", "high"} <= {f.name for f in dataclasses.fields(law.Params)}
+
+
+def drawn_alone(node):
+    """Whether `node` is drawn from its own law, not through a group."""
+    return node.group is None or node.group.lone
+
+
+def own_params(node):
+    """The parameters `node` is drawn with when `drawn_alone`."""
+    return node.params if node.group is None else node.group.params(node.expr)
 
 
 def groups_of(nodes):

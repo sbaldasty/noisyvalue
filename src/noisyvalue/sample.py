@@ -10,7 +10,7 @@ from .latents import solve_theta_substitutions
 from .latents import sampler_inputs_from_roots
 from .consolidate import consolidate
 from .graph import topological_sort_law_nodes
-from .groups import groups_of
+from .groups import drawn_alone, groups_of, own_params
 
 
 def _cast_draws(arr, dtype):
@@ -90,19 +90,20 @@ class NoisyValueSampler:
         self._vals = tuple(vals)
         subs = dict(subs)
 
-        # Groups first, each drawn whole.  Then independent noise (constant
-        # parameters), then dependent noise with every node after its parents.
-        # Each node's parameters (latents substituted out) compile to a
-        # function of the symbols drawn before it, so one draw call per node
-        # covers all `n` samples.
+        # Groups first, each drawn whole, except those that are one source
+        # with ranges, drawn from its truncated law.  Then independent noise
+        # (constant parameters), then dependent noise with every node after
+        # its parents.  Each node's parameters (latents substituted out)
+        # compile to a function of the symbols drawn before it, so one draw
+        # call per node covers all `n` samples.
         self._groups = tuple(
             group.solve([sym for sym in group.nodes if sym in independent_noise])
-            for group in groups_of(independent_noise.values()))
-        noise_nodes = (tuple(node for node in independent_noise.values() if node.group is None)
+            for group in groups_of(independent_noise.values()) if not group.lone)
+        noise_nodes = (tuple(node for node in independent_noise.values() if drawn_alone(node))
                        + topological_sort_law_nodes(law_nodes))
         compiled = lambda expr: _compiled(replace_latents(sympify(expr), subs))
         self._noise_entries = tuple(
-            (node, node.params.map(compiled)) for node in noise_nodes)
+            (node, own_params(node).map(compiled)) for node in noise_nodes)
         self._eval_fns = tuple(compiled(expr) for expr in exprs)
 
     def sample(self, n=1000, rng=None):

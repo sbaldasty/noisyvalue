@@ -1,109 +1,75 @@
-# Factors (prototype)
+# Factors
 
-`noisyvalue.factors` is an experiment in describing what we know as *factors*.
-It sits beside `observe` and the `assume_*` functions and does not interact
-with noisy values.
+What noisyvalue knows about the random sources behind noisy values is a
+product of *factors*. A factor is a nonnegative function of one or more
+sources; the belief about all of them is every factor multiplied together,
+rescaled to total 1.
 
-A **variable** is an unknown integer. A **factor** is a nonnegative function of
-one or more variables. What is believed about all the variables together is the
-product of every factor, rescaled to total 1. Each thing noisyvalue can say is
-one kind of factor:
-
-| Factor | Says | Today's counterpart |
+| Factor | Says | Added by |
 |---|---|---|
-| `Measured(x, obs, law, **params)` | `obs` was released after adding noise | `NoisyInt.observe` |
-| `Between(x, low, high)` | the true value is in a range | `assume_between` |
-| `Prior(x, pmf)` | how common each value is | none: always flat |
-| `Sum(total, parts)`, `Equal(a, b)`, `Linear(terms, low, high)` | a signed sum lies in a range | `assume_sum`, `assume_equal` |
+| a noise node's own law | how the released number was noised (the likelihood) | `observe` |
+| `Range` | a true value lies in a range | `assume_between` |
+| `Prior` | how common each true value is | `assume_prior`, `assume_alike` |
+| `Linear` | a signed sum of true values lies in a range | `assume_sum`, `assume_sums`, `assume_equal` |
 
-A flat prior is no factor at all.
+A flat prior is no factor at all. Computations such as `a - b` or
+`noisy_max(a, b)` are not factors either: they are evaluated on draws of the
+sources, and may be negative or anything else.
 
-## Variables have factors, not distributions
+## Values have factors, not distributions
+
+Nothing gives one value a distribution of its own. Its distribution follows
+from every factor connected to it, and so a flat prior on each of several values
+is an opinion about their sum. Two dice:
 
 ```python
-import math
 import numpy as np
-from noisyvalue import DiscreteGaussian
-from noisyvalue.factors import Model, Measured, Between, Prior, Sum, Pmf, learn_prior
+import noisyvalue as nv
+from noisyvalue import DiscreteGaussian, NoisyInt
 
-m = Model()
-a, b, total = m.variable("a"), m.variable("b"), m.variable("total")
-die = Pmf(np.arange(1, 7), np.full(6, 1 / 6))
-m.add(Prior(a, die), Prior(b, die), Sum(total, [a, b]))
-m.marginal(total)       # 2 to 12, with 7 the most likely
+die = (np.arange(1, 7), np.full(6, 1 / 6))
+a = NoisyInt.observe(3, DiscreteGaussian, scale=1000)   # barely measured
+b = NoisyInt.observe(3, DiscreteGaussian, scale=1000)
+nv.assume_prior(a, die)
+nv.assume_prior(b, die)
+total = nv.sample_noisy_values(a + b, n=36000, rng=0)[0].draws
+np.bincount(total)[2:] / 1000   # about 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1
 ```
 
-`total` has no factor of its own, yet its marginal is far from flat: the
-factors on its parts decide it. The same happens to a block group whose blocks
-each have a flat prior and a lower limit of 0:
+Eighteen census blocks, each measured at 35 with noise of standard deviation 89
+and known to be at least 0, imply a block group far larger than 18 × 35:
 
 ```python
-m = Model()
-blocks = m.variables("block", 18)
-group = m.variable("block_group")
+blocks = [NoisyInt.observe(35, DiscreteGaussian, scale=89) for _ in range(18)]
 for block in blocks:
-    m.add(Measured(block, 35, DiscreteGaussian, scale=89), Between(block, 0, math.inf))
-m.add(Sum(group, blocks))
-m.marginal(group)       # mean about 1,530, though every block was measured at 35
-
-m.add(Measured(group, 630, DiscreteGaussian, scale=1.75))
-m.marginal(group)       # 630 ± 1.75: the precise measurement wins
-m.marginal(blocks[0]).probability(200)   # about 0.0003: large blocks look nearly impossible
+    nv.assume_between(block, 0)
+float(nv.sample_noisy_values(sum(blocks), n=4000, rng=0)[0].mean())   # about 1,530
 ```
 
-## A learned prior is one more factor
+Each block's posterior leans above its measurement, because of the limit at 0,
+and eighteen such leans add up. With a precise measurement of the block group
+(`assume_sum`), the total comes out right, but the flat prior still makes large
+blocks look nearly impossible. A prior learned from many blocks
+(`assume_alike`) fixes both. On real Vermont PL94 blocks linked to their
+tracts, 95% intervals for held-out block groups covered the measured value 84%
+of the time with flat priors and 92% with a learned prior.
 
-`learn_prior` finds the distribution of true values that best explains the
-measurements of many alike variables. Adding it back is the same as adding any
-other factor:
+## How factors are solved
 
-```python
-pmf = learn_prior(m, blocks)
-m.add(*[Prior(block, pmf) for block in blocks])
-```
+A `Group` holds the sources that factors tie together, and the factors. Its
+`Linear` factors must form a tree: following them from source to source never
+leads back to the start. On a tree the posterior is exact, by message passing:
+each source's own law and one-source factors make a table of probabilities, and
+the tables are combined along the sums. An assumption that would close a loop,
+such as the row *and* column totals of one table, is refused.
 
-On real Vermont PL94 blocks linked to their tracts, 95% intervals for held-out
-block groups covered the measured value 84% of the time with flat priors and 92%
-of the time with a learned prior. The intervals averaged 414 and 500 people
-wide.
+A source whose only factors are ranges is drawn from its own law, truncated to
+them, exactly as before factors existed. That keeps the common case fast, and
+works for continuous laws too. Priors and sums need integer-valued noise.
 
-## `observe` and `assume_*` on top
-
-`noisyvalue.factored` rebuilds the familiar calls on these factors, as a sketch
-of how noisy values could sit on top of them:
-
-```python
-from noisyvalue.factored import observe, assume_between, assume_sum, assume_alike, sample
-
-x = observe(72, DiscreteGaussian, scale=3)   # a variable with one Measured factor
-a = observe(30, DiscreteGaussian, scale=3)
-b = observe(45, DiscreteGaussian, scale=3)
-assume_between(x, 0, 75)                     # adds Between(x, 0, 75)
-assume_sum(x, [a, b])                        # merges the three models, adds Sum
-sample(x, a - b, n=1000)                     # a - b is a computation, not a factor
-```
-
-`observe` makes a variable, in a model of its own, with one `Measured` factor.
-`+` and `-` build quantities: computations that may be negative, never
-factors. Every `assume_*` says that some quantity lies in a range, which
-becomes one factor, after the models of its variables are merged. An
-assumption that closes a loop or contradicts what is known is refused and
-changes nothing.
-
-## What it can and cannot do
-
-- **Exact on trees.** `marginal` and `sample` reuse the message passing of
-  `groups.py`. A factor that would connect two variables a second way (a loop)
-  is refused when it is added.
-- **Integers only,** with coefficients of 1 or -1 in linear factors.
-- **Ranges come from neighbours.** A variable with no measurement or prior gets
-  its possible values from the factors around it. If they do not bound it,
-  `marginal` says so (`Unbounded`) rather than guessing.
-- **Checked as added.** `Model.add` solves each connected group it touches and
-  refuses factors that contradict the others; `check=False` skips that.
-- **A learned prior is a point estimate.** Its own uncertainty is not carried
-  forward, and it is learned from the measurements alone, ignoring sums.
+Every assumption is checked before it is made: one that closes a loop or
+contradicts what is known raises an error and changes nothing. A value takes
+one prior; a second is refused, since priors multiply and repeating one would
+count it twice.
 
 ::: noisyvalue.factors
-
-::: noisyvalue.factored

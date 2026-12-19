@@ -81,10 +81,11 @@ class NoiseNode(Node):
     known nodes (e.g. deserialization); either way, every free symbol of the
     parameters must belong to a node reachable through the dependencies.
 
-    `group` is the `groups.Group` tying this node to others, or None.  A node
-    in a group is not distributed as `law` alone and must be drawn through its
-    group.  The other members are not dependencies, so `closure` leaves them
-    out.
+    `group` is the `groups.Group` holding the factors assumed about this node
+    (and the other nodes they tie it to), or None.  Unless its only factors
+    are ranges (`groups.drawn_alone`), a node in a group is not distributed as
+    `law` alone and must be drawn through its group.  The other members are
+    not dependencies, so `closure` leaves them out.
     """
 
     def __init__(self, law, /, *, deps=(), **params):

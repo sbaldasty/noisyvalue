@@ -3,7 +3,7 @@ import sympy as sp
 
 from sympy.stats import quantile
 
-from .groups import groups_of
+from .groups import drawn_alone, groups_of, own_params
 from .latents import sampler_inputs_from_roots
 from .latents import solve_theta_substitutions
 
@@ -89,10 +89,11 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
 
     # One axis per independent symbol, and as many per group as it takes to
     # draw the needed members jointly
-    plain_syms = [sym for sym in integration_syms if independent_noise[sym].group is None]
+    plain_syms = [sym for sym in integration_syms if drawn_alone(independent_noise[sym])]
     groups = [
         group.solve([sym for sym in integration_syms if sym in group.nodes])
-        for group in groups_of(independent_noise[sym] for sym in integration_syms)]
+        for group in groups_of(independent_noise[sym] for sym in integration_syms)
+        if not group.lone]
     n_axes = len(plain_syms) + sum(group.dims for group in groups)
     total_points = quadrature_points ** n_axes
     if total_points > max_grid_points:
@@ -109,7 +110,7 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
     sym_to_values = {}
     for sym, positions in zip(plain_syms, grid):
         node = independent_noise[sym]
-        nodes = _quantile_nodes_for_law(node.law, node.params, u)
+        nodes = _quantile_nodes_for_law(node.law, own_params(node), u)
         sym_to_values[sym] = nodes[positions]
     axis = len(plain_syms)
     for group in groups:

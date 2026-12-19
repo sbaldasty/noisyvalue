@@ -1,15 +1,17 @@
 """Learning more about noisy values that already exist.
 
 An assumption is not attached to one `NoisyValue`.  It is a fact about the
-random sources underneath, so it updates those sources in place, and every
-value built from them reflects it: after `assume_between(x, 0, 10)`, a value
+random sources underneath: a factor (see `factors.py`) that joins what is known
+about them, and every value built from them reflects it: after `assume_between(x, 0, 10)`, a value
 `x + 1` computed earlier lies in `[1, 11]`.  The functions here return nothing
 for that reason.  Observations never change, and an assumption that cannot be
 made raises an error and changes nothing.
 
-Assumptions may come in any order.  Each joins the values it mentions into a
-group (see `groups.py`), and so do later ones about the same values, as long as
-every new fact links values that were not already linked.  An unlinked set of
+Assumptions may come in any order.  Each puts the sources it mentions into a
+group (see `groups.py`) with its factor, and so do later ones about the same
+values, as long as every new sum links values that were not already linked.
+Without a prior (`assume_prior`, `assume_alike`), every true value is taken to
+be equally likely.  An unlinked set of
 values must really be independent: that is checked against the random sources
 the values are built from, so it cannot notice a dependence the library was
 never told about, such as two separate reads of one Census cell.
@@ -29,7 +31,8 @@ import sympy as sp
 from . import util
 from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .graph import DerivedNode, Name, Node, NoiseNode
-from .groups import Contradiction, Fact, Group, groups_of
+from .factors import Linear, Prior, Range, learn_prior
+from .groups import Contradiction, Group, groups_of
 from .latents import (
     linear_terms, replace_latents, sampler_inputs_from_roots, solve_theta_substitutions)
 
@@ -56,8 +59,7 @@ def assume_between(value, low=-sp.oo, high=sp.oo):
     of several: `assume_between(y - x, 0)` says that `y` is at least `x`.
 
     Raises `NotImplementedError` if `value` is not of that form, for example
-    `x.exp()`, a binomial on its own, or a value whose noise scale is itself
-    noisy, and `ValueError` if the range contradicts what is already known.
+    `x.exp()`, or a value whose noise scale is itself noisy, and `ValueError` if the range contradicts what is already known.
 
     Examples
     --------
@@ -179,6 +181,97 @@ def assume_equal(a, b):
     _assume_zero([[(1, _as_number(a)), (-1, _as_number(b))]])
 
 
+def assume_prior(value, prior):
+    """Assume how common each true value of `value` is, before measurement.
+
+    `prior` is a pair of consecutive integers and their weights, such as a
+    law's `tabulate` or `assume_alike`'s learning gives; values outside them
+    are impossible.  Without a prior, every true value is equally likely.
+    `value` must be an observed whole number with integer-valued noise, or
+    such a value plus or minus a whole number.  A value takes one prior: a
+    second is refused, since priors multiply and repeating one would count
+    it twice.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import noisyvalue as nv
+    >>> x = nv.NoisyInt.observe(9, nv.DiscreteGaussian, scale=100)
+    >>> nv.assume_prior(x, (np.arange(1, 7), np.full(6, 1 / 6)))
+    >>> sorted(set(nv.sample_noisy_values(x, n=2000, rng=0)[0].draws.tolist()))
+    [1, 2, 3, 4, 5, 6]
+    """
+    util.require_instance(NoisyNumber, value)
+    values, weights = _prior_table(prior)
+    (form,) = _linear_forms([[(1, value)]])
+    if len(form.slopes) != 1:
+        raise NotImplementedError("Cannot assume a prior for a value that is not observed")
+    plan = _Plan()
+    plan.add_prior(form, values, weights)
+    plan.carry_out()
+
+
+def assume_alike(values, *, low=0, high=None, bins=25):
+    """Assume that the true values are drawn from one distribution, and learn
+    it from their measurements.
+
+    The distribution that makes the measurements most probable together
+    (`factors.learn_prior`) becomes each value's prior.  It is piecewise
+    uniform, in about `bins` pieces from `low` up to `high` (default: as far
+    as any measurement reaches).  Use it for many values of one kind, such
+    as the census blocks of a state: a flat prior says that each block is as
+    likely to hold ten thousand people as ten, and summed over many blocks
+    that opinion outweighs the measurements.
+
+    Learning looks at each value's own law and ranges only, not at sums or
+    priors, and its result is a point estimate whose own uncertainty is not
+    carried forward.  The requirements on each value are those of
+    `assume_prior`.  Either every value gets the prior or none does.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import noisyvalue as nv
+    >>> rng = np.random.default_rng(0)
+    >>> truth = rng.choice([0, 200], size=500)
+    >>> values = [nv.NoisyInt.observe(int(t + rng.normal(0, 30)), nv.DiscreteGaussian, scale=30)
+    ...           for t in truth]
+    >>> nv.assume_alike(values)
+    >>> draws = nv.sample_noisy_values(values[0], n=2000, rng=0)[0].draws
+    >>> int(truth[0]), round(float(np.median(draws)))
+    (200, 206)
+    """
+    values = list(values)
+    if not values:
+        raise ValueError("Requires at least one value")
+    for value in values:
+        util.require_instance(NoisyNumber, value)
+    plan = _Plan()
+    forms = _linear_forms([[(1, value)] for value in values])
+    likelihoods = []
+    for form in forms:
+        if len(form.slopes) != 1:
+            raise NotImplementedError("Cannot assume a prior for a value that is not observed")
+        symbol, slope = plan._single_source(form, "a prior")
+        node = form.nodes[symbol]
+        if not hasattr(node.law, "tabulate"):
+            raise NotImplementedError(
+                f"Cannot learn a prior for a {node.law.__name__} value: only "
+                "integer-valued noise is supported")
+        params = node.params if node.group is None else node.group.params(symbol)
+        support, weights = node.law.tabulate(params.map(float))
+        offset = int(form.offset)
+        # The true value is offset + slope * noise
+        if slope > 0:
+            likelihoods.append((offset + int(support[0]), weights))
+        else:
+            likelihoods.append((offset - int(support[-1]), weights[::-1]))
+    pmf = learn_prior(likelihoods, low=low, high=high, bins=bins)
+    for form in forms:
+        plan.add_prior(form, pmf.values, pmf.weights)
+    plan.carry_out()
+
+
 def copy(*values):
     """Independent copies of noisy values, as currently known.
 
@@ -227,10 +320,25 @@ def copy(*values):
 
     for group in groups:
         Group([copied(n) for n in group.nodes.values()],
-              [fact.renamed(symbols) for fact in group.facts]).attach()
+              [factor.renamed(symbols) for factor in group.factors]).attach()
 
     result = tuple(type(v)(v._obs, copied(v._root)) for v in values)
     return result[0] if len(result) == 1 else result
+
+
+def _prior_table(prior):
+    try:
+        values, weights = prior
+    except (TypeError, ValueError):
+        raise TypeError("A prior is a pair of consecutive integers and their weights") from None
+    values = np.asarray(values)
+    weights = np.asarray(weights, dtype=float)
+    if (values.ndim != 1 or len(values) == 0 or values.shape != weights.shape
+            or not np.all(np.diff(values) == 1) or not np.all(values == np.round(values))):
+        raise ValueError("A prior's values must be consecutive integers, one per weight")
+    if not (np.all(np.isfinite(weights)) and np.all(weights >= 0) and weights.sum() > 0):
+        raise ValueError("A prior's weights must be finite, nonnegative, and not all zero")
+    return values.astype(np.int64), weights
 
 
 def _bound(x):
@@ -346,27 +454,45 @@ def _assume_zero(differences, keys=None):
 
 
 class _Cluster:
-    """Sources tied together, directly or not, and the facts that tie them."""
+    """Sources tied together, directly or not, and the factors about them."""
 
-    def __init__(self, nodes, facts=()):
+    def __init__(self, nodes, factors=()):
         self.nodes = {node.expr: node for node in nodes}
-        self.facts = {frozenset(fact.terms.items()): fact for fact in facts}
+        self.facts = {}    # terms of a Linear -> the Linear
+        self.ranges = {}   # symbol -> (low, high), all its ranges in one
+        self.priors = {}   # symbol -> its Prior
+        for factor in factors:
+            if isinstance(factor, Linear):
+                self.facts[frozenset(factor.terms.items())] = factor
+            elif isinstance(factor, Range):
+                self.narrow(factor.symbol, factor.low, factor.high)
+            else:
+                self.priors[factor.symbol] = factor
+
+    def narrow(self, symbol, low, high):
+        before = self.ranges.get(symbol, (-sp.oo, sp.oo))
+        self.ranges[symbol] = sp.Max(before[0], low), sp.Min(before[1], high)
 
     @property
     def size(self):
         return len(self.nodes) + len(self.facts)
 
+    def group(self):
+        return Group(self.nodes.values(), [
+            *self.facts.values(),
+            *(Range(symbol, *ends) for symbol, ends in self.ranges.items()),
+            *self.priors.values()])
+
 
 class _Plan:
     """Assumptions to be made together, or not at all.
 
-    `add` checks each one without changing anything, and `carry_out` changes
-    the sources.  In between, the plan holds the parameters to give to sources
-    that were narrowed on their own, and the clusters that sources end up in.
+    `add` and `add_prior` check each one without changing anything, and
+    `carry_out` changes the sources.  In between, the plan holds the clusters
+    that the sources involved end up in, with all their factors.
     """
 
     def __init__(self):
-        self._params = {}     # symbol -> (node, its new parameters)
         self._clusters = {}   # symbol -> _Cluster, for the sources involved
         self._keys = {}       # terms of a fact -> the key it was added for
 
@@ -377,28 +503,50 @@ class _Plan:
         elif form.slopes:
             self._link(form, low, high, key)
 
+    def add_prior(self, form, values, weights):
+        """Plan for the prior `weights` of `values` on the true value `form`,
+        an integer plus or minus one integer-valued source."""
+        symbol, slope = self._single_source(form, "a prior")
+        node = form.nodes[symbol]
+        if not hasattr(node.law, "tabulate"):
+            raise NotImplementedError(
+                f"Cannot assume a prior for a {node.law.__name__} value: only "
+                "integer-valued noise is supported")
+        cluster = self._cluster_of(node)
+        if symbol in cluster.priors:
+            raise ValueError(
+                "This value already has a prior; use `copy` to try another")
+        # The noise is (true value - offset) / slope
+        offset = int(form.offset)
+        if slope > 0:
+            prior = Prior(symbol, int(values[0]) - offset, weights)
+        else:
+            prior = Prior(symbol, offset - int(values[-1]), weights[::-1])
+        cluster.priors[symbol] = prior
+
     def carry_out(self):
-        before = [(node, node.params) for node, _ in self._params.values()]
-        try:
-            for node, params in self._params.values():
-                node.params = params
-            clusters = {id(c): c for c in self._clusters.values() if c.facts}
-            groups = [Group(c.nodes.values(), c.facts.values()) for c in clusters.values()]
-            for group in groups:
+        clusters = {id(c): c for c in self._clusters.values()}
+        groups = [c.group() for c in clusters.values()]
+        for group in groups:
+            if not group.lone:
                 self._solve(group)
-        except BaseException:
-            for node, params in before:
-                node.params = params
-            raise
         for group in groups:
             group.attach()
 
+    def _single_source(self, form, what):
+        ((symbol, slope),) = form.slopes.items()
+        if abs(slope) != 1 or not form.offset.is_Integer:
+            raise NotImplementedError(
+                f"Cannot assume {what} for a value other than an observed "
+                "whole number, plus or minus a whole number")
+        return symbol, int(slope)
+
     def _narrow(self, form, low, high):
-        """Tighten the bounds of the only source of `form`."""
+        """Add a range on the only source of `form`."""
         ((symbol, slope),) = form.slopes.items()
         node = form.nodes[symbol]
-        _, before = self._params.get(symbol, (node, node.params))
-        if not {"low", "high"} <= before.as_dict().keys():
+        bounded = {"low", "high"} <= node.params.as_dict().keys()
+        if not (bounded or hasattr(node.law, "tabulate")):
             raise NotImplementedError(
                 f"Cannot assume a range for a {node.law.__name__} value: the law "
                 "has no bounds to tighten")
@@ -406,11 +554,15 @@ class _Plan:
         node_low, node_high = ends if slope > 0 else ends[::-1]
         if node.law.integer_valued:
             node_low, node_high = sp.ceiling(node_low), sp.floor(node_high)
-        params = before.replace(
-            low=sp.Max(before.low, node_low), high=sp.Min(before.high, node_high))
-        _check_possible(node.law, params)
-        self._params[symbol] = node, params
-        self._cluster_of(node)
+        cluster = self._cluster_of(node)
+        cluster.narrow(symbol, node_low, node_high)
+        new_low, new_high = cluster.ranges[symbol]
+        if new_low > new_high:
+            raise ValueError(_CONTRADICTION)
+        if bounded:
+            params = node.params.replace(
+                low=sp.Max(node.params.low, new_low), high=sp.Min(node.params.high, new_high))
+            _check_possible(node.law, params)
 
     def _link(self, form, low, high, key):
         """Tie the sources of `form` into one cluster."""
@@ -447,15 +599,17 @@ class _Plan:
             if cluster is not merged:
                 merged.nodes.update(cluster.nodes)
                 merged.facts.update(cluster.facts)
+                merged.ranges.update(cluster.ranges)
+                merged.priors.update(cluster.priors)
                 self._clusters.update(dict.fromkeys(cluster.nodes, merged))
-        merged.facts[same] = Fact(terms, low, high)
+        merged.facts[same] = Linear(terms, low, high)
         self._keys[same] = key
 
     def _cluster_of(self, node):
         if node.expr not in self._clusters:
             group = node.group
             cluster = _Cluster([node]) if group is None else _Cluster(
-                group.nodes.values(), group.facts)
+                group.nodes.values(), group.factors)
             self._clusters.update(dict.fromkeys(cluster.nodes, cluster))
         return self._clusters[node.expr]
 
