@@ -58,10 +58,9 @@ def _posterior_node(mechanism, discrete, center, scale, low=None, high=None):
 
     Under a flat prior a single additive-noise measurement leaves the noise
     law re-centred at the observation, so the posterior is encoded directly
-    as a node rather than through a latent-plus-constraint pair (the same
-    choice `dataset/solve.py` makes for release cells).  `low`/`high` are
-    prior knowledge that the true value cannot fall outside them (e.g. zero
-    as a lower bound for counts, or a released statistic's own declared
+    as a node (the same choice `dataset/solve.py` makes for release cells).
+    `low`/`high` are prior knowledge that the true value cannot fall outside
+    them (e.g. zero as a lower bound for counts, or a released statistic's own declared
     sensitivity bounds), so they become a `Range` factor (`groups.bounded`)
     and the law stays the likelihood; values bounded alone are still drawn
     from the truncated law.

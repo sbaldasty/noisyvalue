@@ -4,7 +4,6 @@ from conftest import rooted_float
 from noisyvalue.array import float_array_sampler
 from noisyvalue.array import sample_float_array
 from noisyvalue.core import NoisyFloat
-from noisyvalue.graph import LatentNode
 import conftest as noise
 
 def test_prepared_shaped_sampler_moves_sample_axis():
@@ -29,14 +28,11 @@ def test_sample_shaped_returns_table_shape_plus_sample_axis():
 
 
 def test_sample_shaped_preserves_shared_dependency_across_cells():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    eps_obs_node = noise.gaussian(0, 1)
-    eps_obs = eps_obs_node.expr
+    eps_node = noise.gaussian(0, 1)
+    theta = 1.0 - eps_node.expr
 
-    constraints = [theta + eps_obs - 1.0]
-    a = rooted_float(obs=0.0, expr=theta, eqns=constraints, deps=(theta_node, eps_obs_node))
-    b = rooted_float(obs=0.0, expr=2.0 * theta, eqns=constraints, deps=(theta_node, eps_obs_node))
+    a = rooted_float(obs=0.0, expr=theta, deps=(eps_node,))
+    b = rooted_float(obs=0.0, expr=2.0 * theta, deps=(eps_node,))
     table = np.array([[a, b]], dtype=object)
 
     draws = sample_float_array(table, n=300, rng=123)

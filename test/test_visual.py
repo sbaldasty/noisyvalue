@@ -6,7 +6,7 @@ import sympy as sp
 from conftest import rooted_float
 
 import conftest as noise
-from noisyvalue.graph import LatentNode, NoiseNode
+from noisyvalue.graph import NoiseNode
 from noisyvalue.laws import Gaussian
 from noisyvalue.visual import plot
 
@@ -14,26 +14,18 @@ from noisyvalue.visual import plot
 matplotlib.use("Agg")
 
 def test_plot_posteriors_for_composed_expression_returns_density_curve():
-    theta_0_node = LatentNode()
-    theta_0 = theta_0_node.expr
-    theta_1_node = LatentNode()
-    theta_1 = theta_1_node.expr
     eps_0_node = noise.gaussian(0, 1)
-    eps_0 = eps_0_node.expr
     eps_1_node = noise.gaussian(0, 2)
-    eps_1 = eps_1_node.expr
     eps_pred_node = noise.gaussian(0, 0.5)
     eps_pred = eps_pred_node.expr
 
-    observed_0 = 3.0
-    observed_1 = -1.0
-
-    # Posterior of a composed expression in two latent dimensions.
+    # Posterior of a composed expression of two observed values.
+    theta_0 = 3.0 - eps_0_node.expr
+    theta_1 = -1.0 - eps_1_node.expr
     noisy = rooted_float(
         obs=0.0,
         expr=theta_0 * theta_1 + eps_pred,
-        eqns=[theta_0 + eps_0 - observed_0, theta_1 + eps_1 - observed_1],
-        deps=(theta_0_node, theta_1_node, eps_0_node, eps_1_node, eps_pred_node),
+        deps=(eps_0_node, eps_1_node, eps_pred_node),
     )
 
     result = plot(noisy, quadrature_points=7, grid_size=220)
@@ -58,24 +50,20 @@ def test_plot_posteriors_for_composed_expression_returns_density_curve():
 
 
 def test_plot_posteriors_supports_multiple_values():
-    theta_node = LatentNode()
-    theta = theta_node.expr
     eps_obs_node = noise.gaussian(0, 1)
-    eps_obs = eps_obs_node.expr
+    theta = 1.0 - eps_obs_node.expr
     eps_pred_node = noise.gaussian(0, 1)
     eps_pred = eps_pred_node.expr
 
     noisy_a = rooted_float(
         obs=0.0,
         expr=theta + eps_pred,
-        eqns=[theta + eps_obs - 1.0],
-        deps=(theta_node, eps_obs_node, eps_pred_node),
+        deps=(eps_obs_node, eps_pred_node),
     )
     noisy_b = rooted_float(
         obs=0.0,
         expr=2 * theta + eps_pred,
-        eqns=[theta + eps_obs - 1.0],
-        deps=(theta_node, eps_obs_node, eps_pred_node),
+        deps=(eps_obs_node, eps_pred_node),
     )
 
     result = plot(noisy_a, noisy_b, quadrature_points=7, grid_size=180)

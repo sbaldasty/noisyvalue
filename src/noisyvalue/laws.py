@@ -19,8 +19,8 @@ since without a finite `low` they are not distributions at all.
 
 To add a law, subclass `Law` with a `Params` type and `_sample`, plus either
 `quantile(params, u, low, high)` or `sympy_rv(params)` if it is to be
-plotted; to save values that use it, also give it a `LawSerializer` (see
-`io.py`).
+plotted (from `sympy_rv` alone it cannot be plotted within a range); to save
+values that use it, also give it a `LawSerializer` (see `io.py`).
 """
 
 import dataclasses
@@ -29,8 +29,10 @@ from typing import Any
 
 import numpy as np
 import scipy.stats
+from sympy import N as numeric
 from sympy.stats import Laplace as SympyLaplace
 from sympy.stats import Normal
+from sympy.stats import quantile as sympy_quantile
 from sympy.stats.frv_types import BinomialDistribution, rv
 
 
@@ -102,8 +104,7 @@ class Law:
     record of the type named by the law's `Params` attribute.
     `integer_valued` says whether every draw is a whole number.
 
-    A law may also define `quantile(params, u, low=-inf, high=inf)`, which
-    plotting uses, and `tabulate(params, low=-inf, high=inf)`, returning
+    A law may also define `tabulate(params, low=-inf, high=inf)`, returning
     consecutive integers and their probabilities, which lets its values take
     part in `assume_sum` and the like.  Both give the law restricted to
     `[low, high]`, as `sample` does."""
@@ -131,6 +132,26 @@ class Law:
         """Draws at `params` (float arrays, broadcast) within the floats
         `low` and `high`, which may be infinite."""
         raise NotImplementedError
+
+    @classmethod
+    def quantile(cls, params, u, low=-np.inf, high=np.inf):
+        """Values at the quantiles `u` of the law restricted to `[low,
+        high]`, which plotting uses.  By default they come from `sympy_rv`,
+        slowly, and only without a range."""
+        if float(low) != -np.inf or float(high) != np.inf:
+            raise ValueError(
+                f"Cannot evaluate quantiles of {cls.describe(params)} restricted to "
+                f"[{low}, {high}]: the law has no quantile method of its own")
+        try:
+            qfun = sympy_quantile(cls.sympy_rv(params))
+            u = np.asarray(u, dtype=float)
+            values = np.array([float(numeric(qfun(x))) for x in u.ravel()]).reshape(u.shape)
+        except Exception as exc:
+            raise ValueError(
+                f"Could not evaluate quantile for noise law {cls.describe(params)}. "
+                "This method requires continuous distributions with numeric quantiles."
+            ) from exc
+        return values if values.ndim else float(values)
 
     @classmethod
     def sympy_rv(cls, params):

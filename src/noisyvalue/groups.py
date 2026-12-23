@@ -6,9 +6,12 @@ and every factor: `Range`s and `Prior`s of one member, and `Linear`s that
 bound a signed sum of members and so make them dependent.  Nothing derived is
 stored, so the order in which factors became known cannot matter.
 
-A member whose only factors are ranges is drawn from its own law, restricted
-to them (`drawn_alone`, `range_of`), which works for every law, continuous ones
-included.  Everything else is solved as described below.
+Every source without parents is drawn through a solved form
+(`solve_sources`): a `SolvedGroup` for a group, and a `SolvedAlone` for a
+source with no factor but ranges (or none), drawn from its own law restricted
+to them (`range_of`), which works for every law, continuous ones included.
+Both are a deterministic function of uniforms, for sampling and quadrature
+alike.  Groups are solved as described below.
 
 For a source with parents (`deps`) a range is not evidence about the parents:
 it restricts the source's law given them, draw by draw, as the truncated noise
@@ -315,8 +318,12 @@ class Group:
         """The joint posterior of the symbols `wanted` (default all).
 
         Raises `Contradiction` if the factors cannot all hold, and
-        `NotImplementedError` if no kind of message suits every member.
+        `NotImplementedError` if no kind of message suits every member.  A
+        `lone` group is drawn from its member's law: a `SolvedAlone`.
         """
+        if self.lone:
+            (node,) = self.nodes.values()
+            return SolvedAlone(node)
         kind = self._message_kind()
         wanted = set(self.nodes if wanted is None else wanted)
         root = min(wanted, key=str)
@@ -486,6 +493,55 @@ class SolvedGroup:
         return {symbol: np.asarray(v, dtype=float) + 0.0 for symbol, v in values.items()}
 
 
+class SolvedAlone:
+    """One source drawn from its own law, restricted to its range: a source
+    in no group, or alone in one with only ranges.  The same interface as
+    `SolvedGroup`, with one uniform per draw."""
+
+    dims = 1
+
+    def __init__(self, node):
+        self._symbol = node.expr
+        self._law = node.law
+        self._params = node.params.map(float)
+        self._low, self._high = map(float, range_of(node))
+
+    def draw(self, rng, n):
+        """`n` draws, as a dict of one float array by symbol."""
+        return {self._symbol: self._law.sample(
+            self._params, rng, size=(n,), low=self._low, high=self._high)}
+
+    def transform(self, u):
+        """Values by symbol, for uniforms `u` of shape `(1, n)`."""
+        # A quadrature grid repeats each uniform many times
+        unique, position = np.unique(u[0], return_inverse=True)
+        values = np.asarray(
+            self._law.quantile(self._params, unique, self._low, self._high), dtype=float)
+        return {self._symbol: values.reshape(-1)[position]}
+
+
+def solve_sources(nodes):
+    """Solved forms that draw the noise `nodes`, which have no parents,
+    jointly: `SolvedGroup`s first, then a `SolvedAlone` per other node, so
+    that random draws come in the same order as ever."""
+    nodes = list({node.expr: node for node in nodes}.values())
+    wanted = {node.expr for node in nodes}
+    solved = [group.solve([s for s in group.nodes if s in wanted])
+              for group in groups_of(nodes) if not group.lone]
+    return tuple(solved) + tuple(SolvedAlone(node) for node in nodes if _drawn_alone(node))
+
+
+def same_source(a, b):
+    """Whether two noise nodes with one symbol are one distribution: the same
+    law and parameters, and either one group or, both drawn alone, one
+    range.  Two reads of one Wikimedia cell are the latter."""
+    if a.law is not b.law or a.params.as_dict() != b.params.as_dict():
+        return False
+    if a.group is b.group:
+        return True
+    return _drawn_alone(a) and _drawn_alone(b) and range_of(a) == range_of(b)
+
+
 def bounded(node, low=-sp.oo, high=sp.oo):
     """`node`, new and in no group, with the factor `low <= node <= high`
     attached; infinite ends add nothing.
@@ -501,15 +557,15 @@ def bounded(node, low=-sp.oo, high=sp.oo):
     return node
 
 
-def drawn_alone(node):
+def _drawn_alone(node):
     """Whether `node` is drawn from its own law, not through a group."""
     return node.group is None or node.group.lone
 
 
 def range_of(node):
     """The ends of the range `node` is known to lie in, as SymPy numbers;
-    infinite if none is.  A node `drawn_alone` is drawn from its law
-    restricted to them."""
+    infinite if none is.  A node with no other factor is drawn from its law
+    restricted to them (`SolvedAlone`), as is noise with parents."""
     return (-sp.oo, sp.oo) if node.group is None else node.group.range(node.expr)
 
 

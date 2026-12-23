@@ -551,17 +551,6 @@ def test_copy_preserves_hierarchical_noise():
     np.testing.assert_array_equal(a, b)
 
 
-def test_copy_preserves_latents_solved_from_constraints():
-    from noisyvalue.graph import DerivedNode, LatentNode
-    theta, eps = LatentNode(), NoiseNode(Gaussian, loc=0, scale=1)
-    x = NoisyFloat(5.0, DerivedNode(
-        theta.expr, constraints=(theta.expr + eps.expr - 5,), deps=(theta, eps)))
-    before = nv.copy(x)
-    assume_between(x, 5)
-    assert _draws(x).min() >= 5
-    assert _draws(before).min() < 5
-
-
 # ── one symbol, two versions ──────────────────────────────────────────────────
 
 def test_rereading_a_value_after_an_assumption_is_refused():

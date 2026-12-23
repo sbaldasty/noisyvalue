@@ -1,16 +1,13 @@
 import numpy as np
 import sympy as sp
-from sympy import sympify
 
 from . import util
 from .core import NoisyValue
-from .latents import linear_terms
-from .latents import replace_latents
-from .latents import solve_theta_substitutions
-from .latents import sampler_inputs_from_roots
+from .sources import linear_terms
+from .sources import sources_of
 from .consolidate import consolidate
 from .graph import topological_sort_law_nodes
-from .groups import drawn_alone, groups_of, range_of
+from .groups import range_of, solve_sources
 
 
 def _cast_draws(arr, dtype):
@@ -61,51 +58,32 @@ def noisy_value_sampler(*vals):
     vals = util.as_nonempty_tuple(vals, NoisyValue)
     vals = consolidate(*vals)
 
-    inputs = sampler_inputs_from_roots([v._root for v in vals])
-
-    theta_substitutions = solve_theta_substitutions(inputs.thetas, inputs.theta_eqns)
-    value_exprs = tuple(value.expr for value in vals)
-
-    return NoisyValueSampler(
-        vals,
-        exprs=value_exprs,
-        subs=theta_substitutions,
-        independent_noise=inputs.independent_noise,
-        law_nodes=inputs.law_nodes,
-    )
+    return NoisyValueSampler(vals)
 
 
 def sample_noisy_values(*vals, n=1000, rng=None):
     """Jointly sample one or more noisy values.
 
-    Shared latent variables and shared noise symbols are sampled once per draw,
-    then reused across all requested values to preserve dependencies.
+    Shared random sources are sampled once per draw, then reused across all requested values to preserve dependencies.
     """
     sampler = noisy_value_sampler(*vals)
     return sampler.sample(n=n, rng=rng)
 
 
 class NoisyValueSampler:
-    def __init__(self, vals, exprs, subs, independent_noise, law_nodes=()):
+    def __init__(self, vals):
         self._vals = tuple(vals)
-        subs = dict(subs)
+        sources = sources_of([v._root for v in self._vals])
 
-        # Groups first, each drawn whole, except those that are one source
-        # with ranges, drawn from its law restricted to them.  Then independent noise
-        # (constant parameters), then dependent noise with every node after
-        # its parents.  Each node's parameters (latents substituted out)
-        # compile to a function of the symbols drawn before it, so one draw
-        # call per node covers all `n` samples.
-        self._groups = tuple(
-            group.solve([sym for sym in group.nodes if sym in independent_noise])
-            for group in groups_of(independent_noise.values()) if not group.lone)
-        noise_nodes = (tuple(node for node in independent_noise.values() if drawn_alone(node))
-                       + topological_sort_law_nodes(law_nodes))
-        compiled = lambda expr: _compiled(replace_latents(sympify(expr), subs))
+        # Noise without parents first, through its solved forms (see
+        # `groups.solve_sources`).  Then dependent noise, every node after its
+        # parents and within its range.  Each such node's parameters compile
+        # to a function of the symbols drawn before it, so one draw call per node covers all `n` samples.
+        self._sources = solve_sources(sources.independent.values())
         self._noise_entries = tuple(
-            (node, node.params.map(compiled), *map(float, range_of(node)))
-            for node in noise_nodes)
-        self._eval_fns = tuple(compiled(expr) for expr in exprs)
+            (node, node.params.map(_compiled), *map(float, range_of(node)))
+            for node in topological_sort_law_nodes(sources.dependent.values()))
+        self._eval_fns = tuple(_compiled(v.expr) for v in self._vals)
 
     def sample(self, n=1000, rng=None):
         dtypes = tuple(type(value._obs) for value in self._vals)
@@ -115,8 +93,8 @@ class NoisyValueSampler:
             return tuple(SampleBatch(np.array([], dtype=dtype)) for dtype in dtypes)
 
         draws = {}
-        for group in self._groups:
-            draws.update(group.draw(rng, n))
+        for source in self._sources:
+            draws.update(source.draw(rng, n))
         for node, param_fns, low, high in self._noise_entries:
             params = param_fns.map(lambda fn: fn(draws))
             draws[node.expr] = node.law.sample(params, rng, size=(n,), low=low, high=high)

@@ -33,8 +33,7 @@ from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .graph import DerivedNode, Name, Node, NoiseNode
 from .factors import Linear, Prior, Range, learn_prior
 from .groups import Contradiction, Group, Table, groups_of, range_of
-from .latents import (
-    linear_terms, replace_latents, sampler_inputs_from_roots, solve_theta_substitutions)
+from .sources import linear_terms, sources_of
 
 
 _CONTRADICTION = (
@@ -301,9 +300,7 @@ def copy(*values):
             new = _copy.copy(node)
             new.expr = rename(node.expr)
             new.deps = util.as_tuple([copied(d) for d in node.deps], Node)
-            if isinstance(node, DerivedNode):
-                new.constraints = frozenset(rename(c) for c in node.constraints)
-            elif isinstance(node, NoiseNode):
+            if isinstance(node, NoiseNode):
                 new.params = node.params.map(rename)
             copies[id(node)] = new
         return copies[id(node)]
@@ -404,16 +401,14 @@ def _linear_forms(differences, keys=None):
     Raises `NotImplementedError` if one is not of this form.
     """
     roots = {id(v._root): v._root for pairs in differences for _, v in pairs}
-    inputs = sampler_inputs_from_roots(roots.values())
-    latents = solve_theta_substitutions(inputs.thetas, inputs.theta_eqns)
-    sources = inputs.independent_noise
+    sources = sources_of(roots.values()).independent
     forms = []
     for key, pairs in zip(keys or [_NO_KEY] * len(differences), differences):
         slopes = {}
         offsets = []
         with _about(key):
             for sign, value in pairs:
-                expr = sp.expand(replace_latents(value.expr, latents))
+                expr = sp.expand(value.expr)
                 if not expr.free_symbols <= sources.keys():
                     raise NotImplementedError(
                         "Cannot make this assumption about a value whose "

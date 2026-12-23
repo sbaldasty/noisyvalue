@@ -13,10 +13,9 @@ def from_node(obs, root, expr=None):
     return NoisyFloat(obs, root)
 
 
-def rooted_float(obs, expr, eqns=(), deps=()):
+def rooted_float(obs, expr, deps=()):
     expr = sp.sympify(expr)
-    eqns = tuple(sp.sympify(eqn) for eqn in eqns)
-    root = DerivedNode(expr, constraints=eqns, deps=deps)
+    root = DerivedNode(expr, deps=deps)
     return from_node(obs=obs, root=root, expr=expr)
 
 

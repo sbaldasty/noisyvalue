@@ -15,7 +15,6 @@ from noisyvalue.core import NoisyFloat
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.graph import DerivedNode
-from noisyvalue.graph import LatentNode
 from noisyvalue.graph import NoiseNode
 from noisyvalue.laws import DiscreteGaussian
 from noisyvalue.laws import DiscreteLaplace
@@ -30,7 +29,7 @@ def test_literal_conversions_use_native_root_model():
     converted = NoisyFloat.lift(7.0)
 
     assert isinstance(converted._root, DerivedNode)
-    assert converted._root.constraints == frozenset()
+    assert converted._root.deps == ()
     assert float(converted) == 7.0
 
 
@@ -45,15 +44,7 @@ def test_noisyfloat_round_nearest_for_deterministic_value():
 
 
 def test_noisyfloat_round_nearest_tie_uses_floor_plus_half_rule():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    root = DerivedNode(
-        expr=theta,
-        constraints=(theta - 2.5,),
-        deps=(theta_node,),
-    )
-
-    value = from_node(obs=2.5, root=root, expr=theta)
+    value = NoisyFloat.lift(2.5)
     rounded = value.round_nearest()
 
     assert int(rounded) == 3
@@ -108,13 +99,8 @@ def test_noisyfloat_guarded_returns_nan_when_guard_false():
 
 
 def test_noisyfloat_guarded_preserves_uncertainty_when_guard_is_noisy_bool():
-    theta_node = LatentNode()
-    theta = theta_node.expr
     eps_node = noise.gaussian(0, 1)
-    eps = eps_node.expr
-    constraints = [theta + eps - 4.0]
-
-    value = rooted_float(obs=4.0, expr=theta, eqns=constraints, deps=(theta_node, eps_node))
+    value = rooted_float(obs=4.0, expr=4.0 - eps_node.expr, deps=(eps_node,))
     guarded = value.guarded(value > 0)
 
     assert isinstance(guarded, NoisyFloat)
@@ -166,28 +152,14 @@ def test_noisyint_binomial_explicit_obs_replaces_resample_pattern():
 
 
 def test_noisyint_binomial_preserves_upstream_dependency_from_n():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    root = DerivedNode(
-        expr=theta,
-        constraints=(theta - 3.0,),
-        deps=(theta_node,),
-    )
-    count = NoisyInt(3, root)
+    count = NoisyInt.observe(3, DiscreteGaussian, scale=1)
     resampled = NoisyInt.binomial(count, 0.5, obs=3)
 
-    assert theta in resampled._root.latent_symbols()
+    assert set(count._root.closure()) <= set(resampled._root.closure())
 
 
 def test_noisyint_binomial_invalid_binomial_parameter_yields_nan_draws():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    root = DerivedNode(
-        expr=theta,
-        constraints=(theta - 1.5,),
-        deps=(theta_node,),
-    )
-    prob = from_node(obs=1.5, root=root, expr=theta)
+    prob = NoisyFloat.lift(1.5)
     resampled = NoisyInt.binomial(10, prob, obs=3)
 
     noisy_float = from_node(obs=float(int(resampled)), root=resampled._root, expr=resampled._root.expr)
@@ -198,14 +170,7 @@ def test_noisyint_binomial_invalid_binomial_parameter_yields_nan_draws():
 
 
 def test_noisyint_binomial_invalid_parameter_raises_instead_of_corrupting_draws():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    root = DerivedNode(
-        expr=theta,
-        constraints=(theta - 1.5,),
-        deps=(theta_node,),
-    )
-    prob = from_node(obs=1.5, root=root, expr=theta)
+    prob = NoisyFloat.lift(1.5)
     resampled = NoisyInt.binomial(10, prob, obs=3)
 
     with pytest.raises(ValueError, match="NaN"):
@@ -575,18 +540,18 @@ def test_noisy_min_raises_for_empty_input():
 
 
 def test_noisy_max_combines_noisy_value_metadata():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    constraints = [theta - 1.0]
-    a = rooted_float(obs=1.0, expr=theta, eqns=constraints, deps=(theta_node,))
-    b = rooted_float(obs=2.0, expr=2.0 * theta, eqns=constraints, deps=(theta_node,))
+    eps_node = noise.gaussian(0, 1)
+    theta = 1.0 - eps_node.expr
+    a = rooted_float(obs=1.0, expr=theta, deps=(eps_node,))
+    b = rooted_float(obs=2.0, expr=2.0 * theta, deps=(eps_node,))
 
     out = nv.noisy_max(a, b)
 
     assert isinstance(out, NoisyFloat)
     assert float(out) == 2.0
-    assert out._root.latent_symbols() == a._root.latent_symbols()
-    assert (theta - 1.0) in out._root.all_constraints()
+    assert out._root.deps == (eps_node,)
+    draws = sample_noisy_values(a, b, out, n=200, rng=0)
+    assert np.allclose(draws[2].draws, np.maximum(draws[0].draws, draws[1].draws))
 
 
 def test_noisy_min_and_noisy_max_accept_a_single_iterable():

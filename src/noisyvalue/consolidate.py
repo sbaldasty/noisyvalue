@@ -2,14 +2,11 @@ import sympy as sp
 
 from collections import Counter
 from sympy import Add
-from sympy import sympify
 
 from . import util
 from .core import NoisyValue
-from .latents import coeff_and_symbol
-from .latents import replace_latents
-from .latents import solve_theta_substitutions
-from .latents import sampler_inputs_from_roots
+from .sources import coeff_and_symbol
+from .sources import sources_of
 from .graph import DerivedNode
 from .graph import NoiseNode
 from .laws import Gaussian
@@ -82,38 +79,26 @@ def consolidate(*values):
     The returned values have the same observed values and equivalent marginal
     distributions, but share no nodes with the originals.
 
-    Noise symbols that appear in more than one value's resolved expression are
+    Noise symbols that appear in more than one value's expression are
     left untouched, preserving correlations between the consolidated values.
     """
     values = util.as_nonempty_tuple(values, NoisyValue)
     rules = ConsolidationRule.registry
 
-    # Resolve latent variables so each expression is purely over noise symbols.
-    inputs = sampler_inputs_from_roots([v._root for v in values])
-    theta_subs = solve_theta_substitutions(inputs.thetas, inputs.theta_eqns)
-    resolved_exprs = tuple(
-        replace_latents(sympify(v.expr), theta_subs) for v in values
-    )
-
-    # Build a mutable symbol → node lookup; rules may add new entries.
-    symbol_to_node = {}
-    for v in values:
-        for node in v._root.closure():
-            symbol_to_node[node.expr] = node
+    # Mutable symbol → node lookup; rules may add new entries.
+    sources = sources_of([v._root for v in values])
+    symbol_to_node = {**sources.independent, **sources.dependent}
 
     # Symbols referenced by dependent (law) node source parameters must stay
     # untouched: consolidating them away breaks the law node's sampling.
-    law_param_symbols = set()
-    for v in values:
-        for node in v._root.closure():
-            if isinstance(node, NoiseNode) and node.deps:
-                law_param_symbols |= node.param_symbols()
+    law_param_symbols = {
+        symbol for node in sources.dependent.values() for symbol in node.param_symbols()}
 
     # A noise symbol is eligible for combination only if it appears exactly once
     # across the joint expression, ensuring no cross-value correlation is broken.
     # Occurrences are tallied in one traversal; per-symbol joint.count() calls
     # are quadratic in the number of values.
-    joint = sp.Tuple(*resolved_exprs)
+    joint = sp.Tuple(*(v.expr for v in values))
     occurrences = Counter(
         sub
         for sub in sp.preorder_traversal(joint)
@@ -122,8 +107,7 @@ def consolidate(*values):
     eligible = {
         expr
         for expr, node in symbol_to_node.items()
-        if isinstance(node, NoiseNode)
-        and not node.deps
+        if not node.deps
         and node.group is None
         and occurrences.get(expr, 0) == 1
         and expr not in law_param_symbols
@@ -141,23 +125,9 @@ def consolidate(*values):
     new_joint = joint.replace(_query, _value)
     new_exprs = new_joint.args
 
-    # DerivedNodes that carry theta constraints for law node source params must
-    # stay in each consolidated root's deps.  dep_nodes is built from
-    # new_expr.free_symbols (leaf nodes only), so those intermediate nodes would
-    # otherwise be silently dropped, making the thetas unsolvable at sample time.
-    constraint_keepers = {
-        node
-        for v in values
-        for node in v._root.closure()
-        if isinstance(node, DerivedNode)
-        and node.constraints
-        and any(c.free_symbols & law_param_symbols for c in node.constraints)
-    }
-
     result = []
     for v, new_expr in zip(values, new_exprs):
         dep_nodes = {symbol_to_node[s] for s in new_expr.free_symbols if s in symbol_to_node}
-        dep_nodes |= constraint_keepers
         root = DerivedNode(new_expr, deps=list(dep_nodes))
         result.append(type(v)(v._obs, root))
     return tuple(result)

@@ -5,18 +5,18 @@ import sympy as sp
 
 from conftest import from_node
 from noisyvalue.graph import DerivedNode
-from noisyvalue.graph import LatentNode
+from noisyvalue.graph import Node
 from noisyvalue.graph import NoiseNode
 from noisyvalue.laws import Gaussian
 
 
 def test_node_constructors_reject_unknown_kwargs():
     with pytest.raises(TypeError):
-        LatentNode(symbol=sp.Symbol("theta_node"))
+        Node(symbol=sp.Symbol("z"))
 
 
 def test_node_derived_uses_explicit_dependencies():
-    theta = LatentNode()
+    theta = noise.gaussian(0, 1)
     eps = noise.gaussian(0, 1)
 
     value = DerivedNode(expr=theta.expr + eps.expr, deps=(theta, eps))
@@ -25,7 +25,7 @@ def test_node_derived_uses_explicit_dependencies():
 
 
 def test_node_noise_uses_explicit_dependencies():
-    theta = LatentNode()
+    theta = noise.gaussian(0, 1)
 
     z = NoiseNode(Gaussian, loc=theta.expr, scale=1, deps=(theta,))
 
@@ -33,7 +33,7 @@ def test_node_noise_uses_explicit_dependencies():
 
 
 def test_node_noise_derives_dependencies_from_node_parameters():
-    theta = LatentNode()
+    theta = noise.gaussian(0, 1)
 
     z = NoiseNode(Gaussian, loc=theta, scale=1)
 
@@ -49,14 +49,14 @@ def test_node_noise_constant_node_parameter_adds_no_dependency():
 
 
 def test_node_noise_refuses_parameter_symbols_outside_its_dependencies():
-    theta = LatentNode()
+    theta = noise.gaussian(0, 1)
 
     with pytest.raises(ValueError, match="outside its dependencies"):
         NoiseNode(Gaussian, loc=theta.expr, scale=1)
 
 
 def test_node_noise_accepts_symbols_reachable_through_a_derived_dependency():
-    theta = LatentNode()
+    theta = noise.gaussian(0, 1)
     eps = noise.gaussian(0, 1)
     total = DerivedNode(theta.expr + eps.expr, deps=(theta, eps))
 
@@ -78,19 +78,19 @@ def test_node_noise_refuses_parameters_of_another_law():
 
 
 def test_node_uses_fresh_symbols_for_each_node():
-    first = LatentNode()
-    second = LatentNode()
+    first = noise.gaussian(0, 1)
+    second = noise.gaussian(0, 1)
 
     assert first.expr != second.expr
 
 
 def test_node_derived_wires_wrapper_and_symbol_nodes_explicitly():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    base_root = DerivedNode(expr=theta, constraints=(theta - 2.0,), deps=(theta_node,))
+    z_node = noise.gaussian(0, 1)
+    theta = z_node.expr
+    base_root = DerivedNode(expr=theta, deps=(z_node,))
     wrapped = from_node(obs=3.0, root=base_root, expr=theta + 1.0)
 
-    out = DerivedNode(expr=theta + 2.0, deps=(wrapped._root, theta_node))
+    out = DerivedNode(expr=theta + 2.0, deps=(wrapped._root, z_node))
 
     dep_symbols = {dep.expr for dep in out.deps}
     assert wrapped._root.expr in dep_symbols

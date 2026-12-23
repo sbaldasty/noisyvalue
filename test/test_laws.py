@@ -10,6 +10,7 @@ from noisyvalue.laws import DiscreteLaplace
 from noisyvalue.laws import Gaussian
 from noisyvalue.laws import GaussianCensored
 from noisyvalue.laws import Laplace
+from noisyvalue.laws import Law
 from noisyvalue.laws import LocationScale
 
 
@@ -147,3 +148,20 @@ def test_binomial_restricted_to_a_range_is_its_table_renormalized():
     assert list(k) == [3, 4, 5]
     assert pmf == pytest.approx([120 / 582, 210 / 582, 252 / 582])
     assert np.isnan(Binomial.sample(params, rng, low=11))
+
+
+class _SympyOnly(Gaussian):
+    """A law plotted only through `sympy_rv`."""
+
+    quantile = classmethod(Law.quantile.__func__)
+
+
+def test_default_quantile_comes_from_sympy_rv():
+    params = LocationScale(loc=1, scale=2)
+    u = np.array([0.1, 0.5, 0.9])
+    assert _SympyOnly.quantile(params, u) == pytest.approx(Gaussian.quantile(params, u))
+
+
+def test_default_quantile_refuses_a_range():
+    with pytest.raises(ValueError, match="no quantile method"):
+        _SympyOnly.quantile(LocationScale(loc=1, scale=2), 0.5, low=0)

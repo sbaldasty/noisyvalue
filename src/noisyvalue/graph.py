@@ -32,39 +32,23 @@ class Node:
         walk(self)
         return tuple(ordered)
 
-    def latent_symbols(self):
-        return {x.expr for x in self.closure() if isinstance(x, LatentNode)}
-
-    def all_constraints(self):
-        return frozenset(
-            c
-            for node in self.closure()
-            if isinstance(node, DerivedNode)
-            for c in node.constraints
-        )
-
-
-class LatentNode(Node):
-    pass
-
 
 class DerivedNode(Node):
-    def __init__(self, expr, constraints=(), deps=()):
+    """A function of the nodes in `deps`, as an expression in their symbols."""
+
+    def __init__(self, expr, deps=()):
         super().__init__(deps)
         self.expr = sympify(expr)
-        self.constraints = frozenset(sympify(x) for x in constraints)
 
     @classmethod
     def operational(cls, expr, deps=()):
         flat_deps = []
-        flat_eqns = []
         for node in deps:
             if isinstance(node, DerivedNode):
-                flat_eqns.extend(node.constraints)
                 flat_deps.extend(node.deps)
             else:
                 flat_deps.append(node)
-        return cls(expr, frozenset(flat_eqns), frozenset(flat_deps))
+        return cls(expr, frozenset(flat_deps))
 
 
 class NoiseNode(Node):
@@ -75,7 +59,7 @@ class NoiseNode(Node):
     plain value, a SymPy expression, or a `Node`; a node stands for its own
     expression and, when that expression has free symbols, becomes a
     dependency.  So hierarchical noise is built by passing parent nodes as
-    parameters, e.g. `NoiseNode(Gaussian, loc=theta, scale=1)`, and the
+    parameters, e.g. `NoiseNode(Gaussian, loc=mean, scale=1)`, and the
     dependencies cannot disagree with the parameters.
     `deps` is for callers that already hold parameters as expressions over
     known nodes (e.g. deserialization); either way, every free symbol of the
@@ -84,8 +68,8 @@ class NoiseNode(Node):
     `group` is the `groups.Group` holding the factors assumed about this node
     (and the other nodes they tie it to), or None.  Its ranges restrict
     `law` (`groups.range_of`), which has no bounds of its own; unless they
-    are its only factors (`groups.drawn_alone`), a node in a group is not
-    distributed as `law` alone and must be drawn through its group.  The other members are
+    are its only factors, a node in a group is not distributed as `law`
+    alone.  Either way it is drawn through `groups.solve_sources`.  The other members are
     not dependencies, so `closure` leaves them out.
     """
 

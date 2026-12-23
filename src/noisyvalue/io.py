@@ -16,7 +16,7 @@ from . import util
 from .contingency import NoisyContingencyTable
 from .consolidate import consolidate
 from .core import NoisyFloat, NoisyInt, NoisyBool
-from .graph import DerivedNode, LatentNode, NoiseNode
+from .graph import DerivedNode, NoiseNode
 from .factors import Linear, Prior, Range
 from .groups import Group, bounded, groups_of
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
@@ -24,7 +24,7 @@ from .laws import GaussianCensored, LaplaceCensored
 from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
-VERSION = 11
+VERSION = 12
 
 # Version 9 added groups; a version 8 file is one without any.  Version 10
 # lists a group's members and all its factors, each with a tag, and keeps the
@@ -32,8 +32,10 @@ VERSION = 11
 # only sums, under "facts", and a range was written into the noise node's
 # parameters instead.  Version 11 saves no bounds among the parameters of
 # laws that have none any more (the location-scale laws): before it, they
-# held truncation, which becomes a range on loading.
-READABLE_VERSIONS = (8, 9, 10, 11)
+# held truncation, which becomes a range on loading.  Version 12 has no latent
+# nodes, and no constraints on derived ones that pin them; the library had long
+# stopped making any, so an older file with some is refused.
+READABLE_VERSIONS = (8, 9, 10, 11, 12)
 
 
 class Serializer:
@@ -275,13 +277,9 @@ class NodeSerializer(Serializer):
         raise NotImplementedError
 
 
-class LatentNodeSerializer(NodeSerializer):
-    tag = "latent"
-    matches_type = LatentNode
-
-    @classmethod
-    def from_dict(cls, d, deps, name_map):
-        return LatentNode()
+_NO_LATENTS = (
+    "This file has latent variables pinned by equations, which are no longer "
+    "supported; `NoisyFloat.observe` expresses the same thing")
 
 
 class DerivedNodeSerializer(NodeSerializer):
@@ -292,15 +290,13 @@ class DerivedNodeSerializer(NodeSerializer):
     def to_dict(cls, node):
         d = super().to_dict(node)
         d["definition"] = expr_to_dict(node.expr)
-        d["constraints"] = [expr_to_dict(c) for c in node.constraints]
         return d
 
     @classmethod
     def from_dict(cls, d, deps, name_map):
-        return DerivedNode(
-            expr_from_dict(d["definition"], name_map),
-            constraints=[expr_from_dict(c, name_map) for c in d["constraints"]],
-            deps=deps)
+        if d.get("constraints"):
+            raise ValueError(_NO_LATENTS)
+        return DerivedNode(expr_from_dict(d["definition"], name_map), deps=deps)
 
 
 class NoiseNodeSerializer(NodeSerializer):
@@ -763,6 +759,8 @@ def container_from_dict(accept, d, built):
     return cls.from_dict(d, built)
 
 def node_from_dict(d, deps, name_map):
+    if d["tag"] == "latent":
+        raise ValueError(_NO_LATENTS)
     cls = serializer_for_tag(NodeSerializer, d["tag"])
     return cls.from_dict(d, deps, name_map)
 

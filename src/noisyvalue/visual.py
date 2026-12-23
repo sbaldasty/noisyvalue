@@ -1,11 +1,8 @@
 import numpy as np
 import sympy as sp
 
-from sympy.stats import quantile
-
-from .groups import drawn_alone, groups_of, range_of
-from .latents import sampler_inputs_from_roots
-from .latents import solve_theta_substitutions
+from .groups import solve_sources
+from .sources import sources_of
 
 
 def _weighted_quantile(values, weights, q):
@@ -41,63 +38,31 @@ def _unit_interval_nodes(quadrature_points, eps=1e-8):
     return np.clip(u, eps, 1.0 - eps), 0.5 * weights
 
 
-def _quantile_nodes_for_law(law, params, u, low=-sp.oo, high=sp.oo):
-    # A law may supply its own closed-form quantile, for distributions
-    # sympy cannot invert.
-    if hasattr(law, "quantile"):
-        return np.asarray(law.quantile(params, u, low, high), dtype=float)
-    if low != -sp.oo or high != sp.oo:
-        raise ValueError(
-            f"Cannot plot {law.__name__} restricted to a range: the law has no quantile")
-
-    qfun = quantile(law.sympy_rv(params))
-    rv_values = []
-    for ui in u:
-        try:
-            rv_values.append(float(sp.N(qfun(float(ui)))))
-        except Exception as exc:
-            raise ValueError(
-                f"Could not evaluate quantile for noise law {law.describe(params)}. "
-                "This method requires continuous distributions with numeric quantiles."
-            ) from exc
-
-    return np.asarray(rv_values, dtype=float)
-
-
 def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_grid_points=300000):
     if quadrature_points < 2:
         raise ValueError("quadrature_points must be at least 2")
 
-    inputs = sampler_inputs_from_roots([noisy_value._root])
-    independent_noise = inputs.independent_noise
-    sol = solve_theta_substitutions(inputs.thetas, inputs.theta_eqns)
-
+    independent, dependent = sources_of([noisy_value._root])
     value_expr = noisy_value.expr
-    needed_symbols = set(value_expr.free_symbols)
-    for rhs in sol.values():
-        needed_symbols |= sp.sympify(rhs).free_symbols
+    needed_symbols = value_expr.free_symbols
 
-    dependent_symbols = {node.expr for node in inputs.law_nodes} & needed_symbols
+    dependent_symbols = needed_symbols & dependent.keys()
     if dependent_symbols:
         raise ValueError(
             "Deterministic quadrature does not support dependent (hierarchical) noise; "
             f"found {sorted(map(str, dependent_symbols))}. Use sample_noisy_values instead."
         )
 
-    integration_syms = sorted(needed_symbols & inputs.independent_noise_symbols, key=str)
+    integration_syms = sorted(needed_symbols & independent.keys(), key=str)
 
     if not integration_syms:
         value = float(value_expr)
         return np.asarray([value], dtype=float), np.asarray([1.0], dtype=float)
 
-    # One axis per independent symbol, and as many per group as it takes to
-    # draw the needed members jointly
-    plain_syms = [sym for sym in integration_syms if drawn_alone(independent_noise[sym])]
-    groups = [
-        group.solve([sym for sym in integration_syms if sym in group.nodes])
-        for group in groups_of(independent_noise[sym] for sym in integration_syms)
-        if not group.lone]
-    n_axes = len(plain_syms) + sum(group.dims for group in groups)
+    # As many axes per source as it takes to draw it: one for a source drawn
+    # alone, more for the needed members of a group
+    sources = solve_sources(independent[sym] for sym in integration_syms)
+    n_axes = sum(source.dims for source in sources)
     total_points = quadrature_points ** n_axes
     if total_points > max_grid_points:
         raise ValueError(
@@ -111,23 +76,15 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
     point_weights = np.prod(u_weights[grid], axis=0)
 
     sym_to_values = {}
-    for sym, positions in zip(plain_syms, grid):
-        node = independent_noise[sym]
-        nodes = _quantile_nodes_for_law(node.law, node.params, u, *range_of(node))
-        sym_to_values[sym] = nodes[positions]
-    axis = len(plain_syms)
-    for group in groups:
-        sym_to_values.update(group.transform(u[grid[axis:axis + group.dims]]))
-        axis += group.dims
+    axis = 0
+    for source in sources:
+        sym_to_values.update(source.transform(u[grid[axis:axis + source.dims]]))
+        axis += source.dims
 
     z_values = np.empty(total_points, dtype=float)
     for point_index in range(total_points):
         draws = {sym: sym_to_values[sym][point_index] for sym in integration_syms}
-
-        theta_values = {theta: float(rhs.subs(draws)) for theta, rhs in sol.items()}
-        value = float(value_expr.subs(theta_values).subs(draws))
-
-        z_values[point_index] = value
+        z_values[point_index] = float(value_expr.subs(draws))
 
     weight_sum = float(np.sum(point_weights))
     if weight_sum <= 0.0 or not np.isfinite(weight_sum):

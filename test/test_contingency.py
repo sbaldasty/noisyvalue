@@ -8,9 +8,7 @@ import conftest as noise
 from conftest import rooted_float
 from noisyvalue import NoisyContingencyTable
 from noisyvalue import NoisyFloat
-from noisyvalue.graph import LatentNode
 from noisyvalue.graph import Node
-from noisyvalue.graph import NoiseNode
 
 
 def test_as_contingency_table_returns_noisy_contingency_table():
@@ -65,18 +63,18 @@ def test_chi_squared_returns_nan_when_a_row_has_no_mass():
 
 
 def test_chi_squared_builds_single_noisy_float_with_propagated_uncertainty():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    noisy_a = rooted_float(obs=5.0, expr=theta, eqns=[theta - 5.0], deps=(theta_node,))
+    eps_node = noise.gaussian(0, 0.1)
+    noisy_a = rooted_float(obs=5.0, expr=5.0 - eps_node.expr, deps=(eps_node,))
 
     result = NoisyContingencyTable([[noisy_a, 7.0], [11.0, 13.0]]).chi_squared()
 
     assert isinstance(result, NoisyFloat)
-    assert result._root.latent_symbols() == noisy_a._root.latent_symbols()
+    assert eps_node in result._root.closure()
 
     draws = sample_noisy_values(result, n=128, rng=123)[0].draws
     assert draws.shape == (128,)
     assert np.all(np.isfinite(draws))
+    assert np.std(draws) > 0
 
 
 def test_odds_ratio_matches_closed_form_for_plain_floats():
@@ -108,18 +106,13 @@ def test_odds_ratio_sample_with_zero_n_returns_empty_array():
     assert draws.shape == (0,)
 
 def test_odds_ratio_builds_single_noisy_float_with_propagated_uncertainty():
-    theta_node = LatentNode()
-    theta = theta_node.expr
     eps_node = noise.gaussian(0, 1)
-    eps = eps_node.expr
-
-    noisy_a = rooted_float(obs=5.0, expr=theta, eqns=[theta + eps - 5.0], deps=(theta_node, eps_node))
+    noisy_a = rooted_float(obs=5.0, expr=5.0 - eps_node.expr, deps=(eps_node,))
 
     ratio = NoisyContingencyTable([[noisy_a, 7.0], [11.0, 13.0]]).odds_ratio()
 
     assert isinstance(ratio, NoisyFloat)
-    assert ratio._root.latent_symbols() == noisy_a._root.latent_symbols()
-    assert any(isinstance(node, NoiseNode) for node in ratio._root.closure())
+    assert eps_node in ratio._root.closure()
 
     draws = sample_noisy_values(ratio, n=128, rng=123)[0].draws
     assert draws.shape == (128,)

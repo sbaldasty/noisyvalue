@@ -88,9 +88,7 @@ class LatticeFamily(NoiseFamily):
     """Shared cell construction for noise living on the integer lattice.
 
     Under a flat prior a cell's posterior is the noise law re-centred at the
-    observation, so it is encoded directly as `obs - eps` rather than through
-    a latent-plus-constraint pair; building and sampling large collections of
-    cells then avoids the symbolic solve step entirely.  A concrete family
+    observation, so it is encoded directly as `obs - eps`.  A concrete family
     names its noise law, how the release's variance maps to the law's scale
     parameter, and how far outside the centre a bound is provably inert.
     """

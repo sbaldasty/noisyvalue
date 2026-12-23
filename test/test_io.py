@@ -173,7 +173,7 @@ def test_saved_file_is_valid_json_with_expected_keys(tmp_path):
     p = tmp_path / "data.json"
     save(p, v)
     doc = json.loads(p.read_text())
-    assert doc["version"] == 11
+    assert doc["version"] == 12
     assert "nodes" in doc
     assert "container" in doc
     assert doc["container"]["tag"] == "noisy_float"
@@ -298,6 +298,39 @@ def test_version_10_truncation_joins_the_ranges_of_a_group(tmp_path):
     draws = [s.draws for s in sample_noisy_values(a, b, n=2000, rng=0)]
     assert (draws[0] + draws[1] == 10).all()
     assert draws[0].min() >= 1 and draws[0].max() <= 5
+
+
+def _as_version_11(doc):
+    """`doc` as version 11 wrote it: every derived node had constraints."""
+    doc["version"] = 11
+    for node in doc["nodes"].values():
+        if node["tag"] == "derived":
+            node["constraints"] = []
+    return doc
+
+
+def test_version_11_files_still_load(tmp_path):
+    p = tmp_path / "v.json"
+    x = NoisyFloat.gaussian(0, 1, obs=2.0)
+    save(p, (x, 2 * x + 1))
+    p.write_text(json.dumps(_as_version_11(json.loads(p.read_text()))))
+    a, b = (s.draws for s in sample_noisy_values(*load(p), n=100, rng=0))
+    np.testing.assert_allclose(b, 2 * a + 1)
+
+
+def test_files_with_latents_are_refused(tmp_path):
+    p = tmp_path / "v.json"
+    save(p, 2 * NoisyFloat.gaussian(0, 1, obs=2.0) + 1)
+    doc = _as_version_11(json.loads(p.read_text()))
+    pinned = json.loads(json.dumps(doc))
+    for node in pinned["nodes"].values():
+        if node["tag"] == "derived":
+            node["constraints"] = [node["definition"]]
+    doc["nodes"]["theta"] = {"tag": "latent", "deps": []}
+    for bad in (pinned, doc):
+        p.write_text(json.dumps(bad))
+        with pytest.raises(ValueError, match="latent variables"):
+            load(p)
 
 
 def test_load_rejects_unknown_version(tmp_path):

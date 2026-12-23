@@ -9,20 +9,17 @@ from noisyvalue.core import NoisyInt
 from noisyvalue.sample import noisy_value_sampler
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.graph import DerivedNode
-from noisyvalue.graph import LatentNode
 from noisyvalue.graph import NoiseNode
+from noisyvalue.laws import DiscreteGaussian
 from noisyvalue.laws import Gaussian
 
 
-def test_joint_sampling_preserves_shared_latent_dependency():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    eps_obs_node = noise.gaussian(0, 1)
-    eps_obs = eps_obs_node.expr
+def test_joint_sampling_preserves_shared_dependency():
+    eps_node = noise.gaussian(0, 1)
+    theta = 1.0 - eps_node.expr
 
-    constraints = [theta + eps_obs - 1.0]
-    noisy_a = rooted_float(obs=0.0, expr=theta, eqns=constraints, deps=(theta_node, eps_obs_node))
-    noisy_b = rooted_float(obs=0.0, expr=2.0 * theta, eqns=constraints, deps=(theta_node, eps_obs_node))
+    noisy_a = rooted_float(obs=0.0, expr=theta, deps=(eps_node,))
+    noisy_b = rooted_float(obs=0.0, expr=2.0 * theta, deps=(eps_node,))
 
     batch_a, batch_b = sample_noisy_values(noisy_a, noisy_b, n=2000, rng=123)
     draws_a = batch_a.draws
@@ -42,15 +39,12 @@ def test_integer_noisy_values_sample_as_integers():
     assert np.all(draws == 3)
 
 
-def test_prepared_sampler_preserves_shared_latent_dependency():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    eps_obs_node = noise.gaussian(0, 1)
-    eps_obs = eps_obs_node.expr
+def test_prepared_sampler_preserves_shared_dependency():
+    eps_node = noise.gaussian(0, 1)
+    theta = 1.0 - eps_node.expr
 
-    constraints = [theta + eps_obs - 1.0]
-    noisy_a = rooted_float(obs=0.0, expr=theta, eqns=constraints, deps=(theta_node, eps_obs_node))
-    noisy_b = rooted_float(obs=0.0, expr=2.0 * theta, eqns=constraints, deps=(theta_node, eps_obs_node))
+    noisy_a = rooted_float(obs=0.0, expr=theta, deps=(eps_node,))
+    noisy_b = rooted_float(obs=0.0, expr=2.0 * theta, deps=(eps_node,))
 
     prepared = noisy_value_sampler(noisy_a, noisy_b)
     batch_a, batch_b = prepared.sample(n=2000, rng=123)
@@ -63,14 +57,11 @@ def test_prepared_sampler_preserves_shared_latent_dependency():
 
 
 def test_prepared_sampler_matches_direct_sampling_for_same_seed():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    eps_obs_node = noise.gaussian(0, 1)
-    eps_obs = eps_obs_node.expr
+    eps_node = noise.gaussian(0, 1)
+    theta = 1.0 - eps_node.expr
 
-    constraints = [theta + eps_obs - 1.0]
-    noisy_a = rooted_float(obs=0.0, expr=theta, eqns=constraints, deps=(theta_node, eps_obs_node))
-    noisy_b = rooted_float(obs=0.0, expr=theta + 3.0, eqns=constraints, deps=(theta_node, eps_obs_node))
+    noisy_a = rooted_float(obs=0.0, expr=theta, deps=(eps_node,))
+    noisy_b = rooted_float(obs=0.0, expr=theta + 3.0, deps=(eps_node,))
 
     direct_a, direct_b = sample_noisy_values(noisy_a, noisy_b, n=250, rng=777)
     prepared = noisy_value_sampler(noisy_a, noisy_b)
@@ -80,16 +71,8 @@ def test_prepared_sampler_matches_direct_sampling_for_same_seed():
     assert np.allclose(prepared_b.draws, direct_b.draws)
 
 
-def test_sampler_uses_root_constraints():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    root = DerivedNode(
-        expr=theta,
-        constraints=(theta - 3.5,),
-        deps=(theta_node,),
-    )
-
-    value = from_node(obs=3.5, root=root, expr=theta)
+def test_sampler_repeats_a_constant():
+    value = from_node(obs=3.5, root=DerivedNode(3.5))
     draws = sample_noisy_values(value, n=6, rng=123)[0].draws
 
     assert draws.shape == (6,)
@@ -113,21 +96,15 @@ def test_sampler_resolves_multilayer_law_dependencies():
 
 
 def test_sampler_uses_root_output_definition():
-    theta_node = LatentNode()
-    theta = theta_node.expr
-    root = DerivedNode(
-        expr=theta,
-        constraints=(theta - 4.0,),
-        deps=(theta_node,),
-    )
+    z = noise.gaussian(0, 1)
+    root = DerivedNode(z.expr, deps=(z,))
 
-    value = from_node(obs=4.0, root=root, expr=theta + 9.0)
-    assert value._root.expr == theta + 9.0
-    assert value._root.constraints == frozenset({theta - 4.0})
-    draws = sample_noisy_values(value, n=8, rng=123)[0].draws
+    value = from_node(obs=4.0, root=root, expr=z.expr + 9.0)
+    assert value._root.expr == z.expr + 9.0
+    base, shifted = sample_noisy_values(from_node(obs=4.0, root=root), value, n=8, rng=123)
 
-    assert draws.shape == (8,)
-    assert np.all(draws == 13.0)
+    assert shifted.draws.shape == (8,)
+    assert np.allclose(shifted.draws, base.draws + 9.0)
 
 
 def test_linear_values_are_sampled_without_compiling(monkeypatch):
@@ -151,3 +128,31 @@ def test_linear_values_are_sampled_without_compiling(monkeypatch):
 
     product = sample_noisy_values(x, x * y, y, n=500, rng=0)
     np.testing.assert_array_equal(product[1].draws, product[0].draws * product[2].draws)
+
+
+def test_sources_drawn_alone_and_in_groups_share_one_interface():
+    import noisyvalue as nv
+    from noisyvalue.groups import SolvedAlone, SolvedGroup, solve_sources
+
+    plain = NoisyInt.observe(5, DiscreteGaussian, scale=2)
+    ranged = NoisyInt.observe(5, DiscreteGaussian, scale=2)
+    nv.assume_between(ranged, 4, 6)
+    a, b, total = (NoisyInt.observe(o, DiscreteGaussian, scale=2) for o in (3, 4, 7))
+    nv.assume_sum(total, [a, b])
+    nodes = [_noise_of(v) for v in (plain, ranged, a, b, total)]
+    sources = solve_sources(nodes)
+    assert [type(s) for s in sources] == [SolvedGroup, SolvedAlone, SolvedAlone]
+    rng = np.random.default_rng(0)
+    for source in sources:
+        draws = source.draw(rng, 100)
+        values = source.transform(rng.random((source.dims, 100)))
+        assert draws.keys() == values.keys()
+    alone = sources[2].transform(np.array([[0.0, 0.5, 1.0]]))[_noise_of(ranged).expr]
+    # noise of 5 - true, for a true value in [4, 6]
+    assert list(alone) == [-1, 0, 1]
+
+
+def _noise_of(value):
+    from noisyvalue.graph import NoiseNode
+    (node,) = [n for n in value._root.closure() if isinstance(n, NoiseNode)]
+    return node
