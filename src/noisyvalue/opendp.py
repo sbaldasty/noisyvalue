@@ -29,8 +29,8 @@ Two measurements observed under one key are recognized as the same unknown
 true value: their posteriors are combined in closed form (Gaussian family
 only), every `NoisyValue` previously issued for that key tightens in place,
 and all of them stay perfectly correlated under joint sampling.  This is the
-construction-time analogue of `dataset/solve.py`'s closed forms: a key
-has one noise node, whose parameters are replaced by the combined ones.
+analogue of a pair in `dataset/solve.py`: a key is one unknown, and each
+measurement of it one more factor.
 """
 
 import hashlib

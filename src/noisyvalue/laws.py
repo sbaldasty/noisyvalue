@@ -1,20 +1,19 @@
-"""Probability laws for noise nodes.
+"""Probability laws.
 
 A law is a stateless distribution family, used as a class: `Gaussian`,
 `Binomial`.  Its parameter values live apart from it in a `Params` record,
 whose type the law names: `Gaussian.Params` is `LocationScale`, shared with
-the other location-scale laws.  Neither knows about the node graph; a
-`NoiseNode` pairs a law with its parameters.
+the other location-scale laws.  Neither knows about the node graph or about
+what is being modeled: factors (`factors.py`) and `Draw` nodes (`graph.py`)
+are what use laws, each with parameters of their own.
 
 A record holds whatever the context calls for: plain numbers or other nodes
-inside a `NoiseNode`, and once evaluated, numbers or broadcastable NumPy
-arrays for `sample` and numbers for `quantile`.
+in a `Draw`, and once evaluated, numbers or broadcastable NumPy arrays for
+`sample` and numbers for `quantile`.
 
-A law is untruncated: what is known to bound a source is a `Range` factor
-(`factors.py`), not a parameter.  So `sample`, `quantile` and `tabulate` take
+A law is untruncated.  So `sample`, `quantile` and `tabulate` take
 the ends of a range as arguments, `low` and `high`, and give the law
-restricted to it.  Only the censored laws keep bounds among their parameters,
-since without a finite `low` they are not distributions at all.
+restricted to it.
 
 To add a law, subclass `Law` with a `Params` type and `_sample`, plus
 `quantile(params, u, low, high)` if it is to be plotted; to save values that
@@ -81,14 +80,12 @@ class Trials(Params):
 
 
 @dataclass(frozen=True, eq=False)
-class Censored(Params):
-    """A censoring cutoff and the scale of the noise behind it, on the
-    support `[low, high]`; `high` may be infinite, but `low` must be finite."""
+class Weights(Params):
+    """How likely each of the consecutive integers from `start` is, as an
+    array that need not add up to 1."""
 
-    cutoff: Param
-    scale: Param
-    low: Param
-    high: Param
+    start: Param
+    weights: Param
 
 
 class Law:
@@ -100,7 +97,11 @@ class Law:
     A law may also define `tabulate(params, low=-inf, high=inf)`, returning
     consecutive integers and their probabilities, which lets its values take
     part in `assume_sum` and the like.  Both give the law restricted to
-    `[low, high]`, as `sample` does."""
+    `[low, high]`, as `sample` does.
+
+    Two more are optional: `support(params)`, for a law of whole numbers with
+    finitely many, and `log_cdf(params, x)` with `grid_width(scale)`, for noise
+    that decides what a release suppresses."""
 
     Params = None
     integer_valued = False
@@ -131,6 +132,11 @@ class Law:
         """Values at the quantiles `u` of the law restricted to `[low,
         high]`, which plotting uses."""
         raise NotImplementedError(f"{cls.__name__} has no quantile method, so it cannot be plotted")
+
+    @classmethod
+    def support(cls, params):
+        """The smallest and largest possible value."""
+        return -np.inf, np.inf
 
     @classmethod
     def describe(cls, params):
@@ -287,6 +293,10 @@ class Binomial(TabulatedLattice):
     Params = Trials
 
     @classmethod
+    def support(cls, params):
+        return 0, params.trials
+
+    @classmethod
     def _sample(cls, params, low, high, rng):
         if np.isfinite(low) or np.isfinite(high):
             return super()._sample(params, low, high, rng)
@@ -359,6 +369,13 @@ class DiscreteGaussian(LocationScaleLattice):
     def log_density(cls, k, loc, scale):
         return -0.5 * ((k - loc) ** 2) / (scale ** 2)
 
+    @classmethod
+    def log_cdf(cls, params, x):
+        # continuous-Gaussian approximation with continuity correction;
+        # exact to ~1e-3 at the scales any release uses
+        x = np.asarray(x, dtype=float) - params.loc
+        return scipy.stats.norm.logcdf((x + 0.5) / params.scale)
+
 
 class DiscreteLaplace(LocationScaleLattice):
     @classmethod
@@ -371,67 +388,11 @@ class DiscreteLaplace(LocationScaleLattice):
     def log_density(cls, k, loc, scale):
         return -np.abs(k - loc) / scale
 
-
-class CensoredLattice(TabulatedLattice):
-    """A count observed only through the fact that its noisy measurement
-    stayed at or below `cutoff`.
-
-    Under a flat prior the posterior is pmf(k) proportional to
-    F_noise(cutoff - k) on `[low, high]`: essentially uniform below the
-    cutoff, rolling off through the noise's upper tail around it.  This is
-    the posterior of a *suppressed* cell in a thresholded release, where a
-    row's absence says its noisy count fell short.  `low` must be finite --
-    the pmf tends to a constant as k -> -inf, so the flat prior is proper
-    only on a bounded-below support.  Subclasses name the noise law whose
-    CDF shapes the shoulder (`noise_law`).
-    """
-
-    Params = Censored
-
-    noise_law = None
-
     @classmethod
-    def noise_log_cdf(cls, x, scale):
-        """log P(noise <= x), vectorized over x."""
-        raise NotImplementedError
-
-    @classmethod
-    def _pmf(cls, params, low, high):
-        low, high = max(low, params.low), min(high, params.high)
-        # beyond the noise law's own grid width the shoulder carries no
-        # sampled mass, so the support can stop there
-        hi = int(np.floor(params.cutoff)) + cls.noise_law.grid_width(params.scale)
-        if np.isfinite(high):
-            hi = min(hi, int(np.floor(high)))
-        k = np.arange(int(np.ceil(low)), hi + 1)
-        return k, _normalized_pmf(cls.noise_log_cdf(params.cutoff - k, params.scale))
-
-    @classmethod
-    def _valid(cls, params, low, high):
-        low, high = max(low, params.low), min(high, params.high)
-        return bool(np.isfinite(params.cutoff) and np.isfinite(params.scale)
-                    and params.scale > 0 and np.isfinite(params.low)
-                    and np.ceil(low) <= np.floor(high))
-
-
-class GaussianCensored(CensoredLattice):
-    noise_law = DiscreteGaussian
-
-    @classmethod
-    def noise_log_cdf(cls, x, scale):
-        # continuous-Gaussian approximation with continuity correction;
-        # exact to ~1e-3 at the scales any release uses
-        return scipy.stats.norm.logcdf((np.asarray(x, dtype=float) + 0.5) / scale)
-
-
-class LaplaceCensored(CensoredLattice):
-    noise_law = DiscreteLaplace
-
-    @classmethod
-    def noise_log_cdf(cls, x, scale):
+    def log_cdf(cls, params, x):
         # exact two-sided geometric CDF with p = exp(-1/scale):
         # F(x) = p^(-x) / (1+p) for x < 0, and 1 - p^(x+1) / (1+p) above
-        x = np.asarray(x, dtype=float)
+        x, scale = np.asarray(x, dtype=float) - params.loc, params.scale
         p = np.exp(-1.0 / scale)
         below = x / scale - np.log1p(p)
         # the branch is evaluated everywhere before `where` selects, so clamp
@@ -439,3 +400,27 @@ class LaplaceCensored(CensoredLattice):
         above = np.log1p(-np.exp(-(np.maximum(x, 0.0) + 1.0) / scale)
                          / (1.0 + p))
         return np.where(x < 0, below, above)
+
+
+class Tabulated(TabulatedLattice):
+    """Any distribution over consecutive integers, as given or as learned."""
+
+    Params = Weights
+
+    @classmethod
+    def support(cls, params):
+        return params.start, params.start + len(params.weights) - 1
+
+    @classmethod
+    def sample(cls, params, rng, size=None, low=-np.inf, high=np.inf):
+        k, pmf = cls.tabulate(params, low, high)
+        return rng.choice(k, size=size, p=pmf).astype(float)
+
+    @classmethod
+    def tabulate(cls, params, low=-np.inf, high=np.inf):
+        k = params.start + np.arange(len(params.weights))
+        inside = (k >= low) & (k <= high)
+        weights = params.weights[inside]
+        if not weights.sum() > 0:
+            raise ValueError(f"cannot tabulate {cls.describe(params)} in [{low}, {high}]")
+        return k[inside], weights / weights.sum()

@@ -29,10 +29,9 @@ import numpy as np
 
 from ..assume import assume_sum
 from ..core import NoisyInt
-from ..graph import Constant, NoiseNode, operate
-from ..groups import bounded
+from ..graph import Constant, operate
+from ..groups import Table, observed, suppressed
 from ..laws import DiscreteGaussian, DiscreteLaplace
-from ..laws import GaussianCensored, LaplaceCensored
 from .evidence import BoundedHistogram, ExactHistogram, ZeroRegion
 
 
@@ -56,10 +55,10 @@ class NoiseFamily:
     def cell(self, obs, variance, lo=None, hi=None, name=None):
         """Posterior for one measured cell, truncated to `[lo, hi]`.
 
-        `name`, when given, fixes the noise node's name.  The
-        sampler collects nodes by name, so two cells built with the same
-        name -- and, necessarily, the same parameters -- are one random
-        variable to it: a dataset whose cells have stable identities can
+        `name`, when given, names the unknown true value.  The
+        sampler collects unknowns by name, so two cells built with the same
+        name -- and, necessarily, the same measurement -- are one quantity
+        to it: a dataset whose cells have stable identities can
         keep repeated reads of one physical cell consistent this way,
         without holding the built values anywhere.
         """
@@ -85,23 +84,20 @@ class NoiseFamily:
 class LatticeFamily(NoiseFamily):
     """Shared cell construction for noise living on the integer lattice.
 
-    Under a flat prior a cell's posterior is the noise law re-centred at the
-    observation, so it is encoded directly as `obs - eps`.  A concrete family
+    A cell is an unknown with one measurement, a flat prior, and perhaps a
+    range.  A concrete family
     names its noise law, how the release's variance maps to the law's scale
     parameter, and how far outside the centre a bound is provably inert.
     """
 
     law_cls = None
-    censored_law_cls = None
 
     # A bound this far outside the posterior's centre is not merely unlikely
     # to bind, it is *provably* inert: the law's `_pmf` only ever puts
     # support on a grid of `grid_width(scale)` either side, so a bound beyond
     # that leaves the sampled distribution bit-for-bit unchanged. Dropping it
-    # keeps the cell out of a group (a bound is a `Range` factor, attached by
-    # `groups.bounded`), which saves work when sampling and saving.  This
-    # matters because evidence is
-    # applied generically -- a query that marginalizes an axis away picks up
+    # saves a `Range` factor, and so work when sampling and saving.  This
+    # matters because evidence is applied generically -- a query that marginalizes an axis away picks up
     # the sum of every category bound on it, a real but useless number a
     # per-dataset rule would simply not have bothered to compute.
     INERT_SCALES = None
@@ -117,12 +113,10 @@ class LatticeFamily(NoiseFamily):
         if lo is not None and hi is not None and lo == hi:
             return exact_count(lo)
         lo, hi = self._drop_inert(obs, scale, lo, hi)
-        # theta = obs - eps lies in [lo, hi] iff eps lies in [obs-hi, obs-lo].
-        low = -math.inf if hi is None else obs - int(hi)
-        high = math.inf if lo is None else obs - int(lo)
-        node = NoiseNode(self.law_cls, loc=0, scale=scale, name=name)
-        bounded(node, low, high)
-        return NoisyInt(obs, operate("subtract", obs, node))
+        return NoisyInt(obs, observed(
+            (obs, self.law_cls, dict(loc=0, scale=scale)),
+            low=-math.inf if lo is None else int(lo),
+            high=math.inf if hi is None else int(hi), name=name))
 
     def _drop_inert(self, obs, scale, lo, hi):
         """Discard bounds that lie outside the sampled support entirely."""
@@ -160,11 +154,12 @@ class LatticeFamily(NoiseFamily):
         with care.
         """
         scale = self.scale_from_variance(float(variance))
-        node = NoiseNode(
-            self.censored_law_cls,
-            cutoff=int(threshold) - 1, scale=scale,
+        node = suppressed(
+            int(threshold) - 1, self.law_cls, dict(loc=0, scale=scale),
             low=int(lo), high=math.inf if hi is None else int(hi), name=name)
-        return NoisyInt(int(node.law.quantile(node.params, 0.5)), node)
+        belief = node.group.belief(Table, node.name)
+        median = belief.start + np.searchsorted(np.cumsum(belief.weights), 0.5)
+        return NoisyInt(int(median), node)
 
 
 class DiscreteGaussianFamily(LatticeFamily):
@@ -172,7 +167,6 @@ class DiscreteGaussianFamily(LatticeFamily):
 
     name = "discrete gaussian"
     law_cls = DiscreteGaussian
-    censored_law_cls = GaussianCensored
     # the law's grid spans 6 sd either side, so 8 is safely beyond it
     INERT_SCALES = 8.0
 
@@ -180,30 +174,25 @@ class DiscreteGaussianFamily(LatticeFamily):
         return math.sqrt(float(variance))
 
     def pair(self, obs_a, obs_b, variance, total, lo, hi):
-        """Closed form for two cells with a known exact sum.
+        """Two cells with a known exact sum, as one unknown measured twice.
 
-        With independent measurements obs_a = a + e1 and obs_b = b + e2 (equal
-        variance v) and a known exact a + b = total, the posterior of a over
-        the integers is a discrete Gaussian centred at (obs_a - obs_b + total)/2
-        with variance v/2, and b = total - a exactly (perfect negative
-        correlation).  This is the only block size for which the conditional is
-        again a discrete Gaussian, which is why it is the only one built jointly.
+        As b = total - a, the measurement obs_b = b + noise is also one of a,
+        namely total - obs_b.  Two Gaussian measurements of one number merge
+        into a single one, on the integers too (`factors.Likelihood.combined`),
+        and b = total - a exactly (perfect negative correlation).  Of the
+        blocks of several cells, only this one comes down to one unknown.
         """
         obs_a, obs_b, total = int(obs_a), int(obs_b), int(total)
-        scale = math.sqrt(float(variance) / 2)
-        delta = (obs_a + obs_b - total) / 2
-        # b = total - a, so each bound on b is also one on a
+        # Each bound on b is also one on a
         a_lo, a_hi = max(lo[0], total - hi[1]), min(hi[0], total - lo[1])
         if a_lo > a_hi:
             return None
-        low = obs_a - int(a_hi) if math.isfinite(a_hi) else -math.inf
-        high = obs_a - int(a_lo) if math.isfinite(a_lo) else math.inf
-        node = bounded(
-            NoiseNode(DiscreteGaussian, loc=delta, scale=scale),
-            low, high)
-        a_root = operate("subtract", obs_a, node)
-        b_root = operate("subtract", total, a_root)
-        return NoisyInt(obs_a, a_root), NoisyInt(obs_b, b_root)
+        noise = dict(loc=0, scale=self.scale_from_variance(variance))
+        a = observed(
+            (obs_a, self.law_cls, noise), (total - obs_b, self.law_cls, noise),
+            low=int(a_lo) if math.isfinite(a_lo) else -math.inf,
+            high=int(a_hi) if math.isfinite(a_hi) else math.inf)
+        return NoisyInt(obs_a, a), NoisyInt(obs_b, operate("subtract", total, a))
 
 
 class DiscreteLaplaceFamily(LatticeFamily):
@@ -222,7 +211,6 @@ class DiscreteLaplaceFamily(LatticeFamily):
 
     name = "discrete laplace"
     law_cls = DiscreteLaplace
-    censored_law_cls = LaplaceCensored
     # the law's grid spans 30 scales either side, so 32 is safely beyond it
     INERT_SCALES = 32.0
 

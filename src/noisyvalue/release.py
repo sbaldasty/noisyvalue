@@ -3,7 +3,7 @@ whichever DP library performed the release.
 
 `observe_release` turns one released number plus its mechanism's public
 metadata (family, scale, discreteness) into a `NoisyValue` whose posterior
-under a flat prior is the noise law re-centred at the observation.
+combines that measurement with a flat prior.
 `SharedLatentRegistry` gives statistics stable identities across releases so
 repeated measurements of one statistic combine in closed form.  Backends --
 `noisyvalue.opendp`, `noisyvalue.dduo` -- perform the release and call into
@@ -13,8 +13,8 @@ this module; nothing here depends on any DP library.
 import math
 
 from .core import NoisyFloat, NoisyInt
-from .graph import NoiseNode
-from .groups import bounded
+from .factors import Likelihood
+from .groups import learn, observed
 from .laws import DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
 
 
@@ -51,33 +51,24 @@ _INERT_FLOOR = 60.0
 _INERT_SCALES = {"gaussian": 8.0, "laplace": 32.0}
 
 
-def _posterior_node(mechanism, discrete, center, scale, low=None, high=None):
-    """A noise node whose law *is* the statistic's posterior.
+def _measured(mechanism, discrete, obs, scale, low=None, high=None):
+    """The unknown behind one released number.
 
-    Under a flat prior a single additive-noise measurement leaves the noise
-    law re-centred at the observation, so the posterior is encoded directly
-    as a node (the same choice `dataset/solve.py` makes for release cells).
     `low`/`high` are prior knowledge that the true value cannot fall outside
-    them (e.g. zero as a lower bound for counts, or a released statistic's own declared
-    sensitivity bounds), so they become a `Range` factor (`groups.bounded`)
-    and the law stays the likelihood; values bounded alone are still drawn
-    from the truncated law.
+    them (e.g. zero as a lower bound for counts, or a released statistic's own
+    declared sensitivity bounds).
     """
-    law_cls = _LAWS[(mechanism, discrete)]
-    center = float(center)
-    scale = float(scale)
+    to_number = int if discrete else float
+    obs, scale = to_number(obs), float(scale)
     slack = max(_INERT_FLOOR, _INERT_SCALES[mechanism] * scale)
-    if low is not None and low < center - slack:
-        low = None
-    if high is not None and high > center + slack:
-        high = None
-    to_bound = int if discrete else float
-    node = NoiseNode(law_cls, loc=center, scale=scale)
-    # The bounds are prior knowledge, so a factor, not part of the law
-    return bounded(
-        node,
-        -math.inf if low is None else to_bound(low),
-        math.inf if high is None else to_bound(high))
+    if low is None or low < obs - slack:
+        low = -math.inf
+    if high is None or high > obs + slack:
+        high = math.inf
+    return observed(
+        (obs, _LAWS[(mechanism, discrete)], dict(loc=0, scale=scale)),
+        low=to_number(low) if math.isfinite(low) else low,
+        high=to_number(high) if math.isfinite(high) else high)
 
 
 def _issue(obs, node, discrete):
@@ -100,7 +91,7 @@ def observe_release(obs, *, mechanism, scale, discrete=None, low=None, high=None
         raise ValueError(f"Unknown mechanism: {mechanism!r}")
     if discrete is None:
         discrete = isinstance(obs, int)
-    node = _posterior_node(mechanism, discrete, obs, scale, low=low, high=high)
+    node = _measured(mechanism, discrete, obs, scale, low=low, high=high)
     return _issue(obs, node, discrete)
 
 
@@ -148,7 +139,7 @@ class SharedLatentRegistry:
             discrete = isinstance(obs, int)
         stat = self._stats.get(key)
         if stat is None:
-            node = _posterior_node(mechanism, discrete, obs, scale, low=low, high=high)
+            node = _measured(mechanism, discrete, obs, scale, low=low, high=high)
             self._stats[key] = _Statistic(
                 mechanism, discrete, float(obs),
                 _release_variance(mechanism, discrete, scale), node)
@@ -232,7 +223,10 @@ class SharedLatentRegistry:
         combined = (stat.center / stat.variance + center / variance) / precision
         stat.center = combined
         stat.variance = 1.0 / precision
-        # A node's parameters are read at sample time, so replacing them in
-        # place retunes every value already issued for this statistic.
-        stat.node.params = stat.node.params.replace(
-            loc=combined, scale=math.sqrt(stat.variance))
+        # The estimate is one more measurement of the same unknown, so it
+        # reaches every value already issued for this statistic.  On the
+        # integers the observed number must be one, and `loc` has the rest
+        obs = round(center) if stat.discrete else center
+        law = _LAWS[(stat.mechanism, stat.discrete)]
+        params = law.Params(loc=obs - center, scale=math.sqrt(variance))
+        learn(stat.node, lambda name: Likelihood(name, obs, law, params))

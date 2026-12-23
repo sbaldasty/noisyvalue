@@ -1,7 +1,7 @@
 import numpy as np
 
 from .expressions import Evaluation, describe
-from .groups import solve_sources
+from .groups import solve_unknowns
 from .sources import sources_of
 
 
@@ -42,21 +42,21 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
     if quadrature_points < 2:
         raise ValueError("quadrature_points must be at least 2")
 
-    independent, dependent = sources_of([noisy_value._root])
-    if dependent:
+    unknowns, draws = sources_of([noisy_value._root])
+    if draws:
         raise ValueError(
             "Deterministic quadrature does not support dependent (hierarchical) noise; "
-            f"found {', '.join(dependent)}. Use sample_noisy_values instead."
+            f"found {', '.join(draws)}. Use sample_noisy_values instead."
         )
 
     evaluation = Evaluation([noisy_value._root])
-    if not independent:
+    if not unknowns:
         (value,) = evaluation.run({})
         return np.asarray([value], dtype=float), np.asarray([1.0], dtype=float)
 
     # As many axes per source as it takes to draw it: one for a source drawn
     # alone, more for the needed members of a group
-    sources = solve_sources(independent.values())
+    sources = solve_unknowns(unknowns.values())
     n_axes = sum(source.dims for source in sources)
     total_points = quadrature_points ** n_axes
     if total_points > max_grid_points:
@@ -143,7 +143,7 @@ def plot(
     Plot posterior densities of each noisy value.
 
     This is deterministic (no Monte Carlo): it approximates integration over all
-    random sources using tensor-product Gauss-Legendre quadrature in quantile
+    unknowns using tensor-product Gauss-Legendre quadrature in quantile
     space, then uses weighted KDE to render a smooth density curve.
     """
     if not noisy_values:

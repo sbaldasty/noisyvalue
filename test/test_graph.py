@@ -4,7 +4,7 @@ import pytest
 import conftest as noise
 from noisyvalue.expressions import describe, linear_form
 from noisyvalue.graph import (
-    Constant, Node, NoiseNode, Operation, operate, same_function, walk)
+    Constant, Draw, Node, Operation, Unknown, operate, same_function, walk)
 from noisyvalue.laws import Gaussian
 
 
@@ -13,18 +13,19 @@ def test_node_constructors_reject_unknown_kwargs():
         Node(name="z")
 
 
-def test_noise_depends_on_the_nodes_among_its_parameters():
+def test_a_draw_depends_on_the_nodes_among_its_parameters():
     mean = noise.gaussian(0, 1)
-    z = NoiseNode(Gaussian, loc=mean, scale=1)
+    z = Draw(Gaussian, loc=mean, scale=1)
     assert z.deps == (mean,)
     assert z.params.loc is mean
     assert z.params.scale == 1
 
 
 def test_a_constant_parameter_is_no_dependency():
-    z = NoiseNode(Gaussian, loc=Constant(3), scale=np.float64(2.5))
-    assert z.deps == ()
-    assert (z.params.loc, z.params.scale) == (3, 2.5)
+    mean = noise.gaussian(0, 1)
+    z = Draw(Gaussian, loc=mean, scale=Constant(np.float64(2.5)))
+    assert z.deps == (mean,)
+    assert z.params.scale == 2.5
     assert type(z.params.scale) is float
 
 
@@ -32,15 +33,20 @@ def test_a_constant_parameter_is_no_dependency():
 def test_parameters_must_be_numbers_or_nodes(bad):
     # A noisy value among them would lose its uncertainty if converted
     with pytest.raises(TypeError, match="real number"):
-        NoiseNode(Gaussian, loc=bad, scale=1)
+        Draw(Gaussian, loc=bad, scale=noise.gaussian(5, 1))
 
 
-def test_noise_refuses_parameters_of_another_law():
+def test_a_draw_needs_something_to_depend_on():
+    with pytest.raises(ValueError, match="node"):
+        Draw(Gaussian, loc=0, scale=Constant(1))
+
+
+def test_a_draw_refuses_parameters_of_another_law():
     with pytest.raises(TypeError, match="trials"):
-        NoiseNode(Gaussian, trials=10, prob=0.5)
+        Draw(Gaussian, trials=10, prob=0.5)
 
 
-def test_noise_gets_a_fresh_name():
+def test_unknowns_get_fresh_names():
     assert noise.gaussian(0, 1).name != noise.gaussian(0, 1).name
 
 
@@ -60,7 +66,7 @@ def test_unknown_operations_are_refused():
 def test_walk_gives_each_node_once_after_those_it_depends_on():
     x, y = noise.gaussian(0, 1), noise.gaussian(0, 1)
     total = operate("add", x, y)
-    child = NoiseNode(Gaussian, loc=total, scale=1)
+    child = Draw(Gaussian, loc=total, scale=1)
     root = operate("multiply", child, total)
     assert walk(root, total, x) == (x, y, total, child, root)
 
@@ -89,7 +95,7 @@ def test_nonlinear_functions_have_no_linear_form(name, args):
 
 
 def test_describe_writes_short_text():
-    x = NoiseNode(Gaussian, name="x", loc=0, scale=1)
+    x = Unknown("x")
     y = operate("multiply", operate("subtract", 72, x), 2)
     assert describe(y) == "(72 - x) * 2"
     assert describe(operate("maximum", y, 0)) == "maximum(((72 - x) * 2), 0)"

@@ -1,34 +1,183 @@
-"""Factors: what is known about random sources, beyond their own laws.
+"""Factors: what is known about unknown true values.
 
-A factor is a nonnegative function of one or more random sources (noise
-nodes, given by name).  What is believed about the sources is their laws
-multiplied by every factor, rescaled to total 1.  The law of a noise node is
-the first factor of that source: for an observed value, `obs - noise`, it is
-the likelihood of the observation.  The assumptions add the others:
+A factor is a nonnegative function of one or more unknowns, given by name.
+What is believed about the unknowns is all their factors multiplied together,
+rescaled to total 1.  Nothing else is known, so nothing else needs saying:
 
-- `Range`: a source lies in a range (`assume_between`)
-- `Prior`: how common each value of a source is (`assume_prior`, `assume_alike`)
-- `Linear`: a signed sum of sources lies in a range (`assume_sum`,
+- `Likelihood`: a noisy measurement of an unknown (`observe`)
+- `Suppressed`: a noisy measurement that is only known to be small
+- `Prior`: how common each value of an unknown is (`assume_prior`,
+  `assume_alike`, and values drawn from a law, as in `NoisyFloat.gaussian`)
+- `Range`: an unknown lies in a range (`assume_between`)
+- `Linear`: a signed sum of unknowns lies in a range (`assume_sum`,
   `assume_equal`, and `assume_between` of a sum)
 
-A flat prior is no factor at all.  Factors are written in terms of the noise,
-since that is what the node graph draws; `assume.py` translates statements
-about values, which are linear functions of the noise, into them.  A `Group`
-(`groups.py`) holds the sources that factors tie together and solves them.
+A flat prior is no factor at all.  A `Group` (`groups.py`) holds unknowns and
+their factors, and solves for them.  The first three involve a law
+(`laws.py`), at parameters that are plain numbers.
 """
 
+import math
 from typing import NamedTuple
 
 import numpy as np
 
+from .laws import DiscreteGaussian, Gaussian
 from .operations import number
 
 
-class Linear:
-    """`low <= sum(sign * source) <= high`, over noise nodes by name.
+class Factor:
+    """Base class.  `names` are the unknowns that a factor is about."""
 
-    `terms` maps each name to a sign of 1 or -1.  `low` and `high` are plain
-    numbers, possibly infinite, and equal for an exact sum.
+    @property
+    def names(self):
+        return (self.name,)
+
+    def renamed(self, names):
+        """This factor about other unknowns, given as a dict by old name."""
+        new = object.__new__(type(self))
+        new.__dict__.update(self.__dict__, name=names[self.name])
+        return new
+
+    def same(self, other):
+        """Whether two factors say the same."""
+        return type(self) is type(other) and all(
+            np.array_equal(a, b) if isinstance(a, np.ndarray) else a == b
+            for a, b in zip(self._content(), other._content(), strict=True))
+
+    def _content(self):
+        for value in self.__dict__.values():
+            yield from value.as_dict().values() if hasattr(value, "as_dict") else (value,)
+
+
+class LawFactor(Factor):
+    """A factor of one unknown that is shaped by a law.
+
+    Its methods give the distribution of the unknown if this were its only
+    factor besides the range `[low, high]`.  `tabulate`, for laws of whole
+    numbers, returns the first value and the probabilities from there on; it
+    raises `ValueError` if none are possible.
+    """
+
+    def tabulate(self, low, high):
+        raise NotImplementedError
+
+
+class Prior(LawFactor):
+    """The unknown is distributed as `law`."""
+
+    def __init__(self, name, law, params):
+        self.name = name
+        self.law = law
+        self.params = params
+
+    def tabulate(self, low, high):
+        support, weights = self.law.tabulate(self.params, low, high)
+        return int(support[0]), weights
+
+    def sample(self, rng, size, low, high):
+        return self.law.sample(self.params, rng, size=size, low=low, high=high)
+
+    def quantile(self, u, low, high):
+        return self.law.quantile(self.params, u, low, high)
+
+    @property
+    def center(self):
+        return self.params.loc
+
+    def __repr__(self):
+        return f"Prior({self.name} ~ {self.law.describe(self.params)})"
+
+
+class Likelihood(LawFactor):
+    """The unknown was measured as `obs`, which is off by noise distributed as
+    `law`: the likelihood of the true value `x` is that of noise `obs - x`."""
+
+    def __init__(self, name, obs, law, params):
+        self.name = name
+        self.obs = number(obs)
+        self.law = law
+        self.params = params
+
+    def tabulate(self, low, high):
+        support, weights = self.law.tabulate(self.params, self.obs - high, self.obs - low)
+        return self.obs - int(support[-1]), weights[::-1]
+
+    def sample(self, rng, size, low, high):
+        return self.obs - self.law.sample(
+            self.params, rng, size=size, low=self.obs - high, high=self.obs - low)
+
+    def quantile(self, u, low, high):
+        return self.obs - self.law.quantile(self.params, u, self.obs - high, self.obs - low)
+
+    @property
+    def center(self):
+        return self.obs - self.params.loc
+
+    def combined(self, other):
+        """Two measurements of one unknown as a single one, or None if that is
+        not a measurement with noise of the same law.  It is for Gaussian
+        noise, on the integers too."""
+        if (type(other) is not Likelihood or other.law is not self.law
+                or self.law not in (Gaussian, DiscreteGaussian)):
+            return None
+        a, b = 1 / self.params.scale ** 2, 1 / other.params.scale ** 2
+        center = (a * self.center + b * other.center) / (a + b)
+        return Likelihood(self.name, self.obs, self.law, self.law.Params(
+            loc=self.obs - center, scale=1 / math.sqrt(a + b)))
+
+    def __repr__(self):
+        return f"Likelihood({self.obs} - {self.name} ~ {self.law.describe(self.params)})"
+
+
+class Suppressed(LawFactor):
+    """A noisy measurement of the unknown was at most `cutoff`, and withheld.
+
+    That is how a release with a threshold leaves out a row.  Alone it is
+    nearly flat below the cutoff and so needs a lower end from elsewhere to be
+    a distribution.  `law` must have a `log_cdf`.
+    """
+
+    def __init__(self, name, cutoff, law, params):
+        self.name = name
+        self.cutoff = number(cutoff)
+        self.law = law
+        self.params = params
+
+    def tabulate(self, low, high):
+        if not math.isfinite(low):
+            raise ValueError("A suppressed value needs a lower bound")
+        # Further above the cutoff, no noise the law gives is low enough
+        reach = math.floor(self.cutoff - self.params.loc) + self.law.grid_width(self.params.scale)
+        k = np.arange(math.ceil(low), math.floor(min(high, reach)) + 1)
+        if len(k) == 0:
+            raise ValueError(f"No suppressed value in [{low}, {high}]")
+        log_weights = self.law.log_cdf(self.params, self.cutoff - k)
+        weights = np.exp(log_weights - log_weights.max())
+        return int(k[0]), weights / weights.sum()
+
+    def __repr__(self):
+        return f"Suppressed({self.name} + {self.law.describe(self.params)} <= {self.cutoff})"
+
+
+class Range(Factor):
+    """`low <= x <= high` for the unknown `x`.  The ends are plain numbers,
+    possibly infinite."""
+
+    def __init__(self, name, low, high):
+        self.name = name
+        self.low = number(low)
+        self.high = number(high)
+
+    def __repr__(self):
+        return f"Range({self.low} <= {self.name} <= {self.high})"
+
+
+class Linear(Factor):
+    """`low <= sum(sign * x) <= high`, over several unknowns.
+
+    `terms` maps the name of each to a sign of 1 or -1.  `low` and `high` are
+    plain numbers, possibly infinite, and equal for an exact sum.
     """
 
     def __init__(self, terms, low, high):
@@ -46,63 +195,6 @@ class Linear:
     def __repr__(self):
         terms = " ".join(f"{'+' if s > 0 else '-'} {x}" for x, s in self.terms.items())
         return f"Linear({self.low} <= {terms.lstrip('+ ')} <= {self.high})"
-
-
-class Range:
-    """`low <= source <= high`, for the noise node called `name`.  The ends are
-    plain numbers, possibly infinite.
-
-    A source with nothing but ranges is drawn from its own law, restricted to
-    them.
-    """
-
-    def __init__(self, name, low, high):
-        self.name = name
-        self.low = number(low)
-        self.high = number(high)
-
-    @property
-    def names(self):
-        return (self.name,)
-
-    def renamed(self, names):
-        return Range(names[self.name], self.low, self.high)
-
-    def weights(self, k):
-        return ((k >= float(self.low)) & (k <= float(self.high))).astype(float)
-
-    def __repr__(self):
-        return f"Range({self.low} <= {self.name} <= {self.high})"
-
-
-class Prior:
-    """Weights of the consecutive integers from `start`, for one integer-valued
-    noise node; values outside them are impossible."""
-
-    def __init__(self, name, start, weights):
-        weights = np.asarray(weights, dtype=float)
-        if weights.ndim != 1 or len(weights) == 0 or np.any(weights < 0):
-            raise ValueError("A prior needs nonnegative weights")
-        self.name = name
-        self.start = int(start)
-        self.weights_table = weights
-
-    @property
-    def names(self):
-        return (self.name,)
-
-    def renamed(self, names):
-        return Prior(names[self.name], self.start, self.weights_table)
-
-    def weights(self, k):
-        index = np.asarray(k) - self.start
-        size = len(self.weights_table)
-        inside = (index >= 0) & (index < size)
-        return np.where(inside, self.weights_table[np.clip(index, 0, size - 1)], 0.0)
-
-    def __repr__(self):
-        end = self.start + len(self.weights_table) - 1
-        return f"Prior({self.name} in {self.start}..{end})"
 
 
 class Pmf(NamedTuple):

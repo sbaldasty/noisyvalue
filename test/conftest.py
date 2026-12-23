@@ -1,5 +1,6 @@
 from noisyvalue.core import NoisyFloat, NoisyValue
-from noisyvalue.graph import NoiseNode
+from noisyvalue.graph import Draw, Unknown
+from noisyvalue.groups import random_source
 from noisyvalue.laws import Binomial, DiscreteGaussian, Gaussian
 
 
@@ -13,12 +14,17 @@ def _param(value):
 
 
 def gaussian(loc, scale):
-    return NoiseNode(Gaussian, loc=_param(loc), scale=_param(scale))
+    return random_source(Gaussian, dict(loc=_param(loc), scale=_param(scale)))
 
 
 def binomial(n, p):
-    return NoiseNode(Binomial, trials=_param(n), prob=_param(p))
+    return random_source(Binomial, dict(trials=_param(n), prob=_param(p)))
 
 
 def discrete_gaussian(scale):
-    return NoiseNode(DiscreteGaussian, loc=0, scale=_param(scale))
+    return random_source(DiscreteGaussian, dict(loc=0, scale=_param(scale)))
+
+
+def random_nodes(value):
+    """The unknowns and draws under a value."""
+    return [n for n in value._root.closure() if isinstance(n, (Unknown, Draw))]

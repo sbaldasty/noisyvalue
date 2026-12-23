@@ -5,7 +5,7 @@ import pytest
 from conftest import value_of
 
 import conftest as noise
-from noisyvalue.graph import NoiseNode
+from noisyvalue.graph import Draw
 from noisyvalue.laws import Gaussian
 from noisyvalue.visual import plot
 
@@ -97,7 +97,7 @@ def test_plot_posterior_of_a_near_point_mass_peaks_at_it():
 
 def test_plot_posterior_rejects_dependent_noise():
     scale_node = noise.gaussian(5, 1)
-    eps_node = NoiseNode(Gaussian, loc=0, scale=scale_node)
+    eps_node = Draw(Gaussian, loc=0, scale=scale_node)
 
     noisy = value_of(eps_node)
 

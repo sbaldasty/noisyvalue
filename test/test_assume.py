@@ -9,7 +9,7 @@ from noisyvalue import (
     DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace, NoisyFloat, NoisyInt,
     assume_between, assume_equal, assume_sum, assume_sums, sample_noisy_values)
 from noisyvalue.dataset import DiscreteGaussianFamily, DiscreteLaplaceFamily
-from noisyvalue.graph import NoiseNode
+from conftest import random_nodes
 from noisyvalue.pandas import NoisyIntArray
 from noisyvalue.release import SharedLatentRegistry, observe_release
 
@@ -20,7 +20,7 @@ def _draws(*values, n=20_000, rng=0):
 
 
 def _source(value):
-    (node,) = [n for n in value._root.closure() if isinstance(n, NoiseNode)]
+    (node,) = random_nodes(value)
     return node
 
 
@@ -63,6 +63,7 @@ def test_ranges_accumulate_in_any_order():
             assume_between(x, low, high)
         node = _source(x)
         ends.add(node.group.range(node.name))
+        assert node.group.range(node.name) == (2, 8)
         draws = _draws(x)
         assert (draws.min(), draws.max()) == (2, 8)
     assert len(ends) == 1
@@ -153,14 +154,14 @@ def test_a_constant_is_only_checked():
 def test_contradictions_are_refused_and_change_nothing():
     x = NoisyInt.observe(3, DiscreteGaussian, scale=3)
     assume_between(x, 0, 5)
-    before = _source(x).params
+    before = _source(x).group
     with pytest.raises(ValueError, match="contradicts"):
         assume_between(x, 6, 10)
     with pytest.raises(ValueError, match="contradicts"):
         assume_between(x, 2.2, 2.8)
     with pytest.raises(ValueError, match="empty"):
         assume_between(x, 4, 3)
-    assert _source(x).params is before
+    assert _source(x).group is before
 
 
 def test_a_range_too_deep_in_a_tail_is_refused():
@@ -196,10 +197,10 @@ def _noisy_scale():
 ])
 def test_unsupported_values_are_refused(make, match):
     x = NoisyFloat.observe(1.0, Gaussian, scale=1)
-    before = _source(x).params
+    before = _source(x).group
     with pytest.raises(NotImplementedError, match=match):
         assume_between(make(x), 0, 5)
-    assert _source(x).params is before
+    assert _source(x).group is before
 
 
 @pytest.mark.parametrize("args, error", [
@@ -280,13 +281,11 @@ def test_order_of_assumptions_does_not_change_the_posterior():
         group = _source(v["state"]).group
         # exact marginal of each member, from its solved table
         return [belief.weights @ (belief.start + np.arange(len(belief.weights)))
-                for belief in (group.solve([_source(x).name])._belief for x in v.values())]
+                for belief in (group.solve([_source(x).name]).belief for x in v.values())]
 
     expected = [(_enumerated_moments(DiscreteGaussian)[0])]
     for order in itertools.permutations(range(5)):
-        noise_means = np.array(moments(order))          # value = obs - noise
-        obs = np.array([o for o, _ in _TREE.values()])
-        np.testing.assert_allclose(obs - noise_means, expected[0], atol=1e-6)
+        np.testing.assert_allclose(moments(order), expected[0], atol=1e-6)
 
 
 def test_sampling_some_members_gives_the_same_posterior_as_sampling_all():
@@ -385,12 +384,13 @@ def test_a_sum_with_a_vanishing_tail_is_still_exact():
 def test_a_long_chain_of_equalities():
     values = [_observe(5) for _ in range(1500)]
     for x in values:
-        assert _source(x).group is None
+        assert _source(x).group.lone
     from noisyvalue.factors import Linear
     from noisyvalue.groups import Group
     facts = [Linear({_source(x).name: 1, _source(y).name: -1}, 0.0, 0.0)
              for x, y in zip(values, values[1:])]
-    solved = Group([_source(x) for x in values], facts).solve()
+    measured = [f for x in values for f in _source(x).group.factors]
+    solved = Group([_source(x) for x in values], [*measured, *facts]).solve()
     draws = solved.draw(np.random.default_rng(0), 2_000)
     assert len(draws) == 1500 and len({d.tobytes() for d in draws.values()}) == 1
 
@@ -406,8 +406,9 @@ def test_repeating_an_assumption_changes_nothing():
 
 def test_sums_already_true_by_construction_are_accepted():
     a, b = _observe(5), _observe(6)
+    before = _source(a).group
     assume_sum(a + b, [a, b])
-    assert _source(a).group is None
+    assert _source(a).group is before
     assume_sum(5, [2, 3])
     with pytest.raises(ValueError, match="differ by 1"):
         assume_sum(6, [2, 3])
@@ -441,10 +442,10 @@ def test_linked_values_refuse_facts_that_close_a_loop():
 def test_refused_sums_change_nothing(assume, error, match):
     a, b, t, u = _observe(5), _observe(6), _observe(7), _observe(8)
     assume_equal(t, u)
-    before = [(_source(x).params, _source(x).group) for x in (a, b, t, u)]
+    before = [_source(x).group for x in (a, b, t, u)]
     with pytest.raises(error, match=match):
         assume(a, b, t)
-    assert before == [(_source(x).params, _source(x).group) for x in (a, b, t, u)]
+    assert before == [_source(x).group for x in (a, b, t, u)]
 
 
 def test_a_range_on_one_member_reaches_the_others():
@@ -647,7 +648,7 @@ def _children(level):
 
 
 def _state(values):
-    return [(n.params, n.group) for n in map(_source, values)]
+    return [_source(v).group for v in values]
 
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 0, 2)])
@@ -670,7 +671,7 @@ def test_assume_sums_equals_one_assume_sum_per_key(order):
 
     for value, other in zip(values, one_by_one):
         beliefs = [
-            _source(v).group.solve([_source(v).name])._belief for v in (value, other)]
+            _source(v).group.solve([_source(v).name]).belief for v in (value, other)]
         assert beliefs[0].start == beliefs[1].start
         np.testing.assert_allclose(beliefs[0].weights, beliefs[1].weights, atol=1e-12)
 
@@ -738,7 +739,7 @@ def test_assume_sums_wants_the_same_keys_once_each():
         assume_sums(pd.Series([1, 2], index=["x", "x"]), {"x": [c]})
     with pytest.raises(TypeError, match="by key"):
         assume_sums([a, b], [[c], [d]])
-    assert all(_source(v).group is None for v in (a, b, c, d))
+    assert all(_source(v).group.lone for v in (a, b, c, d))
 
 
 def test_a_loop_within_one_call_is_refused():
@@ -747,7 +748,7 @@ def test_a_loop_within_one_call_is_refused():
     with pytest.raises(NotImplementedError, match="already linked"):
         assume_sums({"r1": r1, "r2": r2, "c1": c1, "c2": c2},
                     {"r1": [a, b], "r2": [c, d], "c1": [a, c], "c2": [b, d]})
-    assert _source(a).group is None
+    assert _source(a).group.lone
 
 
 def test_repeating_sums_changes_nothing():
@@ -767,11 +768,12 @@ _DIE = (np.arange(1, 7), np.full(6, 1 / 6))
 
 def test_a_range_is_a_factor_and_leaves_the_law_alone():
     x = NoisyFloat.observe(1.0, Gaussian, scale=1)
-    before = _source(x).params
+    before = _source(x).group
     assume_between(x, 0)
-    node = _source(x)
-    assert node.params is before
-    assert node.group.lone and len(node.group.factors) == 1
+    (measurement,) = before.factors
+    after = _source(x).group
+    assert after.lone and [type(f).__name__ for f in after.factors] == ["Range", "Likelihood"]
+    assert after.factors[1] is measurement
     assert _draws(x).min() >= 0
 
 
@@ -794,6 +796,17 @@ def test_assume_prior_multiplies_the_measurement():
     assert set((10 - _draws(y)).tolist()) <= set(range(1, 7))
 
 
+@pytest.mark.parametrize("make", [
+    lambda: NoisyInt.binomial(10, 0.5, obs=3), lambda: NoisyInt.discrete_gaussian(3, obs=1)])
+def test_a_value_drawn_from_a_law_has_its_prior_already(make):
+    x = make()
+    assert [type(f).__name__ for f in _source(x).group.factors] == ["Prior"]
+    with pytest.raises(ValueError, match="already has a prior"):
+        nv.assume_prior(x, _DIE)
+    with pytest.raises(ValueError, match="already has a prior"):
+        nv.assume_alike([x])
+
+
 def test_a_second_prior_is_refused():
     x = _observe(3)
     nv.assume_prior(x, _DIE)
@@ -812,7 +825,7 @@ def test_bad_priors_are_refused(prior, error):
     x = _observe(3)
     with pytest.raises(error):
         nv.assume_prior(x, prior)
-    assert _source(x).group is None
+    assert not _source(x).group.priors
 
 
 @pytest.mark.parametrize("make", [
@@ -862,7 +875,7 @@ def test_assume_alike_is_all_or_nothing():
     values = [_observe(5), _observe(6), NoisyFloat.observe(1.0, Gaussian, scale=1)]
     with pytest.raises(NotImplementedError):
         nv.assume_alike(values)
-    assert all(_source(v).group is None for v in values)
+    assert not any(_source(v).group.priors for v in values)
 
 
 def test_copy_and_save_keep_every_factor(tmp_path):
@@ -876,7 +889,21 @@ def test_copy_and_save_keep_every_factor(tmp_path):
     loaded = nv.load(path)
     for values in (copied, loaded):
         group = _source(values[0]).group
-        assert sorted(type(f).__name__ for f in group.factors) == ["Linear", "Prior", "Range"]
+        assert sorted(type(f).__name__ for f in group.factors) == [
+            "Likelihood", "Likelihood", "Likelihood", "Linear", "Prior", "Range"]
         expected = _draws(a, b, total, n=4000)
         for got, want in zip(_draws(*values, n=4000), expected):
             assert got.mean() == pytest.approx(want.mean(), abs=0.15)
+
+
+def test_measuring_a_tied_statistic_again_reaches_the_others():
+    registry = SharedLatentRegistry()
+    a = registry.observe("a", 10, mechanism="gaussian", scale=3.0)
+    b = registry.observe("b", 14, mechanism="gaussian", scale=2.0)
+    assume_sum(30, [a, b])
+    registry.observe("a", 20, mechanism="gaussian", scale=2.0)
+    a_draws, b_draws = _draws(a, b, n=100_000)
+    assert np.all(a_draws + b_draws == 30)
+    k = np.arange(-20, 60)
+    w = np.exp(-((k - 10) / 3) ** 2 / 2 - ((k - 20) / 2) ** 2 / 2 - ((30 - k - 14) / 2) ** 2 / 2)
+    assert a_draws.mean() == pytest.approx(w @ k / w.sum(), abs=0.02)

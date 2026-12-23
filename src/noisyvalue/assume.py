@@ -1,19 +1,19 @@
 """Learning more about noisy values that already exist.
 
 An assumption is not attached to one `NoisyValue`.  It is a fact about the
-random sources underneath: a factor (see `factors.py`) that joins what is known
-about them, and every value built from them reflects it: after `assume_between(x, 0, 10)`, a value
-`x + 1` computed earlier lies in `[1, 11]`.  The functions here return nothing
-for that reason.  Observations never change, and an assumption that cannot be
-made raises an error and changes nothing.
+unknown true values underneath: a factor (see `factors.py`) that joins what is
+known about them, and every value built from them reflects it: after
+`assume_between(x, 0, 10)`, a value `x + 1` computed earlier lies in `[1, 11]`.
+The functions here return nothing for that reason.  Observations never change,
+and an assumption that cannot be made raises an error and changes nothing.
 
-Assumptions may come in any order.  Each puts the sources it mentions into a
+Assumptions may come in any order.  Each puts the unknowns it mentions into a
 group (see `groups.py`) with its factor, and so do later ones about the same
 values, as long as every new sum links values that were not already linked.
 Without a prior (`assume_prior`, `assume_alike`), every true value is taken to
 be equally likely.  An unlinked set of
-values must really be independent: that is checked against the random sources
-the values are built from, so it cannot notice a dependence the library was
+values must really be independent: that is checked against the unknowns the
+values are built from, so it cannot notice a dependence the library was
 never told about, such as two separate reads of one Census cell.
 
 Because the effect reaches every holder of a value, including whoever called
@@ -31,9 +31,10 @@ import numpy as np
 from . import util
 from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .expressions import exact, linear_form
-from .graph import Name, NoiseNode, Operation, walk
 from .factors import Linear, Prior, Range, learn_prior
-from .groups import Contradiction, Group, Table, groups_of, range_of
+from .graph import Draw, Name, Operation, Unknown, walk
+from .groups import Contradiction, Group, Table, groups_of
+from .laws import Tabulated, Weights
 from .operations import number
 from .sources import sources_of
 
@@ -41,6 +42,8 @@ from .sources import sources_of
 _CONTRADICTION = (
     "This contradicts what is already known: it leaves no possible value with "
     "a probability that can be computed")
+
+_SECOND_PRIOR = "This value already has a prior, and can have only one"
 
 # Stands for the absence of a key, as any ordinary value might be one
 _NO_KEY = object()
@@ -54,7 +57,7 @@ def assume_between(value, low=-math.inf, high=math.inf):
     even if it lies outside the range.
 
     `value` may be a linear function of one observed value, such as `x` or
-    `2 * x + 1`.  With integer-valued noise it may also be a sum or difference
+    `2 * x + 1`.  With whole-number values it may also be a sum or difference
     of several: `assume_between(y - x, 0)` says that `y` is at least `x`.
 
     Raises `NotImplementedError` if `value` is not of that form, for example
@@ -189,7 +192,8 @@ def assume_prior(value, prior):
     `value` must be an observed whole number with integer-valued noise, or
     such a value plus or minus a whole number.  A value takes one prior: a
     second is refused, since priors multiply and repeating one would count
-    it twice.
+    it twice.  A value drawn from a law, as by `NoisyInt.binomial`, has that
+    law as its prior already.
 
     Examples
     --------
@@ -220,8 +224,8 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     likely to hold ten thousand people as ten, and summed over many blocks
     that opinion outweighs the measurements.
 
-    Learning looks at each value's own law and ranges only, not at sums or
-    priors, and its result is a point estimate whose own uncertainty is not
+    Learning looks at each value's own measurements and range only, not at
+    sums, and its result is a point estimate whose own uncertainty is not
     carried forward.  The requirements on each value are those of
     `assume_prior`.  Either every value gets the prior or none does.
 
@@ -236,7 +240,7 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     >>> nv.assume_alike(values)
     >>> draws = nv.sample_noisy_values(values[0], n=2000, rng=0)[0].draws
     >>> int(truth[0]), round(float(np.median(draws)))
-    (200, 206)
+    (200, 205)
     """
     values = list(values)
     if not values:
@@ -247,14 +251,9 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     forms = _linear_forms([[(1, value)] for value in values])
     likelihoods = []
     for form in forms:
-        node, slope = _prior_source(form)
-        support, weights = node.law.tabulate(node.params.map(float), *range_of(node))
-        offset = int(form.offset)
-        # The true value is offset + slope * noise
-        if slope > 0:
-            likelihoods.append((offset + int(support[0]), weights))
-        else:
-            likelihoods.append((offset - int(support[-1]), weights[::-1]))
+        node, slope, offset = _prior_target(form)
+        belief = node.group.belief(Table, node.name)
+        likelihoods.append(_mapped(belief.start, belief.weights, slope, offset))
     pmf = learn_prior(likelihoods, low=low, high=high, bins=bins)
     for form in forms:
         plan.add_prior(form, pmf.values, pmf.weights)
@@ -286,14 +285,16 @@ def copy(*values):
     groups = groups_of(walk(*roots))
     nodes = walk(*roots, *(n for group in groups for n in group.nodes.values()))
 
-    # By name rather than node, since nodes sharing a name are one random
-    # variable and must stay so.
-    names = {node.name: Name.fresh() for node in nodes if isinstance(node, NoiseNode)}
+    # By name rather than node, since nodes sharing a name are one quantity
+    # and must stay so.
+    names = {node.name: Name.fresh() for node in nodes if isinstance(node, (Unknown, Draw))}
     copies = {}
     for node in nodes:
         if isinstance(node, Operation):
             new = Operation(node.name, [copies[id(arg)] for arg in node.args])
-        elif isinstance(node, NoiseNode):
+        elif isinstance(node, Unknown):
+            new = Unknown(names[node.name])
+        elif isinstance(node, Draw):
             new = _copy.copy(node)
             new.name = names[node.name]
             new.params = node.params.map(lambda p: copies.get(id(p), p))
@@ -395,8 +396,7 @@ def _about(key):
 
 
 class _LinearForm(NamedTuple):
-    """`sum(slope * source) + offset`, over independent random sources by name,
-    whose nodes are in `nodes`.  The numbers are as in a `LinearForm`."""
+    """`sum(slope * x) + offset`, over unknowns by name, whose nodes are in `nodes`.  The numbers are as in a `LinearForm`."""
     slopes: dict
     offset: object
     nodes: dict
@@ -408,15 +408,14 @@ def _linear_forms(differences, keys=None):
     Raises `NotImplementedError` if one is not of this form.
     """
     roots = {id(v._root): v._root for pairs in differences for _, v in pairs}
-    sources = sources_of(roots.values()).independent
+    unknowns = sources_of(roots.values()).unknowns
     forms = []
     for key, pairs in zip(keys or [_NO_KEY] * len(differences), differences):
         slopes = {}
         offsets = []
         with _about(key):
             for sign, value in pairs:
-                if any(isinstance(node, NoiseNode) and node.deps
-                       for node in value._root.closure()):
+                if any(isinstance(node, Draw) for node in value._root.closure()):
                     raise NotImplementedError(
                         "Cannot make this assumption about a value whose "
                         "distribution depends on other noisy values")
@@ -430,7 +429,7 @@ def _linear_forms(differences, keys=None):
                 for name, slope in terms.items():
                     slopes[name] = slopes.get(name, 0) + sign * slope
         slopes = {s: slope for s, slope in slopes.items() if slope != 0}
-        forms.append(_LinearForm(slopes, sum(offsets), {s: sources[s] for s in slopes}))
+        forms.append(_LinearForm(slopes, sum(offsets), {s: unknowns[s] for s in slopes}))
     return forms
 
 
@@ -449,13 +448,13 @@ class _Plan:
     """Assumptions to be made together, or not at all.
 
     `add` and `add_prior` check each one without changing anything, and
-    `carry_out` changes the sources.  In between, the plan holds new groups
-    for the sources involved, with all their factors, which are attached only
+    `carry_out` changes what is known.  In between, the plan holds new groups
+    for the unknowns involved, with all their factors, which are attached only
     at the end.
     """
 
     def __init__(self):
-        self._groups = {}   # name -> new Group, for the sources involved
+        self._groups = {}   # name -> new Group, for the unknowns involved
         self._keys = {}     # terms of a sum -> the key it was added for
 
     def add(self, form, low, high, key=_NO_KEY):
@@ -467,51 +466,44 @@ class _Plan:
 
     def add_prior(self, form, values, weights):
         """Plan for the prior `weights` of `values` on the true value `form`,
-        an integer plus or minus one integer-valued source."""
-        node, slope = _prior_source(form)
-        name = node.name
+        an integer plus or minus one integer-valued unknown."""
+        node, slope, offset = _prior_target(form)
         group = self._group_of(node)
-        if name in group.priors:
-            raise ValueError(
-                "This value already has a prior; use `copy` to try another")
-        # The noise is (true value - offset) / slope
-        offset = int(form.offset)
-        if slope > 0:
-            group.add(Prior(name, int(values[0]) - offset, weights))
-        else:
-            group.add(Prior(name, offset - int(values[-1]), weights[::-1]))
+        if node.name in group.priors:
+            raise ValueError(_SECOND_PRIOR)
+        # The form is slope * x + offset, and so x is slope * (form - offset)
+        start, weights = _mapped(int(values[0]), weights, slope, -slope * offset)
+        group.add(Prior(node.name, Tabulated, Weights(start, weights)))
 
     def carry_out(self):
         groups = list({id(g): g for g in self._groups.values()}.values())
         for group in groups:
-            if not group.lone:
+            if group.only_law is None:
                 self._solve(group)
         for group in groups:
             group.attach()
 
     def _narrow(self, form, low, high):
-        """Add a range on the only source of `form`."""
+        """Add a range on the only unknown of `form`."""
         ((name, slope),) = form.slopes.items()
         node = form.nodes[name]
         ends = (low - form.offset) / slope, (high - form.offset) / slope
         node_low, node_high = ends if slope > 0 else ends[::-1]
-        if node.law.integer_valued:
-            node_low, node_high = _ceil(node_low), _floor(node_high)
         group = self._group_of(node)
+        if group.integer_valued(name):
+            node_low, node_high = _ceil(node_low), _floor(node_high)
         group.add(Range(name, node_low, node_high))
-        new_low, new_high = group.ranges[name].low, group.ranges[name].high
-        if new_low > new_high:
+        if not _possible(group, name):
             raise ValueError(_CONTRADICTION)
-        _check_possible(node.law, node.params, new_low, new_high)
 
     def _link(self, form, low, high, key):
-        """Tie the sources of `form` into one group."""
+        """Tie the unknowns of `form` into one group."""
         scale = min(abs(slope) for slope in form.slopes.values())
         terms = {name: slope / scale for name, slope in form.slopes.items()}
         if any(abs(slope) != 1 for slope in terms.values()):
             raise NotImplementedError(
-                "Cannot make this assumption about a sum that counts some random "
-                "sources more than others, as in `x + 2 * y`")
+                "Cannot make this assumption about a sum that counts some "
+                "unknowns more than others, as in `x + 2 * y`")
         low, high = (low - form.offset) / scale, (high - form.offset) / scale
 
         # One sign convention, so that a repeated sum is recognized
@@ -542,8 +534,7 @@ class _Plan:
     def _group_of(self, node):
         """The new group of `node`, which starts as a copy of its current one."""
         if node.name not in self._groups:
-            old = node.group
-            group = Group([node]) if old is None else Group(old.nodes.values(), old.factors)
+            group = Group(node.group.nodes.values(), node.group.factors)
             self._groups.update(dict.fromkeys(group.nodes, group))
         return self._groups[node.name]
 
@@ -556,9 +547,9 @@ class _Plan:
                 raise ValueError(_CONTRADICTION) from None
 
 
-def _prior_source(form):
-    """The noise node of `form`, a true value that a prior can be assumed
-    for, and its slope of 1 or -1.  Raises `NotImplementedError` otherwise."""
+def _prior_target(form):
+    """The unknown `x` that a prior on `form` is about, with the slope of 1 or
+    -1 and the integer offset of `form = slope * x + offset`."""
     if len(form.slopes) != 1:
         raise NotImplementedError("Cannot assume a prior for a value that is not observed")
     ((name, slope),) = form.slopes.items()
@@ -567,32 +558,43 @@ def _prior_source(form):
             "Cannot assume a prior for a value other than an observed whole "
             "number, plus or minus a whole number")
     node = form.nodes[name]
-    if not hasattr(node.law, "tabulate"):
+    if not all(map(Table.accepts, node.group.laws(name))):
         raise NotImplementedError(
-            f"Cannot assume a prior for a {node.law.__name__} value: only "
+            "Cannot assume a prior for a value with continuous noise: only "
             "integer-valued noise is supported")
-    return node, int(slope)
+    if name in node.group.priors:
+        raise ValueError(_SECOND_PRIOR)
+    return node, int(slope), int(form.offset)
 
 
-def _check_possible(law, params, low, high):
-    """Refuse a range that leaves the law at `params` nothing it can sample.
+def _mapped(start, weights, slope, offset):
+    """The distribution of `slope * k + offset`, for a slope of 1 or -1, given
+    that of `k`: weights of consecutive integers from `start`."""
+    if slope > 0:
+        return start + offset, weights
+    return offset - (start + len(weights) - 1), weights[::-1]
 
-    That is exact for a law with a table.  For others, trial draws catch what
+
+def _possible(group, name):
+    """Whether a member's own factors leave it any value that can be computed.
+
+    That is exact for laws with a table.  For others, trial draws catch what
     comparing the ends would miss, such as a range so deep in a tail that
     its probability rounds to zero."""
-    if low <= high and hasattr(law, "tabulate"):
+    low, high = group.range(name)
+    if low > high:
+        return False
+    laws = group.laws(name)
+    if all(map(Table.accepts, laws)):
         try:
-            Table.of(law, params.map(float), float(low), float(high))
-            return
+            group.belief(Table, name)
         except Contradiction:
-            pass
-    elif low <= high:
-        with np.errstate(all="ignore"):
-            draws = law.sample(params.map(float), np.random.default_rng(0), size=(32,),
-                               low=low, high=high)
-        slack = 1e-9 * max(1.0, *(abs(float(b)) for b in (low, high) if math.isfinite(b)))
-        if np.all(np.isfinite(draws)
-                  & (draws >= float(low) - slack)
-                  & (draws <= float(high) + slack)):
-            return
-    raise ValueError(_CONTRADICTION)
+            return False
+        return True
+    (factor,) = laws
+    with np.errstate(all="ignore"):
+        draws = factor.sample(np.random.default_rng(0), (32,), low, high)
+    slack = 1e-9 * max(1.0, *(abs(float(b)) for b in (low, high) if math.isfinite(b)))
+    return bool(np.all(np.isfinite(draws)
+                       & (draws >= float(low) - slack)
+                       & (draws <= float(high) + slack)))

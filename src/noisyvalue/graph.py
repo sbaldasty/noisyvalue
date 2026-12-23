@@ -1,20 +1,28 @@
 """The graph that every noisy value carries.
 
-A noisy value is a function of random sources, and its graph says which one.
-There are three kinds of node:
+A noisy value is a function of random quantities, and its graph says which
+one.  There are four kinds of node:
 
 - `Constant`: a plain number
-- `NoiseNode`: a random source, with a law (`laws.py`) and its parameters
+- `Unknown`: a true value, known only through factors (`factors.py`)
+- `Draw`: a random number drawn from a law (`laws.py`) whose parameters depend
+  on other nodes
 - `Operation`: a named function (`operations.py`) of other nodes
+
+The difference between the two random ones is that evidence is only ever about
+unknowns.  What is believed about them is the product of their factors; the
+draws are then made given the unknowns, one after another, and can teach
+nothing about them.  So the unknowns are solved for on their own first.
 
 Nodes may be shared, within one value and between several, which is what
 keeps values correlated.  This module only represents: `expressions.py`
-evaluates and analyzes graphs, and `groups.py` solves for the sources.
+evaluates and analyzes graphs, and `groups.py` solves for the unknowns.
 
 Graphs may be very deep, as adding up thousands of values one at a time makes
 a chain of thousands of operations, so nothing here or there recurses.
 """
 
+import math
 from itertools import count
 
 from .operations import OPERATIONS, compute_number, number
@@ -46,41 +54,63 @@ class Constant(Node):
         self.value = number(value)
 
 
-class NoiseNode(Node):
-    """A random variable distributed as `law` at `params` (see `laws.py`).
+class Unknown(Node):
+    """A true value that is not known exactly.
 
-    The parameters are given by name and collected into the law's own
-    `Params` record, so they cannot disagree with the law.  Each is a plain
-    number or a `Node`, whose value then varies from draw to draw.  So
-    hierarchical noise is built by passing nodes as parameters, e.g.
-    `NoiseNode(Gaussian, loc=mean, scale=1)`.
+    `name` identifies it: factors refer to it by name, and two nodes with one
+    name are the same quantity.  It is unique unless given.
 
-    `name` identifies the random variable: factors refer to it by name, and
-    two nodes with one name are the same variable, drawn once.  It is unique
-    unless given.
-
-    `group` is the `groups.Group` holding the factors assumed about this node
-    (and the other nodes they tie it to), or None.  Its ranges restrict
-    `law` (`groups.range_of`), which has no bounds of its own; unless they
-    are its only factors, a node in a group is not distributed as `law`
-    alone.  Either way it is drawn through `groups.solve_sources`.  The other
-    members are not dependencies, so `closure` leaves them out.
+    `group` is the `groups.Group` holding all that is known about it, and about
+    the unknowns it is tied to.  Create an unknown with one of the functions in
+    `groups.py`, which attach the factor it starts from: with no factor at all
+    it would have no distribution.
     """
 
-    def __init__(self, law, /, *, name=None, **params):
-        def plain(value):
-            if isinstance(value, Constant):
-                return value.value
-            return value if isinstance(value, Node) else number(value)
-
-        self.law = law
-        self.params = law.Params(**params).map(plain)
+    def __init__(self, name=None):
         self.name = Name.fresh() if name is None else name
         self.group = None
 
+
+class Draw(Node):
+    """A random number distributed as `law`, restricted to `[low, high]`, at
+    parameters of which at least one varies.
+
+    The parameters are given by name and collected into the law's own `Params`
+    record, so they cannot disagree with the law.  Each is a plain number or a
+    `Node`, e.g. `Draw(Gaussian, loc=mean, scale=1)`.
+
+    The restriction is part of how the number is drawn, for any values of the
+    parameters, and so no evidence about them.  Without a varying parameter
+    this would be an `Unknown` with a `Prior`, which is refused here so that
+    there is one way to say it (`groups.random_source` picks the right one).
+    """
+
+    def __init__(self, law, /, *, low=-math.inf, high=math.inf, name=None, **params):
+        self.law = law
+        self.params = plain_params(law, params)
+        self.low, self.high = number(low), number(high)
+        self.name = Name.fresh() if name is None else name
+        if not self.deps:
+            raise ValueError("A Draw needs a parameter that is a node and not constant")
+
     @property
     def deps(self):
-        return tuple(p for p in self.params.as_dict().values() if isinstance(p, Node))
+        return nodes_among(self.params)
+
+
+def plain_params(law, params):
+    """The `Params` record of `law` for the parameters given by name, each a
+    plain number or a node that varies."""
+    def plain(value):
+        if isinstance(value, Constant):
+            return value.value
+        return value if isinstance(value, Node) else number(value)
+
+    return law.Params(**params).map(plain)
+
+
+def nodes_among(params):
+    return tuple(p for p in params.as_dict().values() if isinstance(p, Node))
 
 
 class Operation(Node):
@@ -125,7 +155,7 @@ def walk(*roots):
 
 def same_function(a, b):
     """Whether two nodes or plain numbers are written the same way in terms
-    of the same random sources."""
+    of the same unknowns and draws."""
     compared = set()
     stack = [(a, b)]
     while stack:
@@ -137,7 +167,7 @@ def same_function(a, b):
             if a.name != b.name or len(a.args) != len(b.args):
                 return False
             stack.extend(zip(a.args, b.args))
-        elif isinstance(a, NoiseNode) and isinstance(b, NoiseNode):
+        elif isinstance(a, (Unknown, Draw)) and type(a) is type(b):
             if a.name != b.name:
                 return False
         elif isinstance(a, Constant) and isinstance(b, Constant):

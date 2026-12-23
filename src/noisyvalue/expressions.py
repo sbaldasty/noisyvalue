@@ -1,7 +1,7 @@
 """Evaluating and analyzing the graph of nodes under noisy values.
 
-- `Evaluation`: the values of nodes, given draws of their random sources
-- `linear_form`: a node as a linear function of random sources, if it is one
+- `Evaluation`: the values of nodes, given draws of the unknowns
+- `linear_form`: a node as a linear function of random quantities, if it is one
 - `describe`: a node as text
 """
 
@@ -10,8 +10,7 @@ from collections import Counter
 from fractions import Fraction
 from typing import NamedTuple
 
-from .graph import Constant, NoiseNode, Node, Operation, walk
-from .groups import range_of
+from .graph import Constant, Draw, Node, Operation, Unknown, walk
 from .operations import compute
 
 
@@ -22,41 +21,36 @@ class Evaluation:
 
     Every node is computed once, with one NumPy call for all the draws,
     however many of the roots use it.  Prepared once and reusable, it is a
-    snapshot: later assumptions about its sources do not reach it.
+    snapshot: later assumptions about its unknowns do not reach it.
     """
 
     def __init__(self, roots):
         self._roots = tuple(roots)
-        # A node's parameters and range may change later, so they are kept
-        self._steps = tuple(
-            (node, node.deps, node.params, *map(float, range_of(node)))
-            if isinstance(node, NoiseNode) else (node, node.deps, None, None, None)
-            for node in walk(*self._roots))
+        self._steps = tuple((node, node.deps) for node in walk(*self._roots))
         # How often each result is needed, so that it can be dropped after
-        self._uses = Counter(id(dep) for _, deps, *_ in self._steps for dep in deps)
+        self._uses = Counter(id(dep) for _, deps in self._steps for dep in deps)
         self._uses.update(map(id, self._roots))
 
     def run(self, draws, rng=None, n=None):
         """The value of each root, an array or, if constant, a number.
 
-        `draws` maps the names of random sources to arrays.  Noise with
-        parents may be left out if `rng` is given: it is then drawn `n` times
-        from its law, given its parents, within its range.
+        `draws` maps the name of every unknown to an array.  A `Draw` node is
+        drawn here, `n` times with `rng`, given the values it depends on.
         """
         draws = dict(draws)
         uses = dict(self._uses)
         values = {}
-        for node, deps, params, low, high in self._steps:
+        for node, deps in self._steps:
             if isinstance(node, Constant):
                 value = node.value
             elif isinstance(node, Operation):
                 value = compute(node.name, *(values[id(arg)] for arg in deps))
             else:
                 if node.name not in draws:
-                    given = params.map(
+                    given = node.params.map(
                         lambda p: values[id(p)] if isinstance(p, Node) else p)
                     draws[node.name] = node.law.sample(
-                        given, rng, size=(n,), low=low, high=high)
+                        given, rng, size=(n,), low=node.low, high=node.high)
                 value = draws[node.name]
             values[id(node)] = value
             for dep in deps:
@@ -69,10 +63,10 @@ class Evaluation:
 # ── linear functions ─────────────────────────────────────────────────────────
 
 class LinearForm(NamedTuple):
-    """`offset + sum(slope * source)`, over random sources by name.
+    """`offset + sum(slope * x)`, over unknowns and draws by name.
 
     The numbers are `Fraction`s, which are exact, unless floats went into
-    them.  A slope may be 0, if a source cancels out.
+    them.  A slope may be 0, if one cancels out.
     """
     offset: object
     slopes: dict
@@ -116,12 +110,12 @@ def linear_form(root):
     for node in reversed(walk(root)):
         weight = weights.pop(id(node), None)
         if weight is None:
-            continue  # only a parameter of some noise
+            continue  # only a parameter of some draw
         if isinstance(node, Constant):
             if not math.isfinite(node.value):
                 return None
             offset += weight * exact(node.value)
-        elif isinstance(node, NoiseNode):
+        elif isinstance(node, (Unknown, Draw)):
             slopes[node.name] = slopes.get(node.name, 0) + weight
         else:
             args = linear_args(node)
@@ -148,7 +142,7 @@ def describe(node, depth=4, most=6):
     def text(node, depth, outermost=False):
         if isinstance(node, Constant):
             return str(node.value)
-        if isinstance(node, NoiseNode):
+        if isinstance(node, (Unknown, Draw)):
             return node.name
         if depth == 0:
             return "..."

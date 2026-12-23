@@ -1,6 +1,5 @@
 """File I/O for NoisyValue containers."""
 
-import dataclasses
 import json
 import math
 
@@ -11,29 +10,18 @@ from . import util
 from .contingency import NoisyContingencyTable
 from .consolidate import consolidate
 from .core import NoisyFloat, NoisyInt, NoisyBool
-from .factors import Linear, Prior, Range
-from .graph import Constant, Node, NoiseNode, Operation, operate, walk
-from .groups import Group, bounded, groups_of
+from .factors import Likelihood, Linear, Prior, Range, Suppressed
+from .graph import Constant, Draw, Node, Operation, Unknown, walk
+from .groups import Group, groups_of
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
-from .laws import GaussianCensored, LaplaceCensored
+from .laws import Tabulated
 from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
-VERSION = 13
-
-# Version 9 added groups; a version 8 file is one without any.  Version 10
-# lists a group's members and all its factors, each with a tag, and keeps the
-# weights of priors in "tables", each distinct one once; a version 9 group has
-# only sums, under "facts", and a range was written into the noise node's
-# parameters instead.  Version 11 saves no bounds among the parameters of
-# laws that have none any more (the location-scale laws): before it, they
-# held truncation, which becomes a range on loading.  Version 12 has no latent
-# nodes, and no constraints on derived ones that pin them; the library had long
-# stopped making any, so an older file with some is refused.  Version 13 saves
-# the graph as it is, constants and operations included; before it, a derived
-# node had a whole expression, as a tree of tagged SymPy classes, and so did
-# parameters and the ends of ranges (see `_old_expression`).
-READABLE_VERSIONS = (8, 9, 10, 11, 12, 13)
+# Files of other versions are refused.  A file has the graph node by node, the
+# groups of unknowns with their factors, the large arrays that those refer to,
+# and the container.
+VERSION = 14
 
 
 class Serializer:
@@ -66,8 +54,6 @@ def number_to_json(x):
 
 
 def number_from_json(x):
-    if isinstance(x, dict):
-        return _old_expression(x, {}).value
     return float(x) if isinstance(x, str) else x
 
 
@@ -106,88 +92,40 @@ class OperationSerializer(NodeSerializer):
         return Operation(d["name"], [built[key] for key in d["args"]])
 
 
-class NoiseNodeSerializer(NodeSerializer):
-    tag = "noise"
-    matches_type = NoiseNode
+class UnknownSerializer(NodeSerializer):
+    """What is known about it is in its group."""
+
+    tag = "unknown"
+    matches_type = Unknown
+
+    @classmethod
+    def to_dict(cls, node):
+        return {"tag": cls.tag}
+
+    @classmethod
+    def from_dict(cls, d, built):
+        return Unknown()
+
+
+class DrawSerializer(NodeSerializer):
+    tag = "draw"
+    matches_type = Draw
 
     @classmethod
     def to_dict(cls, node):
         law_serializer = serializer_for_obj(node.law, accept=LawSerializer)
         return {"tag": cls.tag, "law": law_serializer.tag,
-                "params": law_serializer.to_dict(node.params)}
+                "params": {
+                    name: {"node": _node_key(v)} if isinstance(v, Node) else number_to_json(v)
+                    for name, v in node.params.as_dict().items()},
+                "low": number_to_json(node.low), "high": number_to_json(node.high)}
 
     @classmethod
     def from_dict(cls, d, built):
-        if d["law"] not in Serializer.subclasses:
-            raise ValueError(f"Unknown law in file: {d['law']!r}")
-        law_serializer = serializer_for_tag(LawSerializer, d["law"])
-        params = law_serializer.from_dict(d["params"], built)
-        # Before version 11, truncation was among the parameters
-        names = {f.name for f in dataclasses.fields(law_serializer.law.Params)}
-        ends = [params.pop(end, default) if end not in names else default
-                for end, default in (("low", -math.inf), ("high", math.inf))]
-        ends = [end.value if isinstance(end, Constant) else end for end in ends]
-        return bounded(NoiseNode(law_serializer.law, **params), *ends)
-
-
-# ----------------------------------------------------------------------------
-# Files before version 13
-# ----------------------------------------------------------------------------
-
-
-_NO_LATENTS = (
-    "This file has latent variables pinned by equations, which are no longer "
-    "supported; `NoisyFloat.observe` expresses the same thing")
-
-_OLD_CONSTANTS = {
-    "NaN": lambda d: math.nan,
-    "Infinity": lambda d: math.inf,
-    "NegativeInfinity": lambda d: -math.inf,
-    "Boolean": lambda d: d["value"],
-    "Float": lambda d: float(d["value"]),
-    "Rational": lambda d: d["p"] if d["q"] == 1 else d["p"] / d["q"],
-}
-
-_OLD_OPERATIONS = {
-    "Abs": "absolute", "Add": "add", "Pow": "power", "exp": "exp", "log": "log",
-    "floor": "floor", "And": "and", "Or": "or", "Not": "not", "Eq": "equal",
-    "Ne": "not_equal", "StrictLessThan": "less", "LessThan": "less_equal",
-    "StrictGreaterThan": "greater", "GreaterThan": "greater_equal",
-}
-
-
-def _old_expression(d, built):
-    """The node for an expression in a file before version 13."""
-    tag = d["tag"]
-    if tag == "Symbol":
-        if d["name"] not in built:
-            raise ValueError(f"Unresolved symbol in serialized expression: {d['name']!r}")
-        return built[d["name"]]
-    if tag in _OLD_CONSTANTS:
-        return Constant(_OLD_CONSTANTS[tag](d))
-    if tag == "Piecewise":
-        # Pairs of a value and its condition, of which the first to hold counts
-        node = Constant(math.nan)
-        for pair in reversed(d["args"]):
-            value, condition = (_old_expression(a, built) for a in pair["args"])
-            node = operate("where", condition, value, node)
-        return node
-    if tag != "Mul" and tag not in _OLD_OPERATIONS:
-        raise ValueError(f"Unknown or disallowed expression type in file: {tag!r}")
-    args = [_old_expression(a, built) for a in d["args"]]
-    if tag == "Mul":
-        product = args[0]
-        for arg in args[1:]:
-            product = operate("multiply", product, arg)
-        return product
-    return operate(_OLD_OPERATIONS[tag], *args)
-
-
-def _old_node(d, built):
-    """A node other than noise in a file before version 13."""
-    if d["tag"] == "latent" or d.get("constraints"):
-        raise ValueError(_NO_LATENTS)
-    return _old_expression(d["definition"], built)
+        params = {name: built[v["node"]] if isinstance(v, dict) else number_from_json(v)
+                  for name, v in d["params"].items()}
+        return Draw(law_for_tag(d["law"]), low=number_from_json(d["low"]),
+                    high=number_from_json(d["high"]), **params)
 
 
 # ----------------------------------------------------------------------------
@@ -196,7 +134,7 @@ def _old_node(d, built):
 
 
 class LawSerializer(Serializer):
-    """Saves the parameters of noise nodes with a given `law`.
+    """Names a law in files; its parameters are saved by name.
 
     Defining a subclass with a `tag` and a `law` registers it, which is all
     another project needs to save and load values using its own law; the
@@ -210,20 +148,11 @@ class LawSerializer(Serializer):
     def matches(cls, obj):
         return obj is cls.law
 
-    @classmethod
-    def to_dict(cls, params):
-        return {name: {"node": _node_key(v)} if isinstance(v, Node) else number_to_json(v)
-                for name, v in params.as_dict().items()}
 
-    @classmethod
-    def from_dict(cls, d, built):
-        """The parameters by name, as `NoiseNode` accepts them."""
-        def param(v):
-            if not isinstance(v, dict):
-                return number_from_json(v)
-            return built[v["node"]] if "node" in v else _old_expression(v, built)
-
-        return {name: param(v) for name, v in d.items()}
+def law_for_tag(tag):
+    if tag not in Serializer.subclasses:
+        raise ValueError(f"Unknown law in file: {tag!r}")
+    return serializer_for_tag(LawSerializer, tag).law
 
 
 class GaussianSerializer(LawSerializer):
@@ -251,14 +180,9 @@ class DiscreteLaplaceSerializer(LawSerializer):
     law = DiscreteLaplace
 
 
-class GaussianCensoredSerializer(LawSerializer):
-    tag = "gaussian_censored"
-    law = GaussianCensored
-
-
-class LaplaceCensoredSerializer(LawSerializer):
-    tag = "laplace_censored"
-    law = LaplaceCensored
+class TabulatedSerializer(LawSerializer):
+    tag = "tabulated"
+    law = Tabulated
 
 
 # ----------------------------------------------------------------------------
@@ -314,9 +238,19 @@ class FactorSerializer(Serializer):
         raise NotImplementedError
 
 
-def _source_name(d, built):
-    """The name of the noise node that a one-source factor is about."""
-    return built[d["source"] if "source" in d else d["symbol"]].name
+def _law_to_dict(factor, tables):
+    """The law of a factor, whose parameters are numbers or arrays."""
+    return {"law": serializer_for_obj(factor.law, accept=LawSerializer).tag,
+            "params": {
+                name: {"table": tables.add(v)} if isinstance(v, np.ndarray) else number_to_json(v)
+                for name, v in factor.params.as_dict().items()}}
+
+
+def _law_from_dict(d, tables):
+    law = law_for_tag(d["law"])
+    return law, law.Params(**{
+        name: tables[v["table"]] if isinstance(v, dict) else number_from_json(v)
+        for name, v in d["params"].items()})
 
 
 class LinearSerializer(FactorSerializer):
@@ -344,12 +278,12 @@ class RangeSerializer(FactorSerializer):
 
     @classmethod
     def to_dict(cls, factor, tables):
-        return {"source": factor.name,
+        return {"unknown": factor.name,
                 "low": number_to_json(factor.low), "high": number_to_json(factor.high)}
 
     @classmethod
     def from_dict(cls, d, built, tables):
-        return Range(_source_name(d, built), number_from_json(d["low"]),
+        return Range(built[d["unknown"]].name, number_from_json(d["low"]),
                      number_from_json(d["high"]))
 
 
@@ -359,12 +293,41 @@ class PriorSerializer(FactorSerializer):
 
     @classmethod
     def to_dict(cls, factor, tables):
-        return {"source": factor.name, "start": factor.start,
-                "table": tables.add(factor.weights_table)}
+        return {"unknown": factor.name, **_law_to_dict(factor, tables)}
 
     @classmethod
     def from_dict(cls, d, built, tables):
-        return Prior(_source_name(d, built), d["start"], tables[d["table"]])
+        return Prior(built[d["unknown"]].name, *_law_from_dict(d, tables))
+
+
+class LikelihoodSerializer(FactorSerializer):
+    tag = "likelihood"
+    factor_type = Likelihood
+
+    @classmethod
+    def to_dict(cls, factor, tables):
+        return {"unknown": factor.name, "obs": number_to_json(factor.obs),
+                **_law_to_dict(factor, tables)}
+
+    @classmethod
+    def from_dict(cls, d, built, tables):
+        return Likelihood(built[d["unknown"]].name, number_from_json(d["obs"]),
+                          *_law_from_dict(d, tables))
+
+
+class SuppressedSerializer(FactorSerializer):
+    tag = "suppressed"
+    factor_type = Suppressed
+
+    @classmethod
+    def to_dict(cls, factor, tables):
+        return {"unknown": factor.name, "cutoff": number_to_json(factor.cutoff),
+                **_law_to_dict(factor, tables)}
+
+    @classmethod
+    def from_dict(cls, d, built, tables):
+        return Suppressed(built[d["unknown"]].name, number_from_json(d["cutoff"]),
+                          *_law_from_dict(d, tables))
 
 
 # ----------------------------------------------------------------------------
@@ -636,8 +599,6 @@ def container_from_dict(accept, d, built):
     return cls.from_dict(d, built)
 
 def node_from_dict(d, built):
-    if d["tag"] in ("latent", "derived"):
-        return _old_node(d, built)
     if d["tag"] not in Serializer.subclasses:
         raise ValueError(f"Unknown kind of node in file: {d['tag']!r}")
     return serializer_for_tag(NodeSerializer, d["tag"]).from_dict(d, built)
@@ -648,7 +609,7 @@ def node_to_dict(node):
 
 def _node_key(node):
     """What a node is called in the file, stable within a save() call."""
-    return node.name if isinstance(node, NoiseNode) else f"node_{id(node)}"
+    return node.name if isinstance(node, (Unknown, Draw)) else f"node_{id(node)}"
 
 def serializer_for_obj(obj, accept=Serializer):
     for serializer in Serializer.subclasses.values():
@@ -668,16 +629,8 @@ def group_to_dict(group, tables):
     }
 
 def group_from_dict(d, built, tables):
-    if "factors" in d:
-        factors = [factor_from_dict(f, built, tables) for f in d["factors"]]
-    else:
-        # Version 9: sums only, without a tag
-        factors = [LinearSerializer.from_dict(f, built, tables) for f in d["facts"]]
-    members = [built[name] for name in
-               d.get("members") or {name for f in d["facts"] for name in f["terms"]}]
-    # Ranges that a file before version 11 had among a member's parameters
-    factors += [f for node in members if node.group is not None for f in node.group.factors]
-    return Group(members, factors)
+    return Group([built[name] for name in d["members"]],
+                 [factor_from_dict(f, built, tables) for f in d["factors"]])
 
 def factor_to_dict(factor, tables):
     cls = serializer_for_obj(factor, FactorSerializer)
@@ -698,7 +651,7 @@ def save(path, container):
 
     nodes = walk(*(v._root for v in serializer.children(container)))
     groups = groups_of(nodes)
-    # Two reads of one source are two nodes with one key, of which one is saved
+    # Two reads of one cell are two nodes with one key, of which one is saved
     members = (node for group in groups for node in group.nodes.values())
     nodes = {_node_key(node): node for node in (*members, *nodes)}
 
@@ -718,15 +671,15 @@ def load(path):
     """Load a container saved by save()."""
     with open(path) as f:
         doc = json.load(f)
-    if doc.get("version") not in READABLE_VERSIONS:
+    if doc.get("version") != VERSION:
         raise ValueError(f"Unsupported file version: {doc.get('version')!r}")
 
     built = {}  # key in the file -> Node
     for key in _in_order(doc["nodes"]):
         built[key] = node_from_dict(doc["nodes"][key], built)
 
-    tables = Tables(doc.get("tables", []))
-    for group in doc.get("groups", []):
+    tables = Tables(doc["tables"])
+    for group in doc["groups"]:
         group_from_dict(group, built, tables).attach()
 
     return container_from_dict(ContainerSerializer, doc["container"], built)
@@ -735,7 +688,7 @@ def load(path):
 def _in_order(nodes):
     """The keys of saved nodes, each after those it refers to."""
     def referred(d):
-        return (*d.get("deps", ()), *d.get("args", ()), *(
+        return (*d.get("args", ()), *(
             p["node"] for p in d.get("params", {}).values()
             if isinstance(p, dict) and "node" in p))
 

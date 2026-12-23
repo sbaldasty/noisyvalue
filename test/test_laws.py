@@ -7,17 +7,16 @@ from noisyvalue.laws import Binomial
 from noisyvalue.laws import DiscreteGaussian
 from noisyvalue.laws import DiscreteLaplace
 from noisyvalue.laws import Gaussian
-from noisyvalue.laws import GaussianCensored
 from noisyvalue.laws import Laplace
 from noisyvalue.laws import Law
 from noisyvalue.laws import LocationScale
+from noisyvalue.laws import Tabulated
 
 
 def test_params_are_the_dataclass_fields_in_order():
     params = LocationScale(loc=1, scale=2)
     assert params.as_dict() == {"loc": 1, "scale": 2}
-    censored = GaussianCensored.Params(cutoff=5, scale=2, low=0, high=np.inf)
-    assert list(censored.as_dict()) == ["cutoff", "scale", "low", "high"]
+    assert list(Tabulated.Params(start=5, weights=np.ones(3)).as_dict()) == ["start", "weights"]
 
 
 def test_params_are_frozen_and_replace_returns_a_copy():
@@ -53,7 +52,7 @@ def test_scalar_params_give_a_0d_draw():
             (Binomial, dict(trials=10, prob=0.5), -np.inf),
             (Binomial, dict(trials=10, prob=0.5), 3),
             (DiscreteGaussian, dict(loc=0, scale=3), -np.inf),
-            (GaussianCensored, dict(cutoff=5, scale=2, low=0, high=np.inf), -np.inf)):
+            (Tabulated, dict(start=3, weights=np.array([1.0, 0.0, 2.0])), 4)):
         draw = law.sample(law.Params(**params), rng, low=low)
         assert draw.shape == ()
         assert np.isfinite(draw)
@@ -100,16 +99,13 @@ def test_grouped_lattice_sampling_preserves_row_order_when_groups_interleave():
     assert np.all(np.abs(draws - loc) < 10)
 
 
-def test_censored_sampling_respects_support_per_row():
-    rng = np.random.default_rng(0)
-    low = np.repeat([0.0, 50.0], 1000)
-    params = GaussianCensored.Params(cutoff=10.0, scale=2.0, low=low, high=np.inf)
-    draws = GaussianCensored.sample(params, rng)
-    assert np.all(draws >= low)
-    assert np.all(draws[:1000] <= 10 + 30)
-    # an unbounded-below censored posterior is improper, so it yields NaN
-    improper = params.replace(low=-np.inf)
-    assert np.isnan(GaussianCensored.sample(improper, rng))
+@pytest.mark.parametrize("law", [DiscreteGaussian, DiscreteLaplace])
+def test_log_cdf_adds_up_the_probabilities(law):
+    params = LocationScale(loc=2, scale=8)
+    k, pmf = law.tabulate(params)
+    near = np.abs(k - 2) <= 24
+    np.testing.assert_allclose(
+        np.exp(law.log_cdf(params, k))[near], np.cumsum(pmf)[near], atol=1e-3)
 
 
 @pytest.mark.parametrize("law", [DiscreteGaussian, DiscreteLaplace])

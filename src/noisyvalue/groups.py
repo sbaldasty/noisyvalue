@@ -1,30 +1,27 @@
-"""Random sources and the factors that are known about them.
+"""Unknowns and all that is known about them.
 
-A `Group` holds noise nodes and factors over them (see `factors.py`).  Each
-member keeps its own law, and the joint posterior is the product of the laws
-and every factor: `Range`s and `Prior`s of one member, and `Linear`s that
-bound a signed sum of members and so make them dependent.  Nothing derived is
-stored, so the order in which factors became known cannot matter.
+A `Group` holds `Unknown` nodes and factors over them (see `factors.py`), and
+the joint posterior of the unknowns is the product of the factors: those of one
+member (`Prior`, `Likelihood`, `Suppressed`, `Range`), and `Linear`s that bound
+a signed sum of members and so make them dependent.  Nothing derived is stored,
+so the order in which factors became known cannot matter.
 
-Every source without parents is drawn through a solved form
-(`solve_sources`): a `SolvedGroup` for a group, and a `SolvedAlone` for a
-source with no factor but ranges (or none), drawn from its own law restricted
-to them (`range_of`), which works for every law, continuous ones included.
+`observed`, `suppressed` and `random_source` make new unknowns, and `learn`
+adds a factor to an old one.  Assumptions (`assume.py`) check first.
+
+Unknowns are drawn through solved forms (`solve_unknowns`): a `SolvedAlone` for
+one with a single law, drawn from that law restricted to its range, which works
+for every law, continuous ones included; and a `SolvedGroup` for all others.
 Both are a deterministic function of uniforms, for sampling and quadrature
 alike.  Groups are solved as described below.
 
-For a source with parents (`deps`) a range is not evidence about the parents:
-it restricts the source's law given them, draw by draw, as the truncated noise
-of `NoisyFloat.gaussian(..., low=0)` is.  Such a source only ever has ranges,
-since assumptions refuse it.
-
 The posterior is solved exactly by message passing, which needs the group to be
-a tree: following `Linear`s from source to source never leads back to the start.
+a tree: following `Linear`s from unknown to unknown never leads back to the start.
 `assume.py` refuses sums that would close a loop, such as the row *and* column
 totals of one table.
 
 One pass over the tree turns each subtree into a `Message`, a distribution over
-one source; a second pass draws from them.  The parts of a sum are added in a
+one unknown; a second pass draws from them.  The parts of a sum are added in a
 balanced binary tree, which is what keeps sums of thousands of parts cheap.
 What a message holds is the only thing that depends on the laws, so supporting
 another family of laws exactly means adding a `Message` class to
@@ -36,9 +33,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .factors import Linear, Prior, Range
-from .graph import NoiseNode, same_function
-from .operations import number
+from .factors import Likelihood, Linear, Prior, Range, Suppressed
+from .graph import Draw, Unknown, nodes_among, plain_params
 
 
 class Contradiction(ValueError):
@@ -52,21 +48,20 @@ class Contradiction(ValueError):
 # ── messages ─────────────────────────────────────────────────────────────────
 
 class Message:
-    """A distribution over one source, or over a partial sum of sources."""
+    """A distribution over one unknown, or over a partial sum of unknowns."""
 
     @classmethod
-    def accepts(cls, node):
-        """Whether the law of `node` can be represented exactly."""
+    def accepts(cls, factor):
+        """Whether a `LawFactor` can be represented exactly."""
         raise NotImplementedError
 
     @classmethod
-    def of(cls, law, params, low=-np.inf, high=np.inf):
-        """The law at these parameters, which are floats, restricted to
-        `[low, high]`."""
+    def of(cls, factor, low, high):
+        """An unknown with this `LawFactor`, restricted to `[low, high]`."""
         raise NotImplementedError
 
-    def weighted(self, factor):
-        """This distribution times a one-source factor with `weights(k)`."""
+    def times(self, other):
+        """The product of two beliefs about one unknown."""
         raise NotImplementedError
 
     def negated(self):
@@ -105,8 +100,8 @@ class Message:
 class Table(Message):
     """Probabilities of the consecutive integers from `start`.
 
-    Serves any law with a `tabulate(params)` method returning its support and
-    probabilities, and is as exact as that table.
+    Serves the factors of any law with a `tabulate(params)` method returning its
+    support and probabilities, and is as exact as that table.
     """
 
     # Smaller probabilities are dropped.  The product of two kept ones is still
@@ -129,20 +124,23 @@ class Table(Message):
         self._above = np.concatenate([np.cumsum(self.weights[::-1])[::-1], [0.0]])
 
     @classmethod
-    def accepts(cls, node):
-        return hasattr(node.law, "tabulate")
+    def accepts(cls, factor):
+        return hasattr(factor.law, "tabulate")
 
     @classmethod
-    def of(cls, law, params, low=-np.inf, high=np.inf):
+    def of(cls, factor, low, high):
         try:
-            support, weights = law.tabulate(params, low, high)
-        except ValueError:
-            raise Contradiction from None
-        return cls(support[0], weights)
+            return cls(*factor.tabulate(low, high))
+        except ValueError as error:
+            raise Contradiction from error
 
-    def weighted(self, factor):
-        k = self.start + np.arange(len(self.weights))
-        return Table(self.start, self.weights * factor.weights(k))
+    def times(self, other):
+        start = max(self.start, other.start)
+        end = min(self.start + len(self.weights), other.start + len(other.weights))
+        if start >= end:
+            raise Contradiction
+        return Table(start, self.weights[start - self.start:end - self.start]
+                     * other.weights[start - other.start:end - other.start])
 
     def negated(self):
         return Table(-(self.start + len(self.weights) - 1), self.weights[::-1])
@@ -233,30 +231,31 @@ MESSAGE_KINDS = (Table,)
 # ── groups ───────────────────────────────────────────────────────────────────
 
 class Group:
-    """Noise nodes and the factors over them; the `Linear` ones form a tree.
+    """Unknowns and the factors over them; the `Linear` ones form a tree.
 
-    Factors are kept combined: one `Range` and at most one `Prior` per member,
-    and one `Linear` per set of signed terms, so `linears` maps those terms to
-    it.  A group is built up with `add` and `absorb`, and never modified once
+    Factors are kept combined: per member one `Range`, at most one `Prior` and
+    as few `measurements` as possible (`Likelihood` and `Suppressed`), and one
+    `Linear` per set of signed terms, so `linears` maps those terms to it.  A
+    group is built up with `add` and `absorb`, and never modified once
     attached: a new factor makes a new group and points the members' `group`
-    at it.  The members' own parameters may change at any time, so a group is
-    solved afresh whenever its posterior is needed.  A member's range is
-    passed to its law, which restricts itself to it more exactly than
-    weighting its table would (a table spans only so far from the law's
-    centre).
+    at it.  A member's range is passed to its laws, which restrict themselves
+    to it more exactly than cutting their tables would (a table spans only so
+    far from the law's centre).
     """
 
     def __init__(self, nodes, factors=()):
         self.nodes = {node.name: node for node in nodes}
-        self.linears = {}  # frozenset of the terms of a Linear -> the Linear
-        self.ranges = {}   # name -> Range
-        self.priors = {}   # name -> Prior
+        self.linears = {}       # frozenset of the terms of a Linear -> the Linear
+        self.ranges = {}        # name -> Range
+        self.priors = {}        # name -> Prior
+        self.measurements = {}  # name -> tuple of Likelihood and Suppressed
         for factor in factors:
             self.add(factor)
 
     @property
     def factors(self):
-        return (*self.linears.values(), *self.ranges.values(), *self.priors.values())
+        return (*self.linears.values(), *self.ranges.values(), *self.priors.values(),
+                *(m for ms in self.measurements.values() for m in ms))
 
     @property
     def size(self):
@@ -264,8 +263,9 @@ class Group:
 
     def add(self, factor):
         """Add a factor about members, combined with what is known: ranges
-        of one member, and sums over the same terms, narrow each other.
-        Raises `ValueError` for a second prior on a member."""
+        of one member, and sums over the same terms, narrow each other, and
+        measurements merge if they can.  Raises `ValueError` for a second
+        prior on a member."""
         if isinstance(factor, Linear):
             terms = frozenset(factor.terms.items())
             known = self.linears.get(terms)
@@ -283,6 +283,15 @@ class Group:
             if factor.name in self.priors:
                 raise ValueError(f"{factor.name} already has a prior")
             self.priors[factor.name] = factor
+        elif isinstance(factor, (Likelihood, Suppressed)):
+            others = []
+            for known in self.measurements.get(factor.name, ()):
+                both = known.combined(factor) if isinstance(known, Likelihood) else None
+                if both is None:
+                    others.append(known)
+                else:
+                    factor = both
+            self.measurements[factor.name] = (*others, factor)
         else:
             raise TypeError(f"Not a factor: {factor!r}")
 
@@ -292,24 +301,50 @@ class Group:
         self.linears.update(other.linears)
         self.ranges.update(other.ranges)
         self.priors.update(other.priors)
+        self.measurements.update(other.measurements)
 
     def range(self, name):
         """The ends of a member's range, as plain numbers."""
         r = self.ranges.get(name)
         return (-math.inf, math.inf) if r is None else (r.low, r.high)
 
+    def laws(self, name):
+        """The `LawFactor`s of a member."""
+        prior = self.priors.get(name)
+        return (*(() if prior is None else (prior,)), *self.measurements.get(name, ()))
+
+    def integer_valued(self, name):
+        return any(factor.law.integer_valued for factor in self.laws(name))
+
     @property
     def lone(self):
-        """Whether this is one member drawn from its own law: no factor but
-        a range, which its law is restricted to."""
-        return len(self.nodes) == 1 and not self.linears and not self.priors
+        """Whether this is one member, tied to nothing."""
+        return len(self.nodes) == 1 and not self.linears
 
-    def _belief(self, kind, name):
-        node = self.nodes[name]
-        low, high = self.range(name)
-        belief = kind.of(node.law, node.params.map(float), float(low), float(high))
-        prior = self.priors.get(name)
-        return belief if prior is None else belief.weighted(prior)
+    @property
+    def only_law(self):
+        """The `Prior` or `Likelihood` that a lone member can be drawn from
+        directly, as it has no other factor but a range; or None."""
+        if self.lone:
+            (name,) = self.nodes
+            laws = self.laws(name)
+            if len(laws) == 1 and not isinstance(laws[0], Suppressed):
+                return laws[0]
+        return None
+
+    def belief(self, kind, name):
+        """The product of a member's own factors, as a message."""
+        factors = self.laws(name)
+        low, high = map(float, self.range(name))
+        for factor in factors:
+            if isinstance(factor, Prior):
+                least, most = factor.law.support(factor.params)
+                low, high = max(low, least), min(high, most)
+        beliefs = [kind.of(factor, low, high) for factor in factors]
+        product = beliefs[0]
+        for belief in beliefs[1:]:
+            product = product.times(belief)
+        return product
 
     def attach(self):
         for node in self.nodes.values():
@@ -320,11 +355,10 @@ class Group:
 
         Raises `Contradiction` if the factors cannot all hold, and
         `NotImplementedError` if no kind of message suits every member.  A
-        `lone` group is drawn from its member's law: a `SolvedAlone`.
+        single member with an `only_law` is drawn from it: a `SolvedAlone`.
         """
-        if self.lone:
-            (node,) = self.nodes.values()
-            return SolvedAlone(node)
+        if self.only_law is not None:
+            return SolvedAlone(self.only_law, *self.range(self.only_law.name))
         kind = self._message_kind()
         wanted = set(self.nodes if wanted is None else wanted)
         root = min(wanted, key=str)
@@ -346,7 +380,7 @@ class Group:
                 frontier.extend((child, linear) for child in children)
 
         # Bottom-up: fold each sum into the member it was reached from
-        beliefs = {name: self._belief(kind, name) for name in self.nodes}
+        beliefs = {name: self.belief(kind, name) for name in self.nodes}
         steps = []
         for linear, parent, children in reversed(reached):
             parts = [_signed(beliefs[c], linear.terms[c]) for c in children]
@@ -377,9 +411,9 @@ class Group:
 
     def _message_kind(self):
         for kind in MESSAGE_KINDS:
-            if all(kind.accepts(node) for node in self.nodes.values()):
+            if all(kind.accepts(factor) for name in self.nodes for factor in self.laws(name)):
                 return kind
-        laws = sorted({node.law.__name__ for node in self.nodes.values()})
+        laws = sorted({f.law.__name__ for name in self.nodes for f in self.laws(name)})
         raise NotImplementedError(
             "Sums, equalities and priors are only supported for values with "
             f"integer-valued noise, not {', '.join(laws)}")
@@ -495,86 +529,98 @@ class SolvedGroup:
 
 
 class SolvedAlone:
-    """One source drawn from its own law, restricted to its range: a source
-    in no group, or alone in one with only ranges.  The same interface as
-    `SolvedGroup`, with one uniform per draw."""
+    """One unknown drawn from the law of its only `Prior` or `Likelihood`,
+    restricted to its range.  The same interface as `SolvedGroup`, with one
+    uniform per draw."""
 
     dims = 1
 
-    def __init__(self, node):
-        self._name = node.name
-        self._law = node.law
-        self._params = node.params.map(float)
-        self._low, self._high = map(float, range_of(node))
+    def __init__(self, factor, low, high):
+        self._factor = factor
+        self._low, self._high = float(low), float(high)
 
     def draw(self, rng, n):
         """`n` draws, as a dict of one float array by name."""
-        return {self._name: self._law.sample(
-            self._params, rng, size=(n,), low=self._low, high=self._high)}
+        return {self._factor.name: self._factor.sample(rng, (n,), self._low, self._high)}
 
     def transform(self, u):
         """Values by name, for uniforms `u` of shape `(1, n)`."""
         # A quadrature grid repeats each uniform many times
         unique, position = np.unique(u[0], return_inverse=True)
         values = np.asarray(
-            self._law.quantile(self._params, unique, self._low, self._high), dtype=float)
-        return {self._name: values.reshape(-1)[position]}
+            self._factor.quantile(unique, self._low, self._high), dtype=float)
+        return {self._factor.name: values.reshape(-1)[position]}
 
 
-def solve_sources(nodes):
-    """Solved forms that draw the noise `nodes`, which have no parents,
-    jointly: `SolvedGroup`s first, then a `SolvedAlone` per other node, so
-    that random draws come in the same order as ever."""
+def solve_unknowns(nodes):
+    """Solved forms that draw the unknowns `nodes` jointly: `SolvedGroup`s
+    first, then a `SolvedAlone` per other node."""
     nodes = list({node.name: node for node in nodes}.values())
     wanted = {node.name for node in nodes}
-    solved = [group.solve([s for s in group.nodes if s in wanted])
-              for group in groups_of(nodes) if not group.lone]
-    return tuple(solved) + tuple(SolvedAlone(node) for node in nodes if _drawn_alone(node))
+    solved = [group.solve([name for name in group.nodes if name in wanted])
+              for group in groups_of(nodes)]
+    return tuple(sorted(solved, key=lambda s: isinstance(s, SolvedAlone)))
 
 
-def same_source(a, b):
-    """Whether two noise nodes with one name are one distribution: the same
-    law and parameters, and either one group or, both drawn alone, one
-    range.  Two reads of one Wikimedia cell are the latter."""
-    if a.law is not b.law or not all(
-            map(same_function, a.params.as_dict().values(), b.params.as_dict().values())):
-        return False
-    if a.group is b.group:
-        return True
-    return _drawn_alone(a) and _drawn_alone(b) and range_of(a) == range_of(b)
+# ── new unknowns ─────────────────────────────────────────────────────────────
 
-
-def bounded(node, low=-math.inf, high=math.inf):
-    """`node`, new and in no group, with the factor `low <= node <= high`
-    attached; infinite ends add nothing.
-
-    The range becomes a factor, as `assume_between` would make it, but
-    without its checks: for code that builds many values at once and knows
-    the range is possible.  It is also how a law is truncated, as in
-    `NoisyFloat.gaussian(..., low=0)`.
-    """
-    low, high = number(low), number(high)
+def _new_unknown(name, make_factors, low, high):
+    """An unknown with the factors that `make_factors` gives for its name, and
+    a range if either end is finite."""
+    node = Unknown(name)
+    group = Group([node], make_factors(node.name))
     if low != -math.inf or high != math.inf:
-        Group([node], [Range(node.name, low, high)]).attach()
+        group.add(Range(node.name, low, high))
+    group.attach()
     return node
 
 
-def _drawn_alone(node):
-    """Whether `node` is drawn from its own law, not through a group."""
-    return node.group is None or node.group.lone
+def observed(*measurements, low=-math.inf, high=math.inf, name=None):
+    """An unknown that was measured, once or more, with a flat prior on
+    `[low, high]`.  Each measurement is a tuple of the noisy number, the law of
+    its noise, and the parameters of that by name."""
+    return _new_unknown(name, lambda name: [
+        Likelihood(name, obs, law, plain_params(law, params))
+        for obs, law, params in measurements], low, high)
 
 
-def range_of(node):
-    """The ends of the range `node` is known to lie in, as plain numbers;
-    infinite if none is.  A node with no other factor is drawn from its law
-    restricted to them (`SolvedAlone`), as is noise with parents."""
-    return (-math.inf, math.inf) if node.group is None else node.group.range(node.name)
+def suppressed(cutoff, law, params, low, high=math.inf, name=None):
+    """An unknown whose measurement was withheld for being at most `cutoff`,
+    with a flat prior on `[low, high]`."""
+    return _new_unknown(name, lambda name: [
+        Suppressed(name, cutoff, law, plain_params(law, params))], low, high)
+
+
+def random_source(law, params, low=-math.inf, high=math.inf):
+    """A node distributed as `law` restricted to `[low, high]`: an unknown with
+    that prior, or if any of the parameters varies, a `Draw`."""
+    params = plain_params(law, params)
+    if nodes_among(params):
+        return Draw(law, low=low, high=high, **params.as_dict())
+    return _new_unknown(None, lambda name: [Prior(name, law, params)], low, high)
+
+
+def learn(node, make_factor):
+    """Add the factor that `make_factor` gives for the name of `node`, without
+    checking that it is possible.  Every value built from the node reflects
+    it."""
+    group = Group(node.group.nodes.values(), node.group.factors)
+    group.add(make_factor(node.name))
+    group.attach()
+
+
+def same_unknown(a, b):
+    """Whether two unknowns with one name are known alike: they share a group,
+    or neither is tied to anything and they have the same factors.  Two reads
+    of one Wikimedia cell are the latter."""
+    if a.group is b.group:
+        return True
+    return (a.group.lone and b.group.lone
+            and len(a.group.factors) == len(b.group.factors)
+            and all(x.same(y) for x, y in zip(a.group.factors, b.group.factors)))
 
 
 def groups_of(nodes):
     """The distinct groups that any of `nodes` belong to."""
-    found = {}
-    for node in nodes:
-        if isinstance(node, NoiseNode) and node.group is not None:
-            found[id(node.group)] = node.group
-    return tuple(found.values())
+    return tuple({id(node.group): node.group for node in nodes
+                  if isinstance(node, Unknown)}.values())

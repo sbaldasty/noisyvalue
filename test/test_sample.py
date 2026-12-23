@@ -2,12 +2,12 @@ import numpy as np
 import pytest
 import conftest as noise
 
-from conftest import value_of
+from conftest import random_nodes, value_of
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import noisy_value_sampler
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.graph import Constant
-from noisyvalue.graph import NoiseNode
+from noisyvalue.graph import Draw
 from noisyvalue.laws import DiscreteGaussian
 from noisyvalue.laws import Gaussian
 
@@ -73,7 +73,7 @@ def test_sampler_repeats_a_constant():
 
 def test_sampler_resolves_multilayer_law_dependencies():
     z1 = noise.gaussian(0, 1)
-    z2 = NoiseNode(Gaussian, loc=z1, scale=1)
+    z2 = Draw(Gaussian, loc=z1, scale=1)
     value = value_of(z2)
     draws = sample_noisy_values(value, n=4000, rng=123)[0].draws
 
@@ -105,29 +105,27 @@ def test_draws_follow_the_arithmetic_and_keep_their_type():
 
 def test_sources_drawn_alone_and_in_groups_share_one_interface():
     import noisyvalue as nv
-    from noisyvalue.groups import SolvedAlone, SolvedGroup, solve_sources
+    from noisyvalue.groups import SolvedAlone, SolvedGroup, solve_unknowns
 
     plain = NoisyInt.observe(5, DiscreteGaussian, scale=2)
     ranged = NoisyInt.observe(5, DiscreteGaussian, scale=2)
     nv.assume_between(ranged, 4, 6)
     a, b, total = (NoisyInt.observe(o, DiscreteGaussian, scale=2) for o in (3, 4, 7))
     nv.assume_sum(total, [a, b])
-    nodes = [_noise_of(v) for v in (plain, ranged, a, b, total)]
-    sources = solve_sources(nodes)
+    nodes = [_unknown_of(v) for v in (plain, ranged, a, b, total)]
+    sources = solve_unknowns(nodes)
     assert [type(s) for s in sources] == [SolvedGroup, SolvedAlone, SolvedAlone]
     rng = np.random.default_rng(0)
     for source in sources:
         draws = source.draw(rng, 100)
         values = source.transform(rng.random((source.dims, 100)))
         assert draws.keys() == values.keys()
-    alone = sources[2].transform(np.array([[0.0, 0.5, 1.0]]))[_noise_of(ranged).name]
-    # noise of 5 - true, for a true value in [4, 6]
-    assert list(alone) == [-1, 0, 1]
+    alone = sources[2].transform(np.array([[0.0, 0.5, 1.0]]))[_unknown_of(ranged).name]
+    assert sorted(alone) == [4, 5, 6]
 
 
-def _noise_of(value):
-    from noisyvalue.graph import NoiseNode
-    (node,) = [n for n in value._root.closure() if isinstance(n, NoiseNode)]
+def _unknown_of(value):
+    (node,) = random_nodes(value)
     return node
 
 

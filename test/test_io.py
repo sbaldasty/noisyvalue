@@ -1,5 +1,4 @@
 import json
-import pathlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,9 +10,10 @@ import conftest as noise
 import noisyvalue as nv
 from noisyvalue.contingency import NoisyContingencyTable
 from noisyvalue.core import NoisyBool, NoisyFloat, NoisyInt
-from noisyvalue.graph import NoiseNode, operate
+from noisyvalue.graph import Draw, operate
+from noisyvalue.groups import random_source
 from noisyvalue.operations import OPERATIONS
-from noisyvalue.laws import DiscreteGaussian, Law, Params
+from noisyvalue.laws import DiscreteGaussian, Gaussian, Law, Params
 from noisyvalue.sample import noisy_value_sampler, sample_noisy_values
 from noisyvalue.io import LawSerializer, load, save
 from noisyvalue.pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
@@ -28,14 +28,14 @@ def _roundtrip(tmp_path, container):
 # ── single NoisyFloat ──────────────────────────────────────────────────────────
 
 def test_single_noisy_float_obs_survives_roundtrip(tmp_path):
-    v = NoisyFloat.draw(10.0, noise.gaussian(0, 1), rng=0)
+    v = NoisyFloat.draw(10.0, Gaussian, scale=1, rng=0)
     rt = _roundtrip(tmp_path, v)
     assert isinstance(rt, NoisyFloat)
     assert rt._obs == pytest.approx(v._obs)
 
 
 def test_single_noisy_float_posterior_survives_roundtrip(tmp_path):
-    v = NoisyFloat.draw(10.0, noise.gaussian(0, 1), rng=0)
+    v = NoisyFloat.draw(10.0, Gaussian, scale=1, rng=0)
     rt = _roundtrip(tmp_path, v)
     orig_ci = sample_noisy_values(v, rng=0)[0].credible_interval()
     rt_ci = sample_noisy_values(rt, rng=0)[0].credible_interval()
@@ -104,7 +104,7 @@ def test_discrete_gaussian_noise_source_survives_roundtrip(tmp_path):
 # ── shared latent variable: joint structure survives ─────────────────────────
 
 def test_shared_latent_dependency_survives_roundtrip(tmp_path):
-    a = NoisyFloat.draw(5.0, noise.gaussian(0, 1), rng=1)
+    a = NoisyFloat.draw(5.0, Gaussian, scale=1, rng=1)
     b = a * 2.0
     rt_a, rt_b = _roundtrip(tmp_path, (a, b))
     draws_a, draws_b = sample_noisy_values(rt_a, rt_b, n=500, rng=2)
@@ -114,9 +114,9 @@ def test_shared_latent_dependency_survives_roundtrip(tmp_path):
 # ── no name collision after loading ───────────────────────────────────────────
 
 def test_loaded_values_can_be_jointly_sampled_with_new_values(tmp_path):
-    v = NoisyFloat.draw(3.0, noise.gaussian(0, 0.5), rng=0)
+    v = NoisyFloat.draw(3.0, Gaussian, scale=0.5, rng=0)
     rt = _roundtrip(tmp_path, v)
-    fresh = NoisyFloat.draw(7.0, noise.gaussian(0, 0.5), rng=1)
+    fresh = NoisyFloat.draw(7.0, Gaussian, scale=0.5, rng=1)
     # This would raise if names collided.
     batch_rt, batch_fresh = sample_noisy_values(rt, fresh, n=200, rng=3)
     assert batch_rt.draws.shape == (200,)
@@ -126,7 +126,7 @@ def test_loaded_values_can_be_jointly_sampled_with_new_values(tmp_path):
 # ── ndarray container ─────────────────────────────────────────────────────────
 
 def test_1d_array_shape_and_obs_survive_roundtrip(tmp_path):
-    arr = np.array([NoisyFloat.draw(float(i), noise.gaussian(0, 1), rng=i) for i in range(4)])
+    arr = np.array([NoisyFloat.draw(float(i), Gaussian, scale=1, rng=i) for i in range(4)])
     rt = _roundtrip(tmp_path, arr)
     assert rt.shape == (4,)
     assert all(isinstance(rt[i], NoisyFloat) for i in range(4))
@@ -136,7 +136,7 @@ def test_1d_array_shape_and_obs_survive_roundtrip(tmp_path):
 def test_2d_array_shape_survives_roundtrip(tmp_path):
     arr = np.empty((2, 3), dtype=object)
     for idx in np.ndindex(2, 3):
-        arr[idx] = NoisyFloat.draw(float(sum(idx)), noise.gaussian(0, 1), rng=sum(idx))
+        arr[idx] = NoisyFloat.draw(float(sum(idx)), Gaussian, scale=1, rng=sum(idx))
     rt = _roundtrip(tmp_path, arr)
     assert rt.shape == (2, 3)
     for idx in np.ndindex(2, 3):
@@ -147,7 +147,7 @@ def test_2d_array_shape_survives_roundtrip(tmp_path):
 # ── list / tuple container ────────────────────────────────────────────────────
 
 def test_list_of_mixed_items_survives_roundtrip(tmp_path):
-    v = NoisyFloat.draw(1.0, noise.gaussian(0, 1), rng=0)
+    v = NoisyFloat.draw(1.0, Gaussian, scale=1, rng=0)
     arr = np.array([NoisyInt.lift(i) for i in range(3)])
     rt = _roundtrip(tmp_path, (v, arr))
     assert isinstance(rt, tuple)
@@ -160,8 +160,8 @@ def test_list_of_mixed_items_survives_roundtrip(tmp_path):
 
 
 def test_tuple_container_roundtrips_as_tuple(tmp_path):
-    a = NoisyFloat.draw(2.0, noise.gaussian(0, 1), rng=0)
-    b = NoisyFloat.draw(4.0, noise.gaussian(0, 1), rng=1)
+    a = NoisyFloat.draw(2.0, Gaussian, scale=1, rng=0)
+    b = NoisyFloat.draw(4.0, Gaussian, scale=1, rng=1)
     rt = _roundtrip(tmp_path, (a, b))
     assert isinstance(rt, tuple)
     assert len(rt) == 2
@@ -170,18 +170,19 @@ def test_tuple_container_roundtrips_as_tuple(tmp_path):
 # ── file format spot-check ────────────────────────────────────────────────────
 
 def test_saved_file_is_valid_json_with_expected_keys(tmp_path):
-    v = NoisyFloat.draw(1.0, noise.gaussian(0, 1), rng=0)
+    v = NoisyFloat.draw(1.0, Gaussian, scale=1, rng=0)
     p = tmp_path / "data.json"
     save(p, v)
     doc = json.loads(p.read_text())
-    assert doc["version"] == 13
+    assert doc["version"] == 14
     assert "nodes" in doc
     assert "container" in doc
     assert doc["container"]["tag"] == "noisy_float"
-    noise_nodes = [d for d in doc["nodes"].values() if d["tag"] == "noise"]
-    assert len(noise_nodes) == 1
-    assert noise_nodes[0]["law"] == "gaussian"
-    assert list(noise_nodes[0]["params"]) == ["loc", "scale"]
+    ((name, node),) = doc["nodes"].items()
+    assert node == {"tag": "unknown"}
+    ((factor,),) = [g["factors"] for g in doc["groups"]]
+    assert (factor["tag"], factor["unknown"], factor["law"]) == ("likelihood", name, "gaussian")
+    assert list(factor["params"]) == ["loc", "scale"]
 
 
 def _assumed_values():
@@ -199,7 +200,8 @@ def test_groups_are_saved_as_members_and_tagged_factors(tmp_path):
     (group,) = json.loads(p.read_text())["groups"]
     assert set(group) == {"members", "factors"}
     assert len(group["members"]) == 3
-    assert sorted(f["tag"] for f in group["factors"]) == ["linear", "prior", "range"]
+    assert sorted(f["tag"] for f in group["factors"]) == [
+        "likelihood", "likelihood", "likelihood", "linear", "prior", "range"]
 
 
 def test_a_prior_shared_by_many_values_is_saved_once(tmp_path):
@@ -212,9 +214,9 @@ def test_a_prior_shared_by_many_values_is_saved_once(tmp_path):
     doc = json.loads(p.read_text())
     assert len(doc["tables"]) == 1
     loaded = load(p)
-    priors = {id(f.weights_table)
-              for v in loaded for n in v._root.closure() if isinstance(n, NoiseNode)
-              for f in n.group.factors}
+    priors = {id(f.params.weights)
+              for v in loaded for n in noise.random_nodes(v)
+              for f in n.group.priors.values()}
     assert len(priors) == 1
     before, after = (sample_noisy_values(*vs[:5], n=4000, rng=0) for vs in (values, loaded))
     for b, a in zip(before, after):
@@ -239,38 +241,6 @@ def test_truncated_noise_with_a_noisy_parent_survives_roundtrip(tmp_path):
                                                    n=500, rng=0)]
     np.testing.assert_array_equal(orig, loaded)
     assert loaded[1].min() >= 0
-
-
-# ── files of earlier versions ─────────────────────────────────────────────────
-
-@pytest.mark.parametrize("version", [9, 10, 12])
-def test_files_from_before_version_13_still_load(version):
-    # Written by the library as it was then, except that version 9 and 10
-    # files were made from version 12 ones; see `saved_files/README.md`
-    data = pathlib.Path(__file__).parent / "saved_files"
-    a, b, total, x, child, guarded, flag, root = load(data / f"version_{version}.json")
-    draws = [s.draws for s in sample_noisy_values(
-        a, b, total, x, child, guarded, flag, root, n=4000, rng=0)]
-    a, b, total, x, child, guarded, flag, root = draws
-    assert (a + b == total).all()
-    assert a.min() >= 0 and total.mean() == pytest.approx(36, abs=3)
-    assert x.min() >= 0
-    np.testing.assert_allclose(guarded, np.where(x > 1, 2 * x + 0.5, -1))
-    np.testing.assert_array_equal(flag, (x <= 1) | ~(a == b))
-    np.testing.assert_allclose(root, np.sqrt(np.abs(child)) * np.exp(-x) / 3)
-    assert np.corrcoef(x, child)[0, 1] > 0.3
-
-
-def test_files_with_latents_are_refused(tmp_path):
-    p = tmp_path / "v.json"
-    definition = {"tag": "Rational", "p": 1, "q": 1}
-    latent = {"theta": {"tag": "latent", "deps": []}}
-    pinned = {"d": {"tag": "derived", "deps": [], "definition": definition,
-                    "constraints": [definition]}}
-    for nodes in (latent, pinned):
-        p.write_text(json.dumps({"version": 11, "nodes": nodes, "container": {}}))
-        with pytest.raises(ValueError, match="latent variables"):
-            load(p)
 
 
 @pytest.mark.parametrize("change, match", [
@@ -314,7 +284,7 @@ def test_infinite_and_nan_constants_are_saved_as_strict_json(tmp_path):
 
 def test_load_rejects_unknown_version(tmp_path):
     p = tmp_path / "bad.json"
-    p.write_text(json.dumps({"version": 99, "nodes": {}, "container": {}}))
+    p.write_text(json.dumps({"version": 13, "nodes": {}, "container": {}}))
     with pytest.raises(ValueError, match="version"):
         load(p)
 
@@ -322,7 +292,7 @@ def test_load_rejects_unknown_version(tmp_path):
 # ── DataFrame container: plain + noisy columns ────────────────────────────────
 
 def test_table_roundtrips_plain_and_noisy_columns(tmp_path):
-    floats = [NoisyFloat.draw(float(i), noise.gaussian(0, 1), rng=i) for i in range(3)]
+    floats = [NoisyFloat.draw(float(i), Gaussian, scale=1, rng=i) for i in range(3)]
     df = pd.DataFrame({
         "label": ["a", "b", "c"],
         "value": pd.Series(NoisyFloatArray._from_sequence(floats)),
@@ -338,7 +308,7 @@ def test_table_roundtrips_plain_and_noisy_columns(tmp_path):
 
 
 def test_table_missing_values_survive_roundtrip(tmp_path):
-    a = NoisyFloat.draw(5.0, noise.gaussian(0, 1), rng=1)
+    a = NoisyFloat.draw(5.0, Gaussian, scale=1, rng=1)
     df = pd.DataFrame({"value": pd.Series(NoisyFloatArray._from_sequence([a, None]))})
     rt = _roundtrip(tmp_path, df)
     assert rt["value"].isna().tolist() == [False, True]
@@ -369,7 +339,7 @@ def test_table_with_int_and_bool_columns_and_plain_columns(tmp_path):
 
 
 def test_table_column_shares_latent_with_top_level_value(tmp_path):
-    a = NoisyFloat.draw(5.0, noise.gaussian(0, 1), rng=1)
+    a = NoisyFloat.draw(5.0, Gaussian, scale=1, rng=1)
     b = a * 2.0  # shares a's latent/noise node
     df = pd.DataFrame({"value": pd.Series(NoisyFloatArray._from_sequence([b]))})
 
@@ -381,7 +351,7 @@ def test_table_column_shares_latent_with_top_level_value(tmp_path):
 
 
 def test_table_nested_in_tuple_alongside_other_containers(tmp_path):
-    v = NoisyFloat.draw(1.0, noise.gaussian(0, 1), rng=0)
+    v = NoisyFloat.draw(1.0, Gaussian, scale=1, rng=0)
     df = pd.DataFrame({"value": pd.Series(NoisyFloatArray._from_sequence([NoisyFloat.lift(9.0)]))})
     rt = _roundtrip(tmp_path, (v, df))
     assert isinstance(rt, tuple)
@@ -410,7 +380,7 @@ def test_contingency_table_stratified_posterior_survives_roundtrip(tmp_path):
 
 
 def test_contingency_table_nested_in_tuple_alongside_other_containers(tmp_path):
-    v = NoisyFloat.draw(1.0, noise.gaussian(0, 1), rng=0)
+    v = NoisyFloat.draw(1.0, Gaussian, scale=1, rng=0)
     tbl = NoisyContingencyTable([[1, 2], [3, 4]])
     rt = _roundtrip(tmp_path, (v, tbl))
     assert isinstance(rt, tuple)
@@ -483,10 +453,10 @@ class ExponentialSerializer(LawSerializer):
 
 def test_custom_law_with_a_serializer_survives_roundtrip(tmp_path):
     rate = NoisyFloat.gaussian(5, 0.1, obs=5.0)
-    v = NoisyFloat(0.2, NoiseNode(Exponential, rate=rate._root))
+    v = NoisyFloat(0.2, Draw(Exponential, rate=rate._root))
     rt_v, rt_rate = _roundtrip(tmp_path, (v, rate))
-    node, = [x for x in rt_v._root.closure()
-             if isinstance(x, NoiseNode) and x.law is Exponential]
+    node = rt_v._root
+    assert node.law is Exponential
     # the parameter still refers to the loaded rate, not a copy of it
     assert node.params.rate is rt_rate._root
     orig, loaded = (sample_noisy_values(x, n=200, rng=0)[0].draws for x in (v, rt_v))
@@ -495,7 +465,7 @@ def test_custom_law_with_a_serializer_survives_roundtrip(tmp_path):
 
 def test_law_without_its_own_serializer_cannot_be_saved(tmp_path):
     # a registered parent law must not stand in for the subclass
-    v = NoisyFloat(0.2, NoiseNode(UnsavableExponential, rate=5))
+    v = NoisyFloat(0.2, random_source(UnsavableExponential, dict(rate=5)))
     with pytest.raises(TypeError, match="UnsavableExponential"):
         save(tmp_path / "data.json", v)
 

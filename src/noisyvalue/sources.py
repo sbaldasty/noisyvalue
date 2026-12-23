@@ -1,31 +1,32 @@
-"""Finding the random sources under noisy values."""
+"""Finding the random quantities under noisy values."""
 
 from typing import NamedTuple
 
-from .graph import NoiseNode, walk
-from .groups import groups_of, same_source
+from .graph import Draw, Unknown, same_function, walk
+from .groups import groups_of, same_unknown
 
 
 class Sources(NamedTuple):
-    """The noise nodes under some root nodes, by name.
+    """The random nodes under some root nodes, by name: the `unknowns`, and the
+    `draws` made given them, each after those it depends on."""
+    unknowns: dict
+    draws: dict
 
-    - `independent`: those without parents (`deps`). One with a `group` is
-      independent of everything but its group, and must be drawn through it.
-    - `dependent`: those with parents, each after the noise it depends on.
-    """
-    independent: dict
-    dependent: dict
+
+def _same_draw(a, b):
+    return a.law is b.law and (a.low, a.high) == (b.low, b.high) and all(
+        map(same_function, a.params.as_dict().values(), b.params.as_dict().values()))
 
 
 def _register(node, known_nodes):
     known = known_nodes.setdefault(node.name, node)
-    if known is not node and not same_source(known, node):
+    same = same_unknown if isinstance(node, Unknown) else _same_draw
+    if known is not node and not (type(known) is type(node) and same(known, node)):
         raise ValueError(
-            f"Two versions of the random source {node.name} are in use: "
-            f"{known.law.describe(known.params)} and "
-            f"{node.law.describe(node.params)}. This happens when data is read "
-            "again after an assumption was made about it; use the values from "
-            "one read, or `noisyvalue.copy` to keep them apart")
+            f"Two versions of the random source {node.name} are in use. This "
+            "happens when data is read again after an assumption was made about "
+            "it; use the values from one read, or `noisyvalue.copy` to keep them "
+            "apart")
 
 
 def sources_of(roots):
@@ -34,17 +35,16 @@ def sources_of(roots):
     Nodes shared between roots are counted once. Raises `ValueError` if two
     nodes claim one name but describe different distributions.
     """
-    found = {}
+    unknowns, draws = {}, {}
     for node in walk(*roots):
-        if isinstance(node, NoiseNode):
-            _register(node, found)
+        if isinstance(node, Unknown):
+            _register(node, unknowns)
+        elif isinstance(node, Draw):
+            _register(node, draws)
 
     # Members that no root reaches still shape the posterior of those it does
-    everything = dict(found)
-    for group in groups_of(found.values()):
+    everything = dict(unknowns)
+    for group in groups_of(unknowns.values()):
         for node in group.nodes.values():
             _register(node, everything)
-
-    return Sources(
-        independent={name: node for name, node in found.items() if not node.deps},
-        dependent={name: node for name, node in found.items() if node.deps})
+    return Sources(unknowns, draws)

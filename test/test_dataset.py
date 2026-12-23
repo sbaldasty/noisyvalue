@@ -34,8 +34,8 @@ from noisyvalue.dataset import (
 )
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.dataset.solve import build_values
-from noisyvalue.graph import NoiseNode
-from noisyvalue.groups import range_of
+from conftest import random_nodes
+from noisyvalue.factors import Likelihood
 from noisyvalue.laws import DiscreteGaussian
 
 
@@ -275,7 +275,7 @@ def _cells(universe, specs, values, evidence, **kwargs):
 
 
 def _noise(value):
-    nodes = [n for n in value._root.closure() if isinstance(n, NoiseNode)]
+    nodes = random_nodes(value)
     return nodes[0] if nodes else None
 
 
@@ -468,18 +468,14 @@ def test_a_bound_outside_the_sampled_support_is_dropped_as_inert():
                             hi=np.array([[10 ** 9]]))
     _, values = _cells(universe, ("*", "*"), [500], [huge])
     # 0 and 10**9 are both hundreds of sd away, so neither can bind
-    node = _noise(values[0])
-    assert node.law is DiscreteGaussian
-    assert node.group is None
+    (factor,) = _noise(values[0]).group.factors
+    assert type(factor) is Likelihood and factor.law is DiscreteGaussian
 
     tight = BoundedHistogram(marginal_coarsening(universe, {}),
                              hi=np.array([[505]]))
     _, values = _cells(universe, ("*", "*"), [500], [tight])
     node = _noise(values[0])
-    assert node.law is DiscreteGaussian
-    # theta <= 505 becomes a lower bound in eps-space (eps = obs - theta),
-    # as a factor: the law itself stays untruncated
-    assert range_of(node)[0] != -np.inf
+    assert node.group.range(node.name) == (-np.inf, 505)
     assert sample_noisy_values(values[0], n=400, rng=1)[0].draws.max() <= 505
 
 
@@ -537,6 +533,34 @@ def test_laplace_dropping_an_inert_bound_leaves_the_posterior_unchanged():
 
     assert np.array_equal(sample_noisy_values(plain, n=500, rng=4)[0].draws,
                           sample_noisy_values(bounded, n=500, rng=4)[0].draws)
+
+
+def test_a_pair_with_a_known_sum_is_one_unknown_measured_twice():
+    variance, total = 9.0, 25
+    a, b = DiscreteGaussianFamily().pair(10, 20, variance, total, (0, 0), (np.inf, np.inf))
+    x, y = (s.draws for s in sample_noisy_values(a, b, n=50_000, rng=0))
+    assert np.all(x + y == total) and len(random_nodes(a)) == 1
+    k = np.arange(0, total + 1)
+    w = np.exp(-((k - 10) ** 2 + (total - k - 20) ** 2) / (2 * variance))
+    np.testing.assert_allclose(
+        np.bincount(x, minlength=len(k)) / len(x), w / w.sum(), atol=0.01)
+
+
+@pytest.mark.parametrize("family, scale", [
+    (DiscreteGaussianFamily(), 8.0), (DiscreteLaplaceFamily(), 5.0)])
+def test_a_suppressed_cell_matches_a_direct_computation(family, scale):
+    variance = scale ** 2 if family.name == "discrete gaussian" else (
+        family.variance_from_scale(scale))
+    cell = family.suppressed(30, variance)
+    truth, noise = np.arange(0, 150), np.arange(-400, 401)
+    pmf = np.exp(family.law_cls.log_density(noise, 0, scale))
+    pmf /= pmf.sum()
+    w = np.array([pmf[noise + t < 30].sum() for t in truth])
+    w /= w.sum()
+    draws = sample_noisy_values(cell, n=100_000, rng=0)[0].draws
+    np.testing.assert_allclose(
+        np.bincount(draws, minlength=150)[:150] / len(draws), w, atol=0.004)
+    assert int(cell) == np.searchsorted(np.cumsum(w), 0.5)
 
 
 def test_laplace_family_has_no_pair_closed_form():

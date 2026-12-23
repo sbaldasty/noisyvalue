@@ -1,20 +1,51 @@
 # Factors
 
-What noisyvalue knows about the random sources behind noisy values is a
-product of *factors*. A factor is a nonnegative function of one or more
-sources; the belief about all of them is every factor multiplied together,
-rescaled to total 1.
+The true values behind noisy values are *unknowns*. What noisyvalue knows about
+them is a product of *factors*. A factor is a nonnegative function of one or
+more unknowns; the belief about all of them is every factor multiplied
+together, rescaled to total 1.
 
 | Factor | Says | Added by |
 |---|---|---|
-| a noise node's own law | how the released number was noised (the likelihood) | `observe` |
+| `Likelihood` | a noisy measurement of a true value | `observe` |
+| `Suppressed` | a noisy measurement was withheld for being small | absent Wikimedia rows |
 | `Range` | a true value lies in a range | `assume_between` |
-| `Prior` | how common each true value is | `assume_prior`, `assume_alike` |
+| `Prior` | how common each true value is | `assume_prior`, `assume_alike`, and constructors such as `NoisyInt.binomial(10, 0.5)` |
 | `Linear` | a signed sum of true values lies in a range | `assume_sum`, `assume_sums`, `assume_equal` |
 
 A flat prior is no factor at all. Computations such as `a - b` or
 `noisy_max(a, b)` are not factors either: they are evaluated on draws of the
-sources, and may be negative or anything else.
+unknowns, and may be negative or anything else.
+
+Several measurements of one unknown are simply several factors. For example, if
+`a + b` is known to be 25, a measurement of `b` as 20 is also a measurement of
+`a` as 5, so the two together are one unknown measured twice.
+
+## Evidence, and randomness that comes after
+
+A number drawn from a law whose parameters are themselves noisy, such as
+`NoisyInt.binomial(count, 0.3)` or `NoisyFloat.gaussian(mean, 1)` with a noisy
+`count` or `mean`, is not an unknown but a *draw*. With unknowns `x`, draws `z`
+and results `y`, the model is
+
+- `p(x)` proportional to the product of all factors
+- `z` drawn from its law given `x`, one draw after another
+- `y = f(x, z)`, computed
+
+Nothing is observed about `z`, so it says nothing about `x`: summed over all `z`,
+its probabilities are 1. The unknowns can therefore be solved for first, and on
+their own.
+
+This is why the limits of a draw are not a `Range`. In
+`child = NoisyFloat.gaussian(parent, 1, low=0)` the limit describes how `child`
+is generated, whatever `parent` is, and `parent` keeps its distribution. *Learning*
+that an unrestricted `child` is at least 0 would make larger values of `parent`
+more likely. Such evidence about a draw is not supported: `assume_between` and
+the others refuse it.
+
+The one other use of draws is a measurement whose noise has a noisy scale. With
+a flat prior on the true value, the measurement says nothing about the scale, so
+the noise can be drawn, and the true value is the measurement minus that.
 
 ## Values have factors, not distributions
 
@@ -56,16 +87,16 @@ of the time with flat priors and 92% with a learned prior.
 
 ## How factors are solved
 
-A `Group` holds the sources that factors tie together, and the factors. Its
-`Linear` factors must form a tree: following them from source to source never
+A `Group` holds the unknowns that factors tie together, and the factors. Its
+`Linear` factors must form a tree: following them from unknown to unknown never
 leads back to the start. On a tree the posterior is exact, by message passing:
-each source's own law and one-source factors make a table of probabilities, and
+the factors of each unknown alone make a table of probabilities, and
 the tables are combined along the sums. An assumption that would close a loop,
 such as the row *and* column totals of one table, is refused.
 
-A source whose only factors are ranges is drawn from its own law, truncated to
-them, exactly as before factors existed. That keeps the common case fast, and
-works for continuous laws too. Priors and sums need integer-valued noise.
+An unknown with a single measurement or prior, and perhaps a range, is drawn from
+that law directly, truncated to the range. That keeps the common case fast, and
+works for continuous laws too. Assumed priors and sums need integer-valued noise.
 
 Every assumption is checked before it is made: one that closes a loop or
 contradicts what is known raises an error and changes nothing. A value takes

@@ -4,7 +4,7 @@ from . import util
 from .consolidate import consolidate
 from .core import NoisyValue
 from .expressions import Evaluation
-from .groups import solve_sources
+from .groups import solve_unknowns
 from .sources import sources_of
 
 
@@ -36,7 +36,7 @@ def noisy_value_sampler(*vals):
 def sample_noisy_values(*vals, n=1000, rng=None):
     """Jointly sample one or more noisy values.
 
-    Shared random sources are sampled once per draw, then reused across all requested values to preserve dependencies.
+    Shared unknowns and draws are sampled once per draw, then reused across all requested values to preserve dependencies.
     """
     sampler = noisy_value_sampler(*vals)
     return sampler.sample(n=n, rng=rng)
@@ -46,11 +46,10 @@ class NoisyValueSampler:
     def __init__(self, vals):
         self._vals = tuple(vals)
         roots = [v._root for v in self._vals]
-        # Noise without parents is drawn first, through its solved forms (see
-        # `groups.solve_sources`).  Then every other node is evaluated for all
-        # draws at once, after the ones it depends on, noise with parents
-        # included.
-        self._sources = solve_sources(sources_of(roots).independent.values())
+        # The unknowns are drawn first, from their joint posterior.  Then every
+        # other node is evaluated for all draws at once, after the ones it
+        # depends on, `Draw` nodes included.
+        self._unknowns = solve_unknowns(sources_of(roots).unknowns.values())
         self._evaluation = Evaluation(roots)
 
     def sample(self, n=1000, rng=None):
@@ -61,8 +60,8 @@ class NoisyValueSampler:
             return tuple(SampleBatch(np.array([], dtype=dtype)) for dtype in dtypes)
 
         draws = {}
-        for source in self._sources:
-            draws.update(source.draw(rng, n))
+        for solved in self._unknowns:
+            draws.update(solved.draw(rng, n))
         return tuple(
             SampleBatch(_cast_draws(np.broadcast_to(values, (n,)), dtype))
             for values, dtype in zip(self._evaluation.run(draws, rng, n), dtypes))

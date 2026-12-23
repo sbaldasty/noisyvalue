@@ -1,4 +1,4 @@
-"""Merging sums of Gaussian noise into fewer random sources."""
+"""Merging sums of independent Gaussian unknowns into fewer."""
 
 import math
 from collections import Counter
@@ -6,17 +6,18 @@ from collections import Counter
 from . import util
 from .core import NoisyValue
 from .expressions import linear_args
-from .graph import NoiseNode, Operation, operate, walk
+from .graph import Draw, Operation, Unknown, operate, walk
+from .groups import random_source
 from .laws import Gaussian
 
 
 def consolidate(*values):
     """Return copies of values backed by a simplified noise graph.
 
-    Independent Gaussian sources that only ever appear together, in one
+    Independent Gaussian unknowns that only ever appear together, in one
     linear combination, are merged into a single one. The returned values
     have the same observations and the same joint distribution, but one that
-    changed no longer shares the merged sources with the original.
+    changed no longer shares the merged unknowns with the original.
     """
     values = util.as_nonempty_tuple(values, NoisyValue)
     roots = [v._root for v in values]
@@ -24,15 +25,19 @@ def consolidate(*values):
 
     uses = Counter(id(dep) for node in nodes for dep in node.deps)
     uses.update(map(id, roots))
-    noise = [node for node in nodes if isinstance(node, NoiseNode)]
-    named = Counter(node.name for node in noise)
-    # What parameters refer to stays as it is, since noise nodes do
-    fixed = {id(node) for node in walk(*(dep for node in noise for dep in node.deps))}
+    named = Counter(node.name for node in nodes if isinstance(node, Unknown))
+    # What the draws depend on stays as it is, since they do
+    fixed = {id(node) for node in walk(
+        *(dep for node in nodes if isinstance(node, Draw) for dep in node.deps))}
 
-    def mergeable(node):
-        return (isinstance(node, NoiseNode) and node.law is Gaussian and not node.deps
-                and node.group is None and uses[id(node)] == 1 and named[node.name] == 1
-                and id(node) not in fixed)
+    def gaussian(node):
+        """The factor of an unknown that can be merged, or None."""
+        if (isinstance(node, Unknown) and uses[id(node)] == 1 and named[node.name] == 1
+                and id(node) not in fixed and not node.group.ranges):
+            factor = node.group.only_law
+            if factor is not None and factor.law is Gaussian:
+                return factor
+        return None
 
     # Linear operations that are only part of one larger linear operation
     inner = {
@@ -46,14 +51,14 @@ def consolidate(*values):
             terms = []
             if id(node) not in inner and linear_args(node) is not None:
                 terms = _terms(node, inner)
-            gaussians = [(c, term) for c, term in terms if mergeable(term) and c != 0]
+            gaussians = [(float(c), gaussian(term)) for c, term in terms if c != 0]
+            gaussians = [(c, factor) for c, factor in gaussians if factor is not None]
             if len(gaussians) > 1:
-                merged = NoiseNode(
-                    Gaussian,
-                    loc=sum(float(c) * term.params.loc for c, term in gaussians),
+                merged = random_source(Gaussian, dict(
+                    loc=sum(c * factor.center for c, factor in gaussians),
                     scale=math.sqrt(sum(
-                        (float(c) * term.params.scale) ** 2 for c, term in gaussians)))
-                taken = {id(term) for _, term in gaussians}
+                        (c * factor.params.scale) ** 2 for c, factor in gaussians))))
+                taken = {id(term) for c, term in terms if c != 0 and gaussian(term) is not None}
                 new = operate("add", merged, *(
                     rewritten[id(term)] if c == 1
                     else operate("multiply", c, rewritten[id(term)])

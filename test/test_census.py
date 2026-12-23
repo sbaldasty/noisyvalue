@@ -20,16 +20,14 @@ from noisyvalue import census
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.dataset import BoundOnly, GeographyUnavailable
-from noisyvalue.graph import NoiseNode
-from noisyvalue.groups import range_of
+from conftest import random_nodes
 from noisyvalue.laws import DiscreteGaussian
 
 
 def _only_noise(value):
     """The single noise node behind a cell's posterior."""
-    nodes = [n for n in value._root.closure() if isinstance(n, NoiseNode)]
-    assert len(nodes) == 1
-    return nodes[0]
+    (node,) = random_nodes(value)
+    return node
 
 
 def _write(path, frame):
@@ -210,18 +208,14 @@ def test_hhgq_lower_bounds_do_not_reach_a_sliced_category(pl94_root):
 
     whole = view.query("hhgq")
     node = _only_noise(whole[whole["hhgq"] == "correctional"]["value"].array[0])
-    # the cell *is* the category total, so its lower bound of 5 binds; in
-    # eps space that is a ceiling of obs - 5 = -2
-    # (a factor of the noise; its law, the likelihood, is not truncated)
-    assert node.law is DiscreteGaussian
-    assert float(range_of(node)[1]) == -2
+    # the cell *is* the category total, so its lower bound of 5 binds
+    assert node.group.range(node.name) == (5, np.inf)
 
     # the detailed query slices the category by age, ethnicity and race, and a
     # slice is not bounded below by what the whole category must hold
     detailed = view.query("detailed")
     sliced_node = _only_noise(detailed[detailed["hhgq"] == "correctional"]["value"].array[0])
-    assert sliced_node.law is DiscreteGaussian
-    assert sliced_node.group is None
+    assert not sliced_node.group.ranges
 
 
 def test_nonnegativity_can_be_declined(pl94_root):
@@ -560,8 +554,7 @@ def test_truncated_discrete_gaussian_window_far_from_loc():
 
 
 def test_observe_posterior_centers_on_observation():
-    node = NoiseNode(DiscreteGaussian, loc=0, scale=3)
-    value = NoisyInt.observe(100, node)
+    value = NoisyInt.observe(100, DiscreteGaussian, scale=3)
     batch = sample_noisy_values(value, n=4000, rng=11)[0]
     assert int(value) == 100
     assert abs(batch.mean() - 100) < 0.5

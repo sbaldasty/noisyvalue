@@ -3,18 +3,17 @@ import numpy as np
 import pytest
 import scipy.stats
 
-from noisyvalue.groups import range_of
 import conftest as noise
 
 from numpy.random import default_rng
-from conftest import value_of
+from conftest import random_nodes, value_of
 from noisyvalue.core import NoisyBool
 from noisyvalue.core import NoisyFloat
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.sources import sources_of
 from noisyvalue.graph import Constant, Operation
-from noisyvalue.graph import NoiseNode
+from noisyvalue.graph import Draw, Unknown
 from noisyvalue.laws import DiscreteGaussian
 from noisyvalue.laws import DiscreteLaplace
 from noisyvalue.laws import Gaussian
@@ -140,7 +139,7 @@ def test_noisyint_binomial_explicit_obs_replaces_resample_pattern():
 
     assert isinstance(resampled, NoisyInt)
     assert int(resampled) == 5
-    assert any(isinstance(node, NoiseNode) for node in resampled._root.closure())
+    assert random_nodes(resampled)
 
     draws = sample_noisy_values(resampled, n=128, rng=123)[0].draws
     assert draws.dtype == int
@@ -178,18 +177,9 @@ def test_draw_obs():
     '''
     The observed value of a NoisyFloat is its true value plus noise.
     '''
-    noise_source = noise.gaussian(loc=0, scale=1)
-    noisy_float = NoisyFloat.draw(5.0, noise_source, rng=_rng_factory())
+    noisy_float = NoisyFloat.draw(5.0, Gaussian, scale=1, rng=_rng_factory())
     expected_noise = _rng_factory().normal(loc=0, scale=1)
     assert float(noisy_float) == expected_noise + 5.0
-
-
-def test_draw_uses_root_node():
-    noise_source = noise.gaussian(loc=0, scale=1)
-    noisy_float = NoisyFloat.draw(5.0, noise_source, rng=_rng_factory())
-
-    assert isinstance(noisy_float._root, Operation)
-    assert noise_source in noisy_float._root.closure()
 
 
 # ── NoisyFloat.gaussian ────────────────────────────────────────────────────────
@@ -201,10 +191,10 @@ def test_noisyfloat_gaussian_returns_noisyfloat_with_float_obs():
     assert isinstance(x._obs, float)
 
 
-def test_noisyfloat_gaussian_root_is_noise_node():
+def test_noisyfloat_gaussian_root_is_unknown():
     x = NoisyFloat.gaussian(0, 1, rng=42)
 
-    assert isinstance(x._root, NoiseNode)
+    assert isinstance(x._root, Unknown)
 
 
 def test_noisyfloat_gaussian_explicit_obs_is_used():
@@ -217,11 +207,10 @@ def test_noisyfloat_gaussian_same_rng_gives_same_obs():
     assert NoisyFloat.gaussian(0, 1, rng=42)._obs == NoisyFloat.gaussian(0, 1, rng=42)._obs
 
 
-def test_noisyfloat_gaussian_plain_params_yield_independent_noise_node():
+def test_noisyfloat_gaussian_plain_params_yield_an_unknown():
     x = NoisyFloat.gaussian(3, 2, rng=42)
 
-    noise_nodes = [n for n in x._root.closure() if isinstance(n, NoiseNode)]
-    assert all(len(n.deps) == 0 for n in noise_nodes)
+    assert [type(n) for n in random_nodes(x)] == [Unknown]
 
 
 def test_noisyfloat_gaussian_samples_from_correct_distribution():
@@ -235,8 +224,8 @@ def test_noisyfloat_gaussian_samples_from_correct_distribution():
 def test_noisyfloat_gaussian_unbounded_by_default():
     x = NoisyFloat.gaussian(3.0, 2.0, rng=42)
 
-    assert range_of(x._root) == (-np.inf, np.inf)
-    assert x._root.group is None
+    assert x._root.group.range(x._root.name) == (-np.inf, np.inf)
+    assert not x._root.group.ranges
 
 
 def test_noisyfloat_gaussian_truncated_samples_stay_within_bounds():
@@ -285,8 +274,8 @@ def test_noisyfloat_laplace_samples_from_correct_distribution():
 def test_noisyfloat_laplace_unbounded_by_default():
     x = NoisyFloat.laplace(3.0, 2.0, rng=42)
 
-    assert range_of(x._root) == (-np.inf, np.inf)
-    assert x._root.group is None
+    assert x._root.group.range(x._root.name) == (-np.inf, np.inf)
+    assert not x._root.group.ranges
 
 
 def test_noisyfloat_laplace_truncated_samples_stay_within_bounds():
@@ -299,8 +288,7 @@ def test_noisyfloat_laplace_truncated_samples_stay_within_bounds():
 
 def test_noisyfloat_laplace_truncated_quantile_stays_within_bounds():
     x = NoisyFloat.laplace(3.0, 2.0, low=1.0, high=5.0, obs=3.0)
-    q = x._root.law.quantile(
-        x._root.params, np.array([0.0, 0.1, 0.5, 0.9, 1.0]), *range_of(x._root))
+    q = x._root.group.only_law.quantile(np.array([0.0, 0.1, 0.5, 0.9, 1.0]), 1.0, 5.0)
 
     assert np.all(q >= 1.0) and np.all(q <= 5.0)
     assert q[0] == pytest.approx(1.0)
@@ -342,10 +330,10 @@ def test_noisyint_binomial_returns_noisyint_with_int_obs():
     assert isinstance(k._obs, int)
 
 
-def test_noisyint_binomial_root_is_noise_node():
+def test_noisyint_binomial_root_is_unknown():
     k = NoisyInt.binomial(10, 0.3, rng=42)
 
-    assert isinstance(k._root, NoiseNode)
+    assert isinstance(k._root, Unknown)
 
 
 def test_noisyint_binomial_explicit_obs_is_used():
@@ -358,11 +346,10 @@ def test_noisyint_binomial_same_rng_gives_same_obs():
     assert NoisyInt.binomial(10, 0.3, rng=42)._obs == NoisyInt.binomial(10, 0.3, rng=42)._obs
 
 
-def test_noisyint_binomial_plain_params_yield_independent_noise_node():
+def test_noisyint_binomial_plain_params_yield_an_unknown():
     k = NoisyInt.binomial(10, 0.3, rng=42)
 
-    noise_nodes = [n for n in k._root.closure() if isinstance(n, NoiseNode)]
-    assert all(len(n.deps) == 0 for n in noise_nodes)
+    assert [type(n) for n in random_nodes(k)] == [Unknown]
 
 
 def test_noisyint_binomial_samples_from_correct_distribution():
@@ -397,10 +384,10 @@ def test_noisyint_discrete_gaussian_returns_noisyint_with_int_obs():
     assert isinstance(k._obs, int)
 
 
-def test_noisyint_discrete_gaussian_root_is_noise_node():
+def test_noisyint_discrete_gaussian_prior_is_its_law():
     k = NoisyInt.discrete_gaussian(10, rng=42)
 
-    assert k._root.law is DiscreteGaussian
+    assert k._root.group.only_law.law is DiscreteGaussian
 
 
 def test_noisyint_discrete_gaussian_explicit_obs_is_used():
@@ -413,11 +400,10 @@ def test_noisyint_discrete_gaussian_same_rng_gives_same_obs():
     assert NoisyInt.discrete_gaussian(10, rng=42)._obs == NoisyInt.discrete_gaussian(10, rng=42)._obs
 
 
-def test_noisyint_discrete_gaussian_plain_scale_yields_independent_noise_node():
+def test_noisyint_discrete_gaussian_plain_scale_yields_an_unknown():
     k = NoisyInt.discrete_gaussian(10, rng=42)
 
-    noise_nodes = [n for n in k._root.closure() if isinstance(n, NoiseNode)]
-    assert all(len(n.deps) == 0 for n in noise_nodes)
+    assert [type(n) for n in random_nodes(k)] == [Unknown]
 
 
 def test_noisyint_discrete_gaussian_samples_are_integers():
@@ -453,10 +439,10 @@ def test_noisyint_discrete_laplace_returns_noisyint_with_int_obs():
     assert isinstance(k._obs, int)
 
 
-def test_noisyint_discrete_laplace_root_is_noise_node():
+def test_noisyint_discrete_laplace_prior_is_its_law():
     k = NoisyInt.discrete_laplace(10, rng=42)
 
-    assert k._root.law is DiscreteLaplace
+    assert k._root.group.only_law.law is DiscreteLaplace
 
 
 def test_noisyint_discrete_laplace_same_rng_gives_same_obs():
@@ -504,7 +490,7 @@ def test_mixing_noisy_types_in_one_expression_keeps_every_operand_noisy():
     for part in parts[1:]:
         total = total + part
 
-    assert len(sources_of([total._root]).independent) == len(parts)
+    assert len(sources_of([total._root]).unknowns) == len(parts)
 
     batches = sample_noisy_values(total, *parts, n=300, rng=4)
     assert np.array_equal(batches[0].draws, sum(b.draws for b in batches[1:]))
@@ -516,7 +502,7 @@ def test_a_noisy_float_times_a_noisy_int_keeps_both_posteriors():
     count = NoisyInt.discrete_gaussian(5, obs=100)
     product = scale * count
 
-    assert len(sources_of([product._root]).independent) == 2
+    assert len(sources_of([product._root]).unknowns) == 2
     a, b, c = sample_noisy_values(product, scale, count, n=300, rng=6)
     assert np.allclose(a.draws, b.draws * c.draws)
 
@@ -545,7 +531,7 @@ def test_noisy_max_combines_noisy_value_metadata():
 
     assert isinstance(out, NoisyFloat)
     assert float(out) == 2.0
-    assert list(sources_of([out._root]).independent.values()) == [eps_node]
+    assert list(sources_of([out._root]).unknowns.values()) == [eps_node]
     draws = sample_noisy_values(a, b, out, n=200, rng=0)
     assert np.allclose(draws[2].draws, np.maximum(draws[0].draws, draws[1].draws))
 
@@ -731,6 +717,30 @@ def test_observe_accepts_a_noisy_scale():
     assert float(NoisyFloat.draw(10.0, Gaussian, scale=scale, rng=0)) != 10.0
 
 
+def test_an_observed_value_is_an_unknown_with_one_measurement():
+    x = NoisyFloat.observe(10.0, Gaussian, scale=2)
+    assert isinstance(x._root, Unknown)
+    (factor,) = x._root.group.factors
+    assert (factor.obs, factor.law, factor.params.scale) == (10.0, Gaussian, 2)
+
+
+def test_only_a_noisy_parameter_makes_a_draw():
+    scale = NoisyFloat.gaussian(3, 1, low=1, obs=3.0)
+    x = NoisyFloat.observe(10.0, Gaussian, scale=scale)
+    assert [type(n) for n in random_nodes(x)] == [Unknown, Draw]
+    fixed = NoisyFloat.observe(10.0, Gaussian, scale=NoisyFloat.lift(3))
+    assert [type(n) for n in random_nodes(fixed)] == [Unknown]
+    with pytest.raises(NotImplementedError, match="other noisy values"):
+        nv.assume_between(x, 0)
+
+
+def test_whole_number_noise_around_a_fraction():
+    x = NoisyFloat.observe(10.25, DiscreteGaussian, scale=2)
+    nv.assume_between(x, 8, 12)
+    draws = sample_noisy_values(x, n=2000, rng=0)[0].draws
+    assert set(draws.tolist()) == {8.25, 9.25, 10.25, 11.25}
+
+
 def test_truncated_noise_with_a_noisy_parent_is_truncated_given_it():
     # the range restricts the child draw by draw; it says nothing about the parent
     parent = NoisyFloat.gaussian(0, 1, obs=0.0)
@@ -761,7 +771,7 @@ def test_draw_forwards_noise_parameters_and_seed():
     (lambda: NoisyFloat.observe(72, "gaussian", scale=3), TypeError),
     (lambda: NoisyFloat.observe(72, Gaussian), TypeError),
     (lambda: NoisyFloat.observe(72, Gaussian, sigma=3), TypeError),
-    (lambda: NoisyFloat.observe(72, noise.gaussian(0, 1), scale=3), TypeError),
+    (lambda: NoisyFloat.observe(72, noise.gaussian(0, 1)), TypeError),
 ])
 def test_observe_and_draw_refuse_bad_noise(call, error):
     with pytest.raises(error):

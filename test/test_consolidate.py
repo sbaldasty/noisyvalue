@@ -1,10 +1,10 @@
 import numpy as np
-import conftest as noise
+from conftest import random_nodes
 
 from noisyvalue.consolidate import consolidate
 from noisyvalue.core import NoisyFloat
 from noisyvalue.core import NoisyInt
-from noisyvalue.graph import NoiseNode
+from noisyvalue.laws import Gaussian
 from noisyvalue.sample import sample_noisy_values
 
 
@@ -12,11 +12,11 @@ from noisyvalue.sample import sample_noisy_values
 
 
 def _draw(true_val, scale=1):
-    return NoisyFloat.draw(true_val, noise.gaussian(0, scale))
+    return NoisyFloat.draw(true_val, Gaussian, scale=scale)
 
 
 def _noise_node_count(value):
-    return sum(1 for node in value._root.closure() if isinstance(node, NoiseNode))
+    return len(random_nodes(value))
 
 
 def test_consolidate_combines_two_normals_into_one_node():
@@ -111,3 +111,18 @@ def test_consolidate_does_not_combine_bounded_gaussian_nodes():
     z = x + y
     (z_cons,) = consolidate(z)
     assert _noise_node_count(z_cons) == 2
+
+
+def test_consolidate_leaves_alone_what_a_draw_depends_on():
+    x, y = _draw(1.0), _draw(2.0)
+    child = NoisyFloat.gaussian(x + y, 1, obs=3.0)
+    (out,) = consolidate(child)
+    assert out._root is child._root
+
+
+def test_consolidate_leaves_assumed_values_alone():
+    import noisyvalue as nv
+    x, y = _draw(1.0), _draw(2.0)
+    nv.assume_between(x, 0)
+    (out,) = consolidate(x + y)
+    assert _noise_node_count(out) == 2
