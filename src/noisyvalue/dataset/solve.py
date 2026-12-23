@@ -30,8 +30,9 @@ import numpy as np
 from ..assume import assume_sum
 from ..core import NoisyInt
 from ..graph import Constant, operate
-from ..groups import Table, observed, suppressed
+from ..groups import observed, suppressed
 from ..laws import DiscreteGaussian, DiscreteLaplace
+from ..messages import belief
 from .evidence import BoundedHistogram, ExactHistogram, ZeroRegion
 
 
@@ -157,8 +158,8 @@ class LatticeFamily(NoiseFamily):
         node = suppressed(
             int(threshold) - 1, self.law_cls, dict(loc=0, scale=scale),
             low=int(lo), high=math.inf if hi is None else int(hi), name=name)
-        belief = node.group.belief(Table, node.name)
-        median = belief.start + np.searchsorted(np.cumsum(belief.weights), 0.5)
+        table = belief(node.group, node.name)
+        median = table.start + np.searchsorted(np.cumsum(table.weights), 0.5)
         return NoisyInt(int(median), node)
 
 

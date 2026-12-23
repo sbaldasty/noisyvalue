@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+import scipy.integrate
 import scipy.stats
 
 
@@ -134,6 +135,11 @@ class Law:
         raise NotImplementedError(f"{cls.__name__} has no quantile method, so it cannot be plotted")
 
     @classmethod
+    def moments(cls, params, low=-np.inf, high=np.inf):
+        """The mean and variance, restricted to `[low, high]`."""
+        raise NotImplementedError
+
+    @classmethod
     def support(cls, params):
         """The smallest and largest possible value."""
         return -np.inf, np.inf
@@ -177,6 +183,14 @@ class Gaussian(Law):
         b = np.inf if high == np.inf else (high - params.loc) / params.scale
         return scipy.stats.truncnorm.ppf(u, a, b, loc=params.loc, scale=params.scale)
 
+    @classmethod
+    def moments(cls, params, low=-np.inf, high=np.inf):
+        params = params.map(float)
+        a, b = (low - params.loc) / params.scale, (high - params.loc) / params.scale
+        mean, variance = scipy.stats.truncnorm.stats(
+            a, b, loc=params.loc, scale=params.scale, moments="mv")
+        return float(mean), float(variance)
+
 
 class Laplace(Law):
     """A Laplace.  Truncated sampling and quantiles go through the
@@ -216,6 +230,24 @@ class Laplace(Law):
         u = np.asarray(u, dtype=float)
         v = lo_cdf + u * (hi_cdf - lo_cdf)
         return cls._ppf(v, params.loc, params.scale)
+
+    @classmethod
+    def moments(cls, params, low=-np.inf, high=np.inf):
+        params = params.map(float)
+        a, b = (low - params.loc) / params.scale, (high - params.loc) / params.scale
+        peak = min(max(0.0, a), b)
+        # Nothing is left 60 scales from the likeliest point
+        sides = (max(a, peak - 60), peak), (peak, min(b, peak + 60))
+
+        def integral(f):
+            return sum(scipy.integrate.quad(
+                lambda z: f(z) * np.exp(abs(peak) - abs(z)), *side, limit=200)[0]
+                for side in sides)
+
+        total = integral(lambda z: 1.0)
+        mean = integral(lambda z: z) / total
+        variance = integral(lambda z: (z - mean) ** 2) / total
+        return params.loc + params.scale * mean, params.scale ** 2 * variance
 
 
 class TabulatedLattice(Law):
@@ -285,6 +317,13 @@ class TabulatedLattice(Law):
         idx = np.minimum(np.searchsorted(cdf, u), len(k) - 1)
         values = k[idx].astype(float)
         return values if values.ndim else float(values)
+
+    @classmethod
+    def moments(cls, params, low=-np.inf, high=np.inf):
+        k, pmf = cls.tabulate(params, low, high)
+        pmf = pmf / pmf.sum()
+        mean = pmf @ k
+        return float(mean), float(pmf @ (k - mean) ** 2)
 
 
 class Binomial(TabulatedLattice):
@@ -371,10 +410,10 @@ class DiscreteGaussian(LocationScaleLattice):
 
     @classmethod
     def log_cdf(cls, params, x):
-        # continuous-Gaussian approximation with continuity correction;
-        # exact to ~1e-3 at the scales any release uses
-        x = np.asarray(x, dtype=float) - params.loc
-        return scipy.stats.norm.logcdf((x + 0.5) / params.scale)
+        k, pmf = cls.tabulate(params)
+        below = np.concatenate([[0.0], np.cumsum(pmf)])
+        with np.errstate(divide="ignore"):
+            return np.log(below[np.searchsorted(k, x, side="right")])
 
 
 class DiscreteLaplace(LocationScaleLattice):

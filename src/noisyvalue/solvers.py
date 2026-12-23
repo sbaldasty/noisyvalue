@@ -1,0 +1,426 @@
+"""Solving for unknowns: from factors to a distribution to draw from.
+
+`solve` picks a solver for one group of unknowns.  Every `Solver` first says
+whether it can handle a group (`refusal`), and turns one into a `Solution`:
+
+- `DirectSolver`: one unknown with a single law, drawn from it
+- `GaussianSolver`: Gaussian unknowns tied by exact sums, by linear algebra
+- `TreeSolver`: whole numbers tied by sums that nest like a tree, by adding up
+  tables of probabilities
+
+They are tried in that order, and the first that accepts is used.  All of them
+are exact, up to rounding and to the far tails that tables of probabilities
+leave out (6 standard deviations for discrete Gaussian noise, and 30 scales for
+discrete Laplace noise).  If none accepts, that is an error which gives their
+reasons: nothing falls back on an approximation by itself.  To support more
+cases, add a solver to `SOLVERS`.
+"""
+
+import math
+from typing import NamedTuple
+
+import numpy as np
+import scipy.sparse
+import scipy.special
+
+from .factors import Linear
+from .laws import Gaussian
+from .messages import Contradiction, Table, belief, has_table
+
+
+class Solver:
+    """A way to solve for some groups.  Never instantiated."""
+
+    name = None
+
+    @classmethod
+    def refusal(cls, group):
+        """Why this solver cannot handle `group`, or None if it can."""
+        raise NotImplementedError
+
+    @classmethod
+    def solve(cls, group, wanted):
+        """The `Solution` for the members `wanted`, a nonempty list of names.
+        Raises `Contradiction` if the factors cannot all hold."""
+        raise NotImplementedError
+
+
+class Solution:
+    """The joint posterior of the wanted members of a group.
+
+    `solver` names what found it.  `dims` is how many independent uniforms it
+    takes to give every wanted member a value (`transform`).  `moments` are the
+    mean and variance of a member if it was the only one wanted.
+    """
+
+    solver = None
+
+    def draw(self, rng, n):
+        """`n` joint draws, as a dict of float arrays by name."""
+        raise NotImplementedError
+
+    def transform(self, u):
+        """Values by name, for uniforms `u` of shape `(dims, n)`.  A quadrature
+        grid over the unit cube serves as well as random numbers."""
+        raise NotImplementedError
+
+
+def solve(group, wanted=None):
+    """The posterior of the members `wanted`, by name (default all), from the
+    first solver that accepts the group.
+
+    Raises `NotImplementedError` if none does, and `Contradiction` if the
+    factors cannot all hold.
+    """
+    wanted = list(group.nodes if wanted is None else wanted)
+    reasons = []
+    for solver in SOLVERS:
+        reason = solver.refusal(group)
+        if reason is None:
+            return solver.solve(group, wanted)
+        reasons.append(f"\n- {solver.name}: {reason}")
+    raise NotImplementedError(
+        "No solver can combine what is known about these values." + "".join(reasons))
+
+
+# ── one law ──────────────────────────────────────────────────────────────────
+
+class DirectSolver(Solver):
+    """Draws a single unknown from its only `Prior` or `Likelihood`, restricted
+    to its range.  That works for every law."""
+
+    name = "direct"
+
+    @classmethod
+    def refusal(cls, group):
+        if group.only_law is None:
+            return "it takes a single value about which one thing is known, besides a range"
+        return None
+
+    @classmethod
+    def solve(cls, group, wanted):
+        return DirectSolution(group.only_law, *group.range(group.only_law.name))
+
+
+class DirectSolution(Solution):
+    solver = "direct"
+    dims = 1
+
+    def __init__(self, factor, low, high):
+        self._factor = factor
+        self._low, self._high = float(low), float(high)
+
+    @property
+    def moments(self):
+        return self._factor.moments(self._low, self._high)
+
+    def draw(self, rng, n):
+        return {self._factor.name: self._factor.sample(rng, (n,), self._low, self._high)}
+
+    def transform(self, u):
+        # A quadrature grid repeats each uniform many times
+        unique, position = np.unique(u[0], return_inverse=True)
+        values = np.asarray(
+            self._factor.quantile(unique, self._low, self._high), dtype=float)
+        return {self._factor.name: values.reshape(-1)[position]}
+
+
+# ── linear algebra ───────────────────────────────────────────────────────────
+
+class GaussianSolver(Solver):
+    """Gaussian unknowns of which some signed sums are known exactly.
+
+    Before the sums the unknowns are independent and Gaussian, and knowing the
+    sums keeps them jointly Gaussian.  The sums may overlap in any way.
+    """
+
+    name = "gaussian"
+
+    @classmethod
+    def refusal(cls, group):
+        laws = {factor.law for name in group.nodes for factor in group.laws(name)}
+        if laws != {Gaussian}:
+            others = sorted(law.__name__ for law in laws - {Gaussian})
+            return f"it takes Gaussian noise only, not {', '.join(others)}"
+        if any(group.range(name) != (-math.inf, math.inf) for name in group.nodes):
+            return "it cannot restrict tied values to a range"
+        if any(linear.low != linear.high for linear in group.linears.values()):
+            return "it takes sums that are known exactly, not within a range"
+        return None
+
+    @classmethod
+    def solve(cls, group, wanted):
+        names = list(group.nodes)
+        row_of = {name: i for i, name in enumerate(names)}
+        # Several laws of one member are a precision-weighted mean
+        precision, weighted = np.zeros(len(names)), np.zeros(len(names))
+        for i, name in enumerate(names):
+            for factor in group.laws(name):
+                weight = 1 / factor.params.scale ** 2
+                precision[i] += weight
+                weighted[i] += weight * factor.center
+
+        linears = list(group.linears.values())
+        rows, columns, signs = [], [], []
+        for i, linear in enumerate(linears):
+            for name, sign in linear.terms.items():
+                rows.append(i)
+                columns.append(row_of[name])
+                signs.append(float(sign))
+        sums = scipy.sparse.csr_array(
+            (signs, (rows, columns)), shape=(len(linears), len(names)))
+        return GaussianSolution(
+            wanted, [row_of[name] for name in wanted], weighted / precision, 1 / precision,
+            sums, np.array([linear.low for linear in linears], dtype=float))
+
+
+class GaussianSolution(Solution):
+    """Independent Gaussians `x`, given that `sums @ x == totals`."""
+
+    solver = "gaussian"
+
+    def __init__(self, wanted, positions, mean, variance, sums, totals):
+        self._wanted, self._positions = wanted, positions
+        self._variance = variance
+        self._sums, self._totals = sums, totals
+        # The covariance of the sums, in units of their standard deviations.
+        # Sums that follow from others give it eigenvalues of 0
+        covariance = (sums * variance @ sums.T).toarray()
+        spread = np.sqrt(np.diag(covariance))
+        values, vectors = np.linalg.eigh(covariance / spread / spread[:, None])
+        free = values > 1e-10 * max(1, len(values))
+        excess = (totals - sums @ mean) / spread
+        size = (abs(totals) + abs(sums) @ abs(mean)) / spread
+        if np.any(abs(vectors[:, ~free].T @ excess) > 1e-9 * (1 + size.max(initial=0))):
+            raise Contradiction
+        scaled = vectors[:, free] / spread[:, None]
+        self._inverse = scaled / values[free] @ scaled.T
+        self._prior_mean = mean
+        self._mean = self._corrected(mean)
+        self._factor = None
+
+    def _corrected(self, x):
+        """`x` moved to where the sums hold.  This makes independent draws into
+        draws given the sums, and the independent mean into theirs."""
+        excess = (self._totals - (self._sums @ x).T).T
+        return x + (self._variance * (self._sums.T @ (self._inverse @ excess)).T).T
+
+    def _covariance(self):
+        """That of the wanted members, given the sums."""
+        reach = self._sums[:, self._positions].toarray() * self._variance[self._positions]
+        return np.diag(self._variance[self._positions]) - reach.T @ self._inverse @ reach
+
+    @property
+    def moments(self):
+        return float(self._mean[self._positions[0]]), float(self._covariance()[0, 0])
+
+    def draw(self, rng, n):
+        noise = np.sqrt(self._variance)[:, None] * rng.standard_normal((len(self._variance), n))
+        x = self._corrected(self._prior_mean[:, None] + noise)
+        return {name: x[i] for name, i in zip(self._wanted, self._positions)}
+
+    @property
+    def _directions(self):
+        """The independent directions in which the wanted members vary."""
+        if self._factor is None:
+            values, vectors = np.linalg.eigh(self._covariance())
+            free = values > 1e-12 * self._variance.max()
+            self._factor = vectors[:, free] * np.sqrt(values[free])
+        return self._factor
+
+    @property
+    def dims(self):
+        return self._directions.shape[1]
+
+    def transform(self, u):
+        x = self._mean[self._positions, None] + self._directions @ scipy.special.ndtri(u)
+        return dict(zip(self._wanted, x))
+
+
+# ── tables along a tree ──────────────────────────────────────────────────────
+
+class TreeSolver(Solver):
+    """Whole numbers tied by sums, as long as following the sums from unknown
+    to unknown never leads back to the start.  The row *and* column totals of
+    one table do.
+
+    One pass over the tree turns each subtree into a `Table` about one unknown;
+    a second pass draws from them.  The parts of a sum are added in a balanced
+    binary tree, which is what keeps sums of thousands of parts cheap.
+    """
+
+    name = "tree"
+
+    @classmethod
+    def refusal(cls, group):
+        laws = sorted({factor.law.__name__ for name in group.nodes
+                       for factor in group.laws(name) if not has_table(factor)})
+        if laws:
+            return f"it takes integer-valued noise only, not {', '.join(laws)}"
+        # A connected graph is a tree if it has the fewest possible links
+        if sum(len(terms) - 1 for terms in group.linears) != len(group.nodes) - 1:
+            return ("some of the values are already linked to each other by other sums, "
+                    "and it takes only sums that nest like a tree")
+        return None
+
+    @classmethod
+    def solve(cls, group, wanted):
+        root = min(wanted, key=str)
+        wanted = set(wanted)
+
+        # Top-down: each sum with the member it was reached from
+        linears_at = {name: [] for name in group.nodes}
+        for linear in group.linears.values():
+            for name in linear.terms:
+                linears_at[name].append(linear)
+        reached = []
+        frontier = [(root, None)]
+        while frontier:
+            parent, via = frontier.pop()
+            for linear in linears_at[parent]:
+                if linear is via:
+                    continue
+                children = [name for name in linear.terms if name != parent]
+                reached.append((linear, parent, children))
+                frontier.extend((child, linear) for child in children)
+
+        # Bottom-up: fold each sum into the member it was reached from
+        beliefs = {name: belief(group, name) for name in group.nodes}
+        steps = []
+        for linear, parent, children in reversed(reached):
+            parts = [_signed(beliefs[c], linear.terms[c]) for c in children]
+            sign = linear.terms[parent]
+            slope = 0.0
+            if linear.low == linear.high:
+                slope = _centring_tilt([*parts, _signed(beliefs[parent], sign)], linear.low)
+                if slope:
+                    parts = [part.tilted(slope) for part in parts]
+            # Parts nobody wants are summed on their own and never drawn
+            unwanted = [_Sum(m) for c, m in zip(children, parts) if c not in wanted]
+            drawn = [_Sum(m, c) for c, m in zip(children, parts) if c in wanted]
+            halves = [_add_up(side) for side in (unwanted, drawn) if side]
+            if unwanted:
+                halves[0] = _Sum(halves[0].message)
+            total = _add_up(halves)
+            # The tilt has to reach every term of the sum, the parent included
+            try:
+                beliefs[parent] = _tilted(beliefs[parent], slope * sign).given_sum(
+                    sign, total.message, linear.low, linear.high)
+            except Contradiction as error:
+                error.factor = linear
+                raise
+            if drawn:
+                steps.append(_Step(linear, parent, total))
+                wanted.add(parent)
+        return TreeSolution(root, beliefs[root], steps[::-1])
+
+
+class _Sum(NamedTuple):
+    """A node of the binary tree that adds up the parts of a `Linear`."""
+    message: Table
+    name: object = None  # at a leaf, the member to draw, if it is wanted
+    halves: tuple = ()     # the two nodes this one is the sum of
+
+    @property
+    def splits(self):
+        return 1 + sum(half.splits for half in self.halves) if self.halves else 0
+
+
+def _add_up(sums):
+    if len(sums) == 1:
+        return sums[0]
+    middle = len(sums) // 2
+    left, right = _add_up(sums[:middle]), _add_up(sums[middle:])
+    return _Sum(left.message.plus(right.message), halves=(left, right))
+
+
+def _signed(message, sign):
+    return message if sign > 0 else message.negated()
+
+
+def _tilted(message, slope):
+    return message.tilted(slope) if slope else message
+
+
+def _centring_tilt(messages, total):
+    """A `slope` that makes `total` a typical sum once all are tilted by it.
+
+    Reweighting every term of a sum by `exp(slope * value)` multiplies the
+    joint probability by `exp(slope * total)`, a constant once the total is
+    known, so it changes nothing.  But it avoids computing with the far tail of
+    the sum, where the probabilities may be too small to represent.  Returns 0
+    when the total is typical already.
+    """
+    slope, limits = 0.0, [-np.inf, np.inf]
+    for _ in range(100):
+        moments = [_tilted(m, slope).moments for m in messages]
+        mean, variance = np.sum(moments, axis=0)
+        # Being within a few standard deviations is enough
+        if abs(total - mean) <= 4 * np.sqrt(variance):
+            break
+        # The mean grows with the slope: Newton's method, kept in bounds
+        limits[0 if mean < total else 1] = slope
+        step = (total - mean) / variance if variance > 0 else np.inf
+        if limits[0] < slope + step < limits[1]:
+            slope += step
+        elif np.isfinite(limits).all():
+            slope = np.mean(limits)
+        else:
+            break  # no slope can reach this total
+    return slope
+
+
+class _Step(NamedTuple):
+    """Drawing the wanted members of `linear` other than `parent`, given it."""
+    linear: Linear
+    parent: object
+    total: _Sum
+
+
+class TreeSolution(Solution):
+    """The joint posterior of some members of a group, ready to draw from.
+
+    The root is the first wanted member by name, and `belief` its marginal
+    posterior, as a `Table`.
+    """
+
+    solver = "tree"
+
+    def __init__(self, root, belief, steps):
+        self._root = root
+        self.belief = belief
+        self._steps = steps
+        self.dims = 1 + sum(
+            (step.linear.low != step.linear.high) + step.total.splits for step in steps)
+
+    @property
+    def moments(self):
+        return self.belief.moments
+
+    def draw(self, rng, n):
+        return self.transform(rng.random((self.dims, n)))
+
+    def transform(self, u):
+        u = iter(u)
+        values = {self._root: self.belief.draw(next(u))}
+        for step in self._steps:
+            linear = step.linear
+            offset = linear.terms[step.parent] * values[step.parent]
+            total = linear.low - offset
+            if linear.low != linear.high:
+                total = step.total.message.draw_between(total, linear.high - offset, next(u))
+            pending = [(step.total, total)]
+            while pending:
+                node, total = pending.pop()
+                if node.halves:
+                    left, right = node.halves
+                    part = right.message.draw_part(left.message, total, next(u))
+                    pending += (left, total - part), (right, part)
+                elif node.name is not None:
+                    values[node.name] = linear.terms[node.name] * total
+        # Adding 0.0 turns a negated zero back into plain zero
+        return {name: np.asarray(v, dtype=float) + 0.0 for name, v in values.items()}
+
+
+# Tried in order; the first that accepts a group is used.
+SOLVERS = (DirectSolver, GaussianSolver, TreeSolver)

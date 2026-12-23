@@ -108,8 +108,8 @@ def laplace(val, *, epsilon=None, ε=None,
     """`duet.laplace`, releasing `NoisyValue`s: epsilon-DP Laplace noise of
     scale `sensitivity / epsilon`, elementwise for vector arguments.
 
-    Repeated Laplace releases of one key cannot be combined in closed form
-    and are refused by the registry; see `SharedLatentRegistry`.
+    Repeated Laplace releases of one key cannot be combined, as DDuo
+    releases real numbers, and are refused by the registry; see `SharedLatentRegistry`.
     """
     eps = _alias("epsilon", epsilon, ε)
     _check(val, key, keys, registry)

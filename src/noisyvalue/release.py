@@ -5,17 +5,19 @@ whichever DP library performed the release.
 metadata (family, scale, discreteness) into a `NoisyValue` whose posterior
 combines that measurement with a flat prior.
 `SharedLatentRegistry` gives statistics stable identities across releases so
-repeated measurements of one statistic combine in closed form.  Backends --
+repeated measurements of one statistic combine.  Backends --
 `noisyvalue.opendp`, `noisyvalue.dduo` -- perform the release and call into
 this module; nothing here depends on any DP library.
 """
 
 import math
 
+from .assume import assume_sums, learn
 from .core import NoisyFloat, NoisyInt
 from .factors import Likelihood
-from .groups import learn, observed
+from .groups import Group, observed
 from .laws import DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
+from .solvers import solve
 
 
 _LAWS = {
@@ -24,24 +26,6 @@ _LAWS = {
     ("laplace", True): DiscreteLaplace,
     ("laplace", False): Laplace,
 }
-
-
-def _release_variance(mechanism, discrete, scale):
-    """Sampling variance of the mechanism's noise, in parameter space.
-
-    For the Gaussian family this is scale**2 for the continuous and discrete
-    laws alike -- what matters downstream is that products of Gaussian kernels
-    combine exactly through these parameters, which holds on the lattice too.
-    The discrete Laplace formula matches
-    `dataset.solve.DiscreteLaplaceFamily.variance_from_scale`.
-    """
-    scale = float(scale)
-    if mechanism == "gaussian":
-        return scale ** 2
-    if discrete:
-        p = math.exp(-1.0 / scale)
-        return 2.0 * p / (1.0 - p) ** 2
-    return 2.0 * scale ** 2
 
 
 # A support bound this far outside the posterior's centre lies beyond the
@@ -95,37 +79,26 @@ def observe_release(obs, *, mechanism, scale, discrete=None, low=None, high=None
     return _issue(obs, node, discrete)
 
 
-class _Statistic:
-    __slots__ = ("mechanism", "discrete", "center", "variance", "node")
-
-    def __init__(self, mechanism, discrete, center, variance, node):
-        self.mechanism = mechanism
-        self.discrete = discrete
-        self.center = center
-        self.variance = variance
-        self.node = node
-
-
 class SharedLatentRegistry:
     """Stable identities for released statistics, so repeated measurements
     of one statistic share a posterior.
 
-    Every value issued for a key is backed by the *same* node object, so all
-    of them are one random variable to the joint sampler, and a later
-    measurement of the key tightens every previously issued value in place:
-    a registry's values are live views of each statistic's current posterior,
+    Each key stands for one unknown true value.  Every value issued for it is
+    that unknown, so all of them are equal in every draw, and whatever is
+    learned about the key later tightens every previously issued value in place:
+    a registry's values are live views of what is known about each statistic,
     not snapshots of the release that produced them.
 
-    Combination is closed-form and Gaussian-family only: the product of two
-    Gaussian kernels (continuous or on the integer lattice) is again one, at
-    the precision-weighted centre.  Laplace posteriors do not stay in family
-    under a second measurement, so a repeated Laplace key is refused -- the
-    same boundary `dataset/solve.py` draws for its pair closed form.
+    Measurements combine if one of the solvers (`solvers.py`) can do so: any
+    number of them for whole-number statistics, whatever the mechanisms, and
+    Gaussian ones for others.  Anything else is refused and changes nothing.
     """
 
     def __init__(self):
-        self._stats = {}
-        self._folded_sums = set()
+        self._nodes = {}
+        self._discrete = {}
+        self._folded = set()    # (total, set of parts) for `add_sum_estimate`
+        self._assumed = set()   # the same for `assume_sums`
 
     def observe(self, key, obs, *, mechanism, scale, discrete=None, low=None, high=None):
         """Record a release of the statistic `key` and return its value.
@@ -137,96 +110,106 @@ class SharedLatentRegistry:
             raise ValueError(f"Unknown mechanism: {mechanism!r}")
         if discrete is None:
             discrete = isinstance(obs, int)
-        stat = self._stats.get(key)
-        if stat is None:
-            node = _measured(mechanism, discrete, obs, scale, low=low, high=high)
-            self._stats[key] = _Statistic(
-                mechanism, discrete, float(obs),
-                _release_variance(mechanism, discrete, scale), node)
-            return _issue(obs, node, discrete)
-        if (stat.mechanism, stat.discrete) != (mechanism, discrete):
+        if key not in self._nodes:
+            self._nodes[key] = _measured(mechanism, discrete, obs, scale, low=low, high=high)
+            self._discrete[key] = discrete
+        elif self._discrete[key] != discrete:
+            kinds = {True: "whole number", False: "real number"}
             raise ValueError(
-                f"Key {key!r} was first observed as "
-                f"{'discrete ' if stat.discrete else ''}{stat.mechanism}; "
-                f"a {'discrete ' if discrete else ''}{mechanism} measurement "
-                "cannot be the same statistic")
-        self._combine(stat, float(obs),
-                      _release_variance(mechanism, discrete, scale))
-        return _issue(obs, stat.node, discrete)
+                f"Key {key!r} was first observed as a {kinds[not discrete]}, so a "
+                f"{kinds[discrete]} cannot be a measurement of the same statistic")
+        else:
+            self._learn(key, mechanism, obs, 0, scale)
+        return _issue(obs, self._nodes[key], discrete)
 
     def add_estimate(self, key, center, variance):
-        """Fold an independent unbiased estimate into `key`'s posterior.
+        """Add an independent unbiased estimate of `key`, with Gaussian error.
 
-        The estimate must be independent of every measurement already folded
-        into the key.  The estimate enters as numbers, not nodes, so any
-        correlation between the source of the estimate and this key's value
-        is not represented in the graph -- joint samples of the two remain
-        independent even though the marginals are right.
+        The estimate must be independent of every measurement already made of
+        the key.  It enters as numbers, so if it was computed from other noisy
+        values, their correlation with this key is not represented.  For a sum
+        of other statistics, see `add_sum_estimate` and `assume_sums`.
         """
-        self._combine(self._require(key), float(center), float(variance))
+        if variance <= 0:
+            raise ValueError(f"Estimate variance must be positive: {variance}")
+        self._require(key)
+        # On the integers the observed number must be one, and `loc` has the rest
+        obs = round(center) if self._discrete[key] else center
+        self._learn(key, "gaussian", obs, obs - center, math.sqrt(variance))
 
-    def add_sum_estimate(self, total_key, part_keys):
-        """Fold the sum of some parts' posteriors into a total's posterior.
+    def add_sum_estimate(self, total, parts):
+        """Add the sum of the measurements of some statistics as an estimate of
+        their `total`, all given by key.
 
-        The parts' current centres and variances are summed and folded into
-        `total_key` as one independent estimate -- correct when the parts
-        were measured independently of the total's own measurements.  For
-        discrete parts the sum of lattice laws is treated as Gaussian with
-        the summed variance, a close approximation.  As with `add_estimate`,
-        the induced correlation between total and parts is not represented.
+        Only the total learns from it: the parts stay as they are, and do not
+        add up to it in every draw.  In return, it disregards the parts' `low`
+        and `high`, so it stays unbiased for many small counts, where
+        `assume_sums` does not.  The sum's error is taken to be Gaussian.
         """
-        fold = (total_key, tuple(part_keys))
-        if fold in self._folded_sums:
+        parts = list(parts)
+        self._refuse_known(total, parts, self._folded | self._assumed)
+        nodes = [self._require(key) for key in parts]
+        moments = [solve(Group([node], node.group.measurements[node.name])).moments
+                   for node in nodes]
+        self.add_estimate(total, *map(sum, zip(*moments)))
+        self._folded.add((total, frozenset(parts)))
+
+    def assume_sums(self, parts):
+        """Assume that statistics are sums of others, given as a dict from the
+        key of each total to the keys of its parts.
+
+        This is `noisyvalue.assume_sums`, with its requirements: the parts
+        inform the total and the other way around, and they add up in every
+        draw.  Either all sums are assumed or none, and repeating it is
+        harmless.
+
+        Take care with many small counts known to be at least 0.  Their flat
+        priors make their sum lean high, and with it the total, by far more
+        than its interval admits unless it is measured much more precisely.
+        `add_sum_estimate` avoids that.
+        """
+        parts = {total: list(keys) for total, keys in parts.items()}
+        for total, keys in parts.items():
+            self._refuse_known(total, keys, self._folded)
+
+        def value(key):
+            return _issue(0, self._require(key), self._discrete[key])
+
+        assume_sums({total: value(total) for total in parts},
+                    {total: list(map(value, keys)) for total, keys in parts.items()})
+
+        self._assumed.update((total, frozenset(keys)) for total, keys in parts.items())
+
+    @staticmethod
+    def _refuse_known(total, parts, known):
+        if (total, frozenset(parts)) in known:
             raise ValueError(
-                f"The sum of {list(part_keys)} was already folded into "
-                f"{total_key!r}; folding the same evidence twice would "
-                "double-count it")
-        parts = [self._require(k) for k in part_keys]
-        self.add_estimate(
-            total_key,
-            sum(p.center for p in parts),
-            sum(p.variance for p in parts))
-        self._folded_sums.add(fold)
+                f"The sum of {parts} already informs {total!r}; adding the same "
+                "evidence another time would double-count it")
 
     def posterior(self, key):
-        """(center, variance) of the statistic's current posterior."""
-        stat = self._require(key)
-        return stat.center, stat.variance
+        """(mean, variance) of the statistic's current posterior."""
+        node = self._require(key)
+        return solve(node.group, [node.name]).moments
 
     def current(self, key):
         """A fresh value viewing `key`'s current posterior.
 
-        Its observation is the posterior centre (rounded for discrete
+        Its observation is the posterior mean (rounded for discrete
         statistics), which is generally *not* any single released number.
         """
-        stat = self._require(key)
-        obs = round(stat.center) if stat.discrete else stat.center
-        return _issue(obs, stat.node, stat.discrete)
+        mean, _ = self.posterior(key)
+        discrete = self._discrete[key]
+        return _issue(round(mean) if discrete else mean, self._nodes[key], discrete)
 
     def _require(self, key):
-        stat = self._stats.get(key)
-        if stat is None:
+        if key not in self._nodes:
             raise KeyError(f"No statistic observed under key {key!r}")
-        return stat
+        return self._nodes[key]
 
-    @staticmethod
-    def _combine(stat, center, variance):
-        if stat.mechanism != "gaussian":
-            raise NotImplementedError(
-                "Combining repeated measurements is closed-form only for the "
-                "Gaussian family; a second Laplace measurement of one "
-                "statistic has a posterior outside the library's noise "
-                "families. Use distinct keys, or a Gaussian mechanism.")
-        if variance <= 0:
-            raise ValueError(f"Estimate variance must be positive: {variance}")
-        precision = 1.0 / stat.variance + 1.0 / variance
-        combined = (stat.center / stat.variance + center / variance) / precision
-        stat.center = combined
-        stat.variance = 1.0 / precision
-        # The estimate is one more measurement of the same unknown, so it
-        # reaches every value already issued for this statistic.  On the
-        # integers the observed number must be one, and `loc` has the rest
-        obs = round(center) if stat.discrete else center
-        law = _LAWS[(stat.mechanism, stat.discrete)]
-        params = law.Params(loc=obs - center, scale=math.sqrt(variance))
-        learn(stat.node, lambda name: Likelihood(name, obs, law, params))
+    def _learn(self, key, mechanism, obs, loc, scale):
+        discrete = self._discrete[key]
+        obs = int(obs) if discrete else float(obs)
+        law = _LAWS[(mechanism, discrete)]
+        params = law.Params(loc=loc, scale=float(scale))
+        learn(self._nodes[key], lambda name: Likelihood(name, obs, law, params))

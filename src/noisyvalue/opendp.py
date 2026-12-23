@@ -26,8 +26,7 @@ private data be an explicit opt-in.
 
 `SharedLatentRegistry` gives statistics stable identities across releases.
 Two measurements observed under one key are recognized as the same unknown
-true value: their posteriors are combined in closed form (Gaussian family
-only), every `NoisyValue` previously issued for that key tightens in place,
+true value: their posteriors are combined, every `NoisyValue` previously issued for that key tightens in place,
 and all of them stay perfectly correlated under joint sampling.  This is the
 analogue of a pair in `dataset/solve.py`: a key is one unknown, and each
 measurement of it one more factor.
@@ -47,7 +46,7 @@ from .pandas import NoisyFloatArray, NoisyIntArray
 # The release helpers are backend-neutral and live in `noisyvalue.release`;
 # they are re-exported here so `nvdp.SharedLatentRegistry` etc. keep working.
 from .release import (  # noqa: F401
-    SharedLatentRegistry, _release_variance, observe_release)
+    SharedLatentRegistry, observe_release)
 
 
 _INT_ATOMS = frozenset(
@@ -140,8 +139,8 @@ def _wrap(inner, input_domain, input_metric, mechanism, scale,
 # public metadata a posterior needs -- and the released frame's remaining
 # columns are the group-by keys, which give each cell a stable identity for
 # the shared-latent registry.  `release_query` runs one query through that
-# pipeline; `link_sum` folds a fine partition's sums into a coarser release
-# of the same aggregate.
+# pipeline; `link_sum` informs a coarser release of the same aggregate by the
+# sums of a finer one.
 
 _DISTRIBUTIONS = {
     "Integer Gaussian": ("gaussian", True),
@@ -282,23 +281,33 @@ def release_query(query, *, registry=None, namespace=None,
                         cell_keys)
 
 
-def link_sum(fine, coarse, column=None):
-    """Fold a fine release's group sums into a coarser release's posteriors.
+def link_sum(fine, coarse, column=None, *, joint=False):
+    """Inform a coarser release's cells by the sums of a finer one's.
 
     `fine` and `coarse` are `QueryRelease`s of the same additive aggregate
     over the same data, made through the same registry, where `coarse`
     groups by a proper subset of `fine`'s key columns (possibly none: a
     grand total).  Each coarse cell equals the sum of its matching fine
-    cells, so the fine cells' summed posterior enters the coarse cell's as
-    an independent estimate -- every noisy value already issued for the
-    coarse cells tightens in place.
+    cells.  By default their measurements, added up, are one more
+    independent estimate of the coarse cell: every noisy value already issued
+    for the coarse cells tightens in place, and the fine ones stay as they are.
+    See `SharedLatentRegistry.add_sum_estimate`.
+
+    With `joint=True` the fine cells learn from the coarse ones too, and they
+    add up in every draw (`SharedLatentRegistry.assume_sums`).  Prefer that for
+    counts well above their noise.  If many fine counts are small compared to
+    their noise, their flat priors from 0 up make the coarse cells far too high:
+    with 50 counts around 2 and noise of standard deviation 5 everywhere, 95%
+    intervals for the total covered it 55% of the time, against 97% by default.
 
     Assumes the fine release covers each coarse group completely (group by
     a margin with `invariant="keys"`; a DP-thresholded key set silently
-    drops small groups and would bias the fold) and that the two releases'
-    noise is independent (distinct queries always are).  As in
-    `SharedLatentRegistry.add_sum_estimate`, the induced coarse-fine
-    correlation is not represented in the graph.
+    drops small groups and would bias the totals) and that the two releases'
+    noise is independent (distinct queries always are).
+
+    Joint links between counts must nest like a tree: regions into states and
+    states into the nation, but not one table into both its row and its column
+    totals, which is refused (`solvers.TreeSolver`).
     """
     if fine._registry is None or fine._registry is not coarse._registry:
         raise ValueError(
@@ -324,7 +333,7 @@ def link_sum(fine, coarse, column=None):
         group = tuple(key[i] for i in project)
         parts_by_group.setdefault(group, []).append(cell_key)
 
-    registry = coarse._registry
+    sums = {}
     coarse_rows = coarse.frame[list(coarse.key_columns)].itertuples(index=False) \
         if coarse.key_columns else [()] * len(coarse.frame)
     for key, cell_key in zip(coarse_rows, coarse._cell_keys[column]):
@@ -333,4 +342,10 @@ def link_sum(fine, coarse, column=None):
             raise ValueError(
                 f"No fine cells found for coarse group {tuple(key)}; the "
                 "fine release does not cover this group")
-        registry.add_sum_estimate(cell_key, parts)
+        sums[cell_key] = parts
+    registry = coarse._registry
+    if joint:
+        registry.assume_sums(sums)
+    else:
+        for cell_key, parts in sums.items():
+            registry.add_sum_estimate(cell_key, parts)

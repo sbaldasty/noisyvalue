@@ -1,26 +1,33 @@
-"""Merging sums of independent Gaussian unknowns into fewer."""
+"""Rewriting graphs into ones that take less work.
+
+There are two kinds of rewrite, which are allowed in different places:
+
+- One that keeps the *function*, such as `x - x` to 0, gives the same result in
+  every single draw.  It looks at one expression only, and may be made at any
+  time.  `graph.operate` makes one: it computes operations on constants.
+- One that keeps only the *distribution* of the results replaces the unknowns
+  themselves, such as two independent Gaussians by their sum.  It is right only
+  if nothing else uses them, so all results that are wanted together must be
+  known, and it cannot be kept: afterwards something may be assumed about one of
+  the unknowns, or it may be used in another value.  So `plan.py` makes these,
+  for one plan, and never changes a noisy value.
+"""
 
 import math
 from collections import Counter
 
-from . import util
-from .core import NoisyValue
 from .expressions import linear_args
 from .graph import Draw, Operation, Unknown, operate, walk
 from .groups import random_source
 from .laws import Gaussian
 
 
-def consolidate(*values):
-    """Return copies of values backed by a simplified noise graph.
+def merge_gaussians(roots):
+    """Roots with the same joint distribution, from fewer unknowns.
 
     Independent Gaussian unknowns that only ever appear together, in one
-    linear combination, are merged into a single one. The returned values
-    have the same observations and the same joint distribution, but one that
-    changed no longer shares the merged unknowns with the original.
+    linear combination, become a single one.
     """
-    values = util.as_nonempty_tuple(values, NoisyValue)
-    roots = [v._root for v in values]
     nodes = walk(*roots)
 
     uses = Counter(id(dep) for node in nodes for dep in node.deps)
@@ -68,7 +75,7 @@ def consolidate(*values):
                 if any(a is not b for a, b in zip(args, node.args)):
                     new = operate(node.name, *args)
         rewritten[id(node)] = new
-    return tuple(type(v)(v._obs, rewritten[id(v._root)]) for v in values)
+    return tuple(rewritten[id(root)] for root in roots)
 
 
 def _terms(root, inner):

@@ -8,6 +8,7 @@ dp.enable_features("contrib", "honest-but-curious")
 
 from noisyvalue import opendp as nvdp
 from noisyvalue.core import NoisyFloat, NoisyInt
+from noisyvalue.dataset import DiscreteLaplaceFamily
 from noisyvalue.sample import sample_noisy_values
 
 
@@ -45,7 +46,7 @@ def test_vector_integer_laplace_releases_noisy_ints():
 
     assert len(values) == 3
     assert all(isinstance(v, NoisyInt) for v in values)
-    sd = math.sqrt(nvdp._release_variance("laplace", True, 3.0))
+    sd = math.sqrt(DiscreteLaplaceFamily.variance_from_scale(3.0))
     draws = sample_noisy_values(values[0], n=8000, rng=np.random.default_rng(0))[0].draws
     assert abs(draws.mean() - int(values[0])) < 0.2 * sd
     assert abs(draws.std() - sd) < 0.15 * sd
@@ -82,7 +83,8 @@ def test_shared_key_combines_gaussian_measurements():
     assert abs(a.draws.std() - math.sqrt(2.0)) < 0.15
 
 
-def test_histogram_total_roundtrip_tightens_total():
+@pytest.mark.parametrize("joint", [False, True])
+def test_histogram_total_roundtrip_tightens_total(joint):
     registry = nvdp.SharedLatentRegistry()
     cells_meas = nvdp.make_gaussian(*int_vector_space(), scale=5.0,
                                     keys=("a", "b", "c"), registry=registry)
@@ -94,7 +96,10 @@ def test_histogram_total_roundtrip_tightens_total():
     direct_center, direct_variance = registry.posterior("total")
     assert direct_variance == pytest.approx(25.0)
 
-    registry.add_sum_estimate("total", ("a", "b", "c"))
+    if joint:
+        registry.assume_sums({"total": ("a", "b", "c")})
+    else:
+        registry.add_sum_estimate("total", ("a", "b", "c"))
 
     center, variance = registry.posterior("total")
     expected_variance = 1.0 / (1.0 / 25.0 + 1.0 / 75.0)
@@ -104,28 +109,87 @@ def test_histogram_total_roundtrip_tightens_total():
     assert center == pytest.approx(expected_center)
     assert variance < direct_variance
 
+    # Only a joint total and its cells add up in every draw.
+    drawn = [s.draws for s in sample_noisy_values(total, *cells, n=500, rng=0)]
+    assert np.all(drawn[0] == sum(drawn[1:])) == joint
+
     # The value released before the fold reflects the tightened posterior.
     draws = sample_noisy_values(total, n=8000, rng=np.random.default_rng(0))[0].draws
     assert abs(draws.mean() - center) < 0.2
     assert abs(draws.std() - math.sqrt(variance)) < 0.15 * math.sqrt(variance)
 
 
-def test_repeated_laplace_key_is_refused():
+def test_repeated_laplace_counts_combine():
     registry = nvdp.SharedLatentRegistry()
-    meas = nvdp.make_laplace(*int_space(), scale=3.0,
-                             key="stat", registry=registry)
-    meas(10)
-    # OpenDP surfaces exceptions from user-defined functions as its own type.
-    from opendp.mod import OpenDPException
-    with pytest.raises(OpenDPException, match="Gaussian family"):
-        meas(10)
+    first = registry.observe("stat", 10, mechanism="laplace", scale=3.0)
+    registry.observe("stat", 14, mechanism="laplace", scale=2.0)
+    registry.observe("stat", 13, mechanism="gaussian", scale=4.0)
+    k = np.arange(-100, 130)
+    w = np.exp(-abs(k - 10) / 3 - abs(k - 14) / 2 - ((k - 13) / 4) ** 2 / 2)
+    w /= w.sum()
+    mean, variance = registry.posterior("stat")
+    assert mean == pytest.approx(w @ k)
+    assert variance == pytest.approx(w @ (k - mean) ** 2)
+    draws = sample_noisy_values(first, n=50_000, rng=0)[0].draws
+    assert draws.mean() == pytest.approx(mean, abs=0.05)
 
 
-def test_key_reuse_across_mechanisms_is_refused():
+@pytest.mark.parametrize("mechanism", ["gaussian", "laplace"])
+def test_real_numbers_cannot_combine_laplace_measurements(mechanism):
     registry = nvdp.SharedLatentRegistry()
-    registry.observe("stat", 10.0, mechanism="gaussian", scale=2.0)
-    with pytest.raises(ValueError):
-        registry.observe("stat", 10.0, mechanism="laplace", scale=2.0)
+    registry.observe("stat", 10.0, mechanism="laplace", scale=2.0)
+    before = registry.posterior("stat")
+    assert before == pytest.approx((10.0, 8.0))
+    with pytest.raises(NotImplementedError, match="gaussian: it takes Gaussian noise only"):
+        registry.observe("stat", 10.0, mechanism=mechanism, scale=2.0)
+    assert registry.posterior("stat") == before
+
+
+def test_a_key_stays_a_count_or_a_real_number():
+    registry = nvdp.SharedLatentRegistry()
+    registry.observe("stat", 10, mechanism="gaussian", scale=2.0)
+    with pytest.raises(ValueError, match="whole number"):
+        registry.observe("stat", 10.0, mechanism="gaussian", scale=2.0)
+
+
+def test_a_sum_informs_a_total_only_once():
+    def registry():
+        r = nvdp.SharedLatentRegistry()
+        for key, obs in (("a", 10), ("b", 11), ("t", 25)):
+            r.observe(key, obs, mechanism="gaussian", scale=3.0)
+        return r
+
+    folded, assumed = registry(), registry()
+    folded.add_sum_estimate("t", ["a", "b"])
+    assumed.assume_sums({"t": ["a", "b"]})
+    for r in (folded, assumed):
+        before = r.posterior("t")
+        with pytest.raises(ValueError, match="double-count"):
+            r.add_sum_estimate("t", ["b", "a"])
+        assert r.posterior("t") == before
+    with pytest.raises(ValueError, match="double-count"):
+        folded.assume_sums({"t": ["a", "b"]})
+
+
+def test_a_fold_disregards_the_lower_ends_of_small_counts():
+    registry = nvdp.SharedLatentRegistry()
+    for i, obs in enumerate((-6, 3, -1, 5, 2)):
+        registry.observe(i, obs, mechanism="gaussian", scale=5.0, low=0)
+    registry.observe("t", 3, mechanism="gaussian", scale=10.0)
+    registry.add_sum_estimate("t", range(5))
+    assert registry.posterior("t")[0] == pytest.approx(3.0)
+
+
+def test_sums_of_real_numbers_inform_the_parts():
+    registry = nvdp.SharedLatentRegistry()
+    a = registry.observe("a", 10.0, mechanism="gaussian", scale=1.0)
+    b = registry.observe("b", 10.0, mechanism="gaussian", scale=1.0)
+    total = registry.observe("t", 26.0, mechanism="gaussian", scale=1.0)
+    registry.assume_sums({"t": ["a", "b"]})
+    assert registry.posterior("a") == pytest.approx((12.0, 2 / 3))
+    assert registry.posterior("t") == pytest.approx((24.0, 2 / 3))
+    x, y, z = (s.draws for s in sample_noisy_values(a, b, total, n=100, rng=0))
+    np.testing.assert_allclose(x + y, z)
 
 
 def test_keys_without_registry_are_refused():
@@ -287,6 +351,22 @@ def test_link_sum_refuses_double_folding():
     nvdp.link_sum(fine, coarse)
     with pytest.raises(ValueError, match="double-count"):
         nvdp.link_sum(fine, coarse)
+
+
+@polars_ctx
+def test_a_joint_link_makes_every_draw_add_up():
+    ctx = region_context(queries=2)
+    registry = nvdp.SharedLatentRegistry()
+    fine = nvdp.release_query(
+        ctx.query().group_by("region").agg(pl.len().dp.noise()),
+        registry=registry)
+    coarse = nvdp.release_query(
+        ctx.query().select(pl.len().dp.noise()), registry=registry)
+    for _ in range(2):      # repeating it is harmless
+        nvdp.link_sum(fine, coarse, joint=True)
+    total, *parts = (s.draws for s in sample_noisy_values(
+        coarse.frame["len"].iloc[0], *fine.frame["len"], n=500, rng=0))
+    np.testing.assert_array_equal(total, sum(parts))
 
 
 @polars_ctx

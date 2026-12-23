@@ -8,7 +8,6 @@ import pandas as pd
 
 from . import util
 from .contingency import NoisyContingencyTable
-from .consolidate import consolidate
 from .core import NoisyFloat, NoisyInt, NoisyBool
 from .factors import Likelihood, Linear, Prior, Range, Suppressed
 from .graph import Constant, Draw, Node, Operation, Unknown, walk
@@ -338,12 +337,7 @@ class SuppressedSerializer(FactorSerializer):
 class ContainerSerializer(Serializer):
     @classmethod
     def children(cls, obj):
-        """NoisyValue leaves contained in obj, in the order rebuild()/to_dict() expect."""
-        raise NotImplementedError
-
-    @classmethod
-    def rebuild(cls, obj, it):
-        """An equivalent container with each leaf NoisyValue replaced by next(it)."""
+        """NoisyValue leaves contained in obj, in the order of to_dict()."""
         raise NotImplementedError
 
     @classmethod
@@ -365,10 +359,6 @@ class PlainSeriesSerializer(SeriesSerializer):
     @classmethod
     def children(cls, obj):
         return []
-
-    @classmethod
-    def rebuild(cls, obj, it):
-        return obj
 
     @classmethod
     def to_dict(cls, obj):
@@ -395,12 +385,6 @@ class NoisySeriesSerializer(SeriesSerializer):
     def children(cls, obj):
         arr = obj.array
         return [arr[i] for i in range(len(arr)) if not arr._mask[i]]
-
-    @classmethod
-    def rebuild(cls, obj, it):
-        arr = obj.array
-        values = [pd.NA if arr._mask[i] else next(it) for i in range(len(arr))]
-        return pd.Series(cls.array_cls._from_sequence(values), index=obj.index)
 
     @classmethod
     def to_dict(cls, obj):
@@ -443,10 +427,6 @@ class NoisyValueSerializer(ContainerSerializer):
         return [obj]
 
     @classmethod
-    def rebuild(cls, obj, it):
-        return next(it)
-
-    @classmethod
     def to_dict(cls, obj):
         return {
             "tag": cls.tag,
@@ -483,13 +463,6 @@ class ArraySerializer(ContainerSerializer):
         return list(obj.flat)
 
     @classmethod
-    def rebuild(cls, obj, it):
-        arr = np.empty(obj.shape, dtype=object)
-        for i in range(arr.size):
-            arr.flat[i] = next(it)
-        return arr
-
-    @classmethod
     def to_dict(cls, obj):
         return {
             "tag": cls.tag,
@@ -515,13 +488,6 @@ class DataFrameSerializer(ContainerSerializer):
         for col in obj.columns:
             flat.extend(serializer_for_obj(obj[col], accept=SeriesSerializer).children(obj[col]))
         return flat
-
-    @classmethod
-    def rebuild(cls, obj, it):
-        columns = {
-            col: serializer_for_obj(obj[col], accept=SeriesSerializer).rebuild(obj[col], it) for col in obj.columns
-        }
-        return pd.DataFrame(columns, index=obj.index)
 
     @classmethod
     def to_dict(cls, obj):
@@ -550,10 +516,6 @@ class ContingencyTableSerializer(ContainerSerializer):
         return ArraySerializer.children(obj.tbl)
 
     @classmethod
-    def rebuild(cls, obj, it):
-        return NoisyContingencyTable(ArraySerializer.rebuild(obj.tbl, it))
-
-    @classmethod
     def to_dict(cls, obj):
         return {"tag": cls.tag, "array": ArraySerializer.to_dict(obj.tbl)}
 
@@ -578,10 +540,6 @@ class TupleSerializer(ContainerSerializer):
         for item in obj:
             flat.extend(cls._item_serializer(item).children(item))
         return flat
-
-    @classmethod
-    def rebuild(cls, obj, it):
-        return tuple(cls._item_serializer(item).rebuild(item, it) for item in obj)
 
     @classmethod
     def to_dict(cls, obj):
@@ -645,10 +603,6 @@ def factor_from_dict(d, built, tables):
 def save(path, container):
     """Save a NoisyValue, ndarray of NoisyValues, or list/tuple of either to a JSON file."""
     serializer = serializer_for_obj(container, accept=ContainerSerializer)
-    flat = serializer.children(container)
-    consolidated = consolidate(*flat)
-    container = serializer.rebuild(container, iter(consolidated))
-
     nodes = walk(*(v._root for v in serializer.children(container)))
     groups = groups_of(nodes)
     # Two reads of one cell are two nodes with one key, of which one is saved

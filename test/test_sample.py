@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import conftest as noise
 
-from conftest import random_nodes, value_of
+from conftest import value_of
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import noisy_value_sampler
 from noisyvalue.sample import sample_noisy_values
@@ -101,32 +101,6 @@ def test_draws_follow_the_arithmetic_and_keep_their_type():
 
     product = sample_noisy_values(x, x * y, y, n=500, rng=0)
     np.testing.assert_array_equal(product[1].draws, product[0].draws * product[2].draws)
-
-
-def test_sources_drawn_alone_and_in_groups_share_one_interface():
-    import noisyvalue as nv
-    from noisyvalue.groups import SolvedAlone, SolvedGroup, solve_unknowns
-
-    plain = NoisyInt.observe(5, DiscreteGaussian, scale=2)
-    ranged = NoisyInt.observe(5, DiscreteGaussian, scale=2)
-    nv.assume_between(ranged, 4, 6)
-    a, b, total = (NoisyInt.observe(o, DiscreteGaussian, scale=2) for o in (3, 4, 7))
-    nv.assume_sum(total, [a, b])
-    nodes = [_unknown_of(v) for v in (plain, ranged, a, b, total)]
-    sources = solve_unknowns(nodes)
-    assert [type(s) for s in sources] == [SolvedGroup, SolvedAlone, SolvedAlone]
-    rng = np.random.default_rng(0)
-    for source in sources:
-        draws = source.draw(rng, 100)
-        values = source.transform(rng.random((source.dims, 100)))
-        assert draws.keys() == values.keys()
-    alone = sources[2].transform(np.array([[0.0, 0.5, 1.0]]))[_unknown_of(ranged).name]
-    assert sorted(alone) == [4, 5, 6]
-
-
-def _unknown_of(value):
-    (node,) = random_nodes(value)
-    return node
 
 
 def test_very_long_chains_of_operations_are_sampled_and_saved(tmp_path):

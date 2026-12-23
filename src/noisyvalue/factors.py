@@ -13,7 +13,7 @@ rescaled to total 1.  Nothing else is known, so nothing else needs saying:
   `assume_equal`, and `assume_between` of a sum)
 
 A flat prior is no factor at all.  A `Group` (`groups.py`) holds unknowns and
-their factors, and solves for them.  The first three involve a law
+their factors, and `solvers.py` solves for them.  The first three involve a law
 (`laws.py`), at parameters that are plain numbers.
 """
 
@@ -81,6 +81,9 @@ class Prior(LawFactor):
     def quantile(self, u, low, high):
         return self.law.quantile(self.params, u, low, high)
 
+    def moments(self, low, high):
+        return self.law.moments(self.params, low, high)
+
     @property
     def center(self):
         return self.params.loc
@@ -109,6 +112,10 @@ class Likelihood(LawFactor):
 
     def quantile(self, u, low, high):
         return self.obs - self.law.quantile(self.params, u, self.obs - high, self.obs - low)
+
+    def moments(self, low, high):
+        mean, variance = self.law.moments(self.params, self.obs - high, self.obs - low)
+        return self.obs - mean, variance
 
     @property
     def center(self):
@@ -153,6 +160,8 @@ class Suppressed(LawFactor):
         if len(k) == 0:
             raise ValueError(f"No suppressed value in [{low}, {high}]")
         log_weights = self.law.log_cdf(self.params, self.cutoff - k)
+        if log_weights.max() == -math.inf:
+            raise ValueError(f"No suppressed value in [{low}, {high}]")
         weights = np.exp(log_weights - log_weights.max())
         return int(k[0]), weights / weights.sum()
 

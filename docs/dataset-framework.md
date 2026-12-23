@@ -289,8 +289,8 @@ serialized and reloaded reproducibly. The cheapest path keeps `Name.fresh()`
 and has the view memo map keys to nodes, serializing the key map alongside the
 graph.
 
-**`consolidate()` will do less work.** Its eligibility rule is that a source
-appears exactly once across the joint expression (`consolidate.py:128`). Views
+**Merging Gaussians (`rewrites.py`) will do less work.** Its eligibility rule is
+that an unknown appears exactly once across the joint expression. Views
 increase sharing, so fewer sources qualify. That is correct behaviour, but the
 performance characteristics shift.
 

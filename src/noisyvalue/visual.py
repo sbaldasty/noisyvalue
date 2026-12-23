@@ -1,8 +1,7 @@
 import numpy as np
 
-from .expressions import Evaluation, describe
-from .groups import solve_unknowns
-from .sources import sources_of
+from .expressions import describe
+from .plan import Plan
 
 
 def _weighted_quantile(values, weights, q):
@@ -42,22 +41,21 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
     if quadrature_points < 2:
         raise ValueError("quadrature_points must be at least 2")
 
-    unknowns, draws = sources_of([noisy_value._root])
-    if draws:
+    # Unmerged, as a density estimate gets better with more grid points
+    plan = Plan([noisy_value], merge=False)
+    if plan.draws:
         raise ValueError(
             "Deterministic quadrature does not support dependent (hierarchical) noise; "
-            f"found {', '.join(draws)}. Use sample_noisy_values instead."
+            f"found {', '.join(plan.draws)}. Use sample_noisy_values instead."
         )
 
-    evaluation = Evaluation([noisy_value._root])
-    if not unknowns:
-        (value,) = evaluation.run({})
+    # As many axes as it takes to draw the unknowns; none if they are all pinned
+    n_axes = plan.dims
+    if n_axes == 0:
+        (value,) = plan.at(np.empty((0, 1)))
+        value = np.broadcast_to(value, (1,))[0]
         return np.asarray([value], dtype=float), np.asarray([1.0], dtype=float)
 
-    # As many axes per source as it takes to draw it: one for a source drawn
-    # alone, more for the needed members of a group
-    sources = solve_unknowns(unknowns.values())
-    n_axes = sum(source.dims for source in sources)
     total_points = quadrature_points ** n_axes
     if total_points > max_grid_points:
         raise ValueError(
@@ -70,13 +68,7 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
     u, u_weights = _unit_interval_nodes(quadrature_points)
     point_weights = np.prod(u_weights[grid], axis=0)
 
-    draws = {}
-    axis = 0
-    for source in sources:
-        draws.update(source.transform(u[grid[axis:axis + source.dims]]))
-        axis += source.dims
-
-    (z_values,) = evaluation.run(draws)
+    (z_values,) = plan.at(u[grid])
     z_values = np.array(np.broadcast_to(z_values, (total_points,)), dtype=float)
 
     weight_sum = float(np.sum(point_weights))

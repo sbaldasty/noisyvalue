@@ -12,6 +12,7 @@ from noisyvalue.dataset import DiscreteGaussianFamily, DiscreteLaplaceFamily
 from conftest import random_nodes
 from noisyvalue.pandas import NoisyIntArray
 from noisyvalue.release import SharedLatentRegistry, observe_release
+from noisyvalue.solvers import solve
 
 
 def _draws(*values, n=20_000, rng=0):
@@ -281,7 +282,7 @@ def test_order_of_assumptions_does_not_change_the_posterior():
         group = _source(v["state"]).group
         # exact marginal of each member, from its solved table
         return [belief.weights @ (belief.start + np.arange(len(belief.weights)))
-                for belief in (group.solve([_source(x).name]).belief for x in v.values())]
+                for belief in (solve(group, [_source(x).name]).belief for x in v.values())]
 
     expected = [(_enumerated_moments(DiscreteGaussian)[0])]
     for order in itertools.permutations(range(5)):
@@ -390,7 +391,7 @@ def test_a_long_chain_of_equalities():
     facts = [Linear({_source(x).name: 1, _source(y).name: -1}, 0.0, 0.0)
              for x, y in zip(values, values[1:])]
     measured = [f for x in values for f in _source(x).group.factors]
-    solved = Group([_source(x) for x in values], [*measured, *facts]).solve()
+    solved = solve(Group([_source(x) for x in values], [*measured, *facts]))
     draws = solved.draw(np.random.default_rng(0), 2_000)
     assert len(draws) == 1500 and len({d.tobytes() for d in draws.values()}) == 1
 
@@ -615,7 +616,7 @@ def test_a_total_at_the_very_end_of_what_is_possible(total):
 
 
 def test_drawing_from_wide_tables_in_pieces_changes_nothing(monkeypatch):
-    from noisyvalue.groups import Table
+    from noisyvalue.messages import Table
     parts = [NoisyInt.observe(o, DiscreteGaussian, scale=4) for o in (10, 20, 30, 40)]
     assume_sum(105, parts)
     whole = np.array(_draws(*parts, n=500))
@@ -671,7 +672,7 @@ def test_assume_sums_equals_one_assume_sum_per_key(order):
 
     for value, other in zip(values, one_by_one):
         beliefs = [
-            _source(v).group.solve([_source(v).name]).belief for v in (value, other)]
+            solve(_source(v).group, [_source(v).name]).belief for v in (value, other)]
         assert beliefs[0].start == beliefs[1].start
         np.testing.assert_allclose(beliefs[0].weights, beliefs[1].weights, atol=1e-12)
 
@@ -709,7 +710,7 @@ def _observed(*obs):
     (lambda v: 900, lambda v: [v[2], v[3]], ValueError, "'bad'.*contradicts"),
     (lambda v: 900, lambda v: [v[2]], ValueError, "'bad'.*contradicts"),
     (lambda v: 6, lambda v: [2, 3], ValueError, "'bad'.*differ by 1"),
-    (lambda v: v[0], lambda v: [v[1], v[2]], NotImplementedError, "'bad'.*already linked"),
+    (lambda v: v[0], lambda v: [v[1], v[2]], NotImplementedError, "(?s)'bad'.*already linked"),
     (lambda v: v[0], lambda v: [v[2] * v[3]], NotImplementedError, "'bad'.*nonlinear"),
     (lambda v: v[0], lambda v: [], ValueError, "'bad'.*at least one part"),
     (lambda v: v[0], lambda v: v[2], TypeError, "'bad'.*collection"),
@@ -854,7 +855,7 @@ def test_priors_and_sums_combine_exactly():
     nv.assume_prior(b, _DIE)
     assume_sum(7, [a, b])
     group = _source(a).group
-    belief = group.solve([_source(a).name]).belief
+    belief = solve(group, [_source(a).name]).belief
     np.testing.assert_allclose(belief.weights, np.full(6, 1 / 6), atol=0.02)
 
 

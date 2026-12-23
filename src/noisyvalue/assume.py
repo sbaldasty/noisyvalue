@@ -9,7 +9,7 @@ and an assumption that cannot be made raises an error and changes nothing.
 
 Assumptions may come in any order.  Each puts the unknowns it mentions into a
 group (see `groups.py`) with its factor, and so do later ones about the same
-values, as long as every new sum links values that were not already linked.
+values, as long as one of the solvers (`solvers.py`) can combine them all.
 Without a prior (`assume_prior`, `assume_alike`), every true value is taken to
 be equally likely.  An unlinked set of
 values must really be independent: that is checked against the unknowns the
@@ -33,9 +33,11 @@ from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .expressions import exact, linear_form
 from .factors import Linear, Prior, Range, learn_prior
 from .graph import Draw, Name, Operation, Unknown, walk
-from .groups import Contradiction, Group, Table, groups_of
+from .groups import Group, groups_of
 from .laws import Tabulated, Weights
+from .messages import Contradiction, belief, has_table
 from .operations import number
+from .solvers import solve
 from .sources import sources_of
 
 
@@ -94,10 +96,11 @@ def assume_sum(total, parts):
     any part may be a plain number, so `assume_sum(100, [a, b])` says that the
     sum is known exactly.  Totals may themselves be parts of other totals.
 
-    The noise must be integer-valued, and the values not already linked by
-    other assumptions or a shared source, since the result is only exact for
-    sums that nest like a tree.  Row and column totals of one table do not, for
-    example.  Repeating an assumption is harmless.
+    With integer-valued noise, the sums must nest like a tree.  Row and column
+    totals of one table do not, for example.  With `Gaussian` noise, sums may
+    overlap in any way, but then the values cannot have ranges.  Mixtures of the
+    two, and other continuous noise, are not supported (see `solvers.py`).
+    Repeating an assumption is harmless.
 
     To assume many sums, `assume_sums` is much faster than a loop.
 
@@ -252,8 +255,8 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     likelihoods = []
     for form in forms:
         node, slope, offset = _prior_target(form)
-        belief = node.group.belief(Table, node.name)
-        likelihoods.append(_mapped(belief.start, belief.weights, slope, offset))
+        table = belief(node.group, node.name)
+        likelihoods.append(_mapped(table.start, table.weights, slope, offset))
     pmf = learn_prior(likelihoods, low=low, high=high, bins=bins)
     for form in forms:
         plan.add_prior(form, pmf.values, pmf.weights)
@@ -456,6 +459,7 @@ class _Plan:
     def __init__(self):
         self._groups = {}   # name -> new Group, for the unknowns involved
         self._keys = {}     # terms of a sum -> the key it was added for
+        self._loops = set()  # terms of the sums that closed a loop
 
     def add(self, form, low, high, key=_NO_KEY):
         """Plan for `low <= form <= high`."""
@@ -511,16 +515,14 @@ class _Plan:
             terms = {name: -sign for name, sign in terms.items()}
             low, high = -high, -low
         terms = {name: int(sign) for name, sign in terms.items()}
-        low, high = float(_ceil(low)), float(_floor(high))
-
         groups = [self._group_of(node) for node in form.nodes.values()]
+        if all(group.integer_valued(name) for group, name in zip(groups, form.nodes)):
+            low, high = _ceil(low), _floor(high)
+        low, high = float(low), float(high)
         groups = list({id(g): g for g in groups}.values())
         same = frozenset(terms.items())
         if same not in groups[0].linears and len(groups) < len(terms):
-            raise NotImplementedError(
-                "Cannot make this assumption because some of the values are "
-                "already linked to each other by others; only sums that nest "
-                "like a tree are supported")
+            self._loops.add(same)
 
         # Into the largest, so that building up a big group stays cheap
         merged = max(groups, key=lambda g: g.size)
@@ -529,6 +531,8 @@ class _Plan:
                 merged.absorb(group)
                 self._groups.update(dict.fromkeys(group.nodes, merged))
         merged.add(Linear(terms, low, high))
+        if merged.linears[same].low > merged.linears[same].high:
+            raise ValueError(_CONTRADICTION)
         self._keys[same] = key
 
     def _group_of(self, node):
@@ -540,11 +544,28 @@ class _Plan:
 
     def _solve(self, group):
         try:
-            group.solve()
+            solve(group)
+        except NotImplementedError as error:
+            closing = [terms for terms in group.linears if terms in self._loops]
+            with _about(self._keys[closing[0]] if closing else _NO_KEY):
+                raise NotImplementedError(f"Cannot make this assumption. {error}") from None
         except Contradiction as error:
             terms = frozenset(error.factor.terms.items()) if error.factor else None
             with _about(self._keys.get(terms, _NO_KEY)):
                 raise ValueError(_CONTRADICTION) from None
+
+
+def learn(node, make_factor):
+    """Add the factor that `make_factor` gives for the name of the unknown
+    `node`.  Every value built from it reflects that."""
+    group = Group(node.group.nodes.values(), node.group.factors)
+    group.add(make_factor(node.name))
+    if group.only_law is None:
+        try:
+            solve(group)
+        except Contradiction:
+            raise ValueError(_CONTRADICTION) from None
+    group.attach()
 
 
 def _prior_target(form):
@@ -558,7 +579,7 @@ def _prior_target(form):
             "Cannot assume a prior for a value other than an observed whole "
             "number, plus or minus a whole number")
     node = form.nodes[name]
-    if not all(map(Table.accepts, node.group.laws(name))):
+    if not all(map(has_table, node.group.laws(name))):
         raise NotImplementedError(
             "Cannot assume a prior for a value with continuous noise: only "
             "integer-valued noise is supported")
@@ -585,9 +606,9 @@ def _possible(group, name):
     if low > high:
         return False
     laws = group.laws(name)
-    if all(map(Table.accepts, laws)):
+    if all(map(has_table, laws)):
         try:
-            group.belief(Table, name)
+            belief(group, name)
         except Contradiction:
             return False
         return True

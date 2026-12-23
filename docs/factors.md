@@ -87,20 +87,53 @@ of the time with flat priors and 92% with a learned prior.
 
 ## How factors are solved
 
-A `Group` holds the unknowns that factors tie together, and the factors. Its
-`Linear` factors must form a tree: following them from unknown to unknown never
-leads back to the start. On a tree the posterior is exact, by message passing:
-the factors of each unknown alone make a table of probabilities, and
-the tables are combined along the sums. An assumption that would close a loop,
-such as the row *and* column totals of one table, is refused.
+A `Group` holds the unknowns that factors tie together, and the factors.
+Different groups are independent, so each is solved on its own, by the first
+solver that accepts it:
 
-An unknown with a single measurement or prior, and perhaps a range, is drawn from
-that law directly, truncated to the range. That keeps the common case fast, and
-works for continuous laws too. Assumed priors and sums need integer-valued noise.
+| Solver | Accepts | How |
+|---|---|---|
+| `direct` | one unknown with one law, and perhaps a range | draws from that law, restricted to the range |
+| `gaussian` | `Gaussian` unknowns tied by exact sums, which may overlap | linear algebra |
+| `tree` | whole numbers tied by sums or ranges of sums that nest like a tree | tables of probabilities, combined along the sums |
 
-Every assumption is checked before it is made: one that closes a loop or
-contradicts what is known raises an error and changes nothing. A value takes
-one prior; a second is refused, since priors multiply and repeating one would
-count it twice.
+All three are exact, up to rounding and the far tails that tables leave out. If
+none accepts a group, the assumption that led there is refused, with the reason
+of each solver. Nothing falls back on an approximation by itself. Tying the
+counts of one table to both its row *and* its column totals is refused, for
+example: only the tree solver takes whole numbers, and those sums do not nest.
+
+`nv.explain(x, y)` shows how values would be computed:
+
+```text
+tree solver, exact: 2 unknowns in 1 independent group
+direct solver, exact: 1 unknown in 1 independent group
+then, given the unknowns: 1 draw
+```
+
+The stages feed each other in one direction. Solved unknowns become the
+parameters of draws, draws become the parameters of further draws, and
+operations are computed on all of them. What travels is draws, not
+distributions, and nothing travels back, because nothing is observed about a
+draw.
+
+Every assumption is checked before it is made: one that no solver can handle, or
+that contradicts what is known, raises an error and changes nothing. A value
+takes one prior; a second is refused, since priors multiply and repeating one
+would count it twice.
+
+## Rewriting graphs
+
+A graph can be rewritten into one that takes less work, in two senses:
+
+- **The same function.** `x - x` is 0 in every draw, whatever `x` is. Such a
+  rewrite is about one expression, holds forever, and can be made at any time.
+- **The same distribution.** If `x` and `y` are independent Gaussians, `x + y` can be
+  replaced by a single Gaussian `w`. No draw of `w` is a sum of draws of `x` and `y`;
+  only the distribution agrees. That is wrong as soon as `x` is also wanted by
+  itself, or something is assumed about it later.
+
+So the second kind is only made while planning a computation, when everything
+that is wanted together is known, and never changes a value (`rewrites.py`).
 
 ::: noisyvalue.factors

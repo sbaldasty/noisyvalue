@@ -1,11 +1,8 @@
 import numpy as np
 
 from . import util
-from .consolidate import consolidate
 from .core import NoisyValue
-from .expressions import Evaluation
-from .groups import solve_unknowns
-from .sources import sources_of
+from .plan import Plan
 
 
 def _cast_draws(arr, dtype):
@@ -27,44 +24,35 @@ def noisy_value_sampler(*vals):
     snapshot: assumptions made about the values afterwards (see
     `noisyvalue.assume`) do not affect it, so prepare a new one to see them.
     """
-    vals = util.as_nonempty_tuple(vals, NoisyValue)
-    vals = consolidate(*vals)
-
-    return NoisyValueSampler(vals)
+    return NoisyValueSampler(util.as_nonempty_tuple(vals, NoisyValue))
 
 
 def sample_noisy_values(*vals, n=1000, rng=None):
     """Jointly sample one or more noisy values.
 
-    Shared unknowns and draws are sampled once per draw, then reused across all requested values to preserve dependencies.
+    Unknowns and draws that values share are sampled once per draw and reused,
+    which preserves the dependence between the values.
     """
     sampler = noisy_value_sampler(*vals)
     return sampler.sample(n=n, rng=rng)
 
 
 class NoisyValueSampler:
+    """Draws from the `plan` made for some values (see `plan.py`)."""
+
     def __init__(self, vals):
-        self._vals = tuple(vals)
-        roots = [v._root for v in self._vals]
-        # The unknowns are drawn first, from their joint posterior.  Then every
-        # other node is evaluated for all draws at once, after the ones it
-        # depends on, `Draw` nodes included.
-        self._unknowns = solve_unknowns(sources_of(roots).unknowns.values())
-        self._evaluation = Evaluation(roots)
+        self._dtypes = tuple(type(v._obs) for v in vals)
+        self.plan = Plan(vals)
 
     def sample(self, n=1000, rng=None):
-        dtypes = tuple(type(value._obs) for value in self._vals)
         rng = util.generator(rng)
 
         if n <= 0:
-            return tuple(SampleBatch(np.array([], dtype=dtype)) for dtype in dtypes)
+            return tuple(SampleBatch(np.array([], dtype=dtype)) for dtype in self._dtypes)
 
-        draws = {}
-        for solved in self._unknowns:
-            draws.update(solved.draw(rng, n))
         return tuple(
             SampleBatch(_cast_draws(np.broadcast_to(values, (n,)), dtype))
-            for values, dtype in zip(self._evaluation.run(draws, rng, n), dtypes))
+            for values, dtype in zip(self.plan.sample(rng, n), self._dtypes))
 
 
 class SampleBatch:
