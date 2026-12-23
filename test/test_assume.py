@@ -3,7 +3,6 @@ import itertools
 import numpy as np
 import pandas as pd
 import pytest
-import sympy as sp
 
 import noisyvalue as nv
 from noisyvalue import (
@@ -56,14 +55,14 @@ def test_values_built_earlier_and_later_both_reflect_the_assumption():
 
 
 def test_ranges_accumulate_in_any_order():
-    ranges = [(0, sp.oo), (-5, 8), (2, 20)]
+    ranges = [(0, np.inf), (-5, 8), (2, 20)]
     ends = set()
     for order in (ranges, ranges[::-1]):
         x = NoisyInt.observe(3, DiscreteGaussian, scale=3)
         for low, high in order:
             assume_between(x, low, high)
         node = _source(x)
-        ends.add(node.group.range(node.expr))
+        ends.add(node.group.range(node.name))
         draws = _draws(x)
         assert (draws.min(), draws.max()) == (2, 8)
     assert len(ends) == 1
@@ -281,7 +280,7 @@ def test_order_of_assumptions_does_not_change_the_posterior():
         group = _source(v["state"]).group
         # exact marginal of each member, from its solved table
         return [belief.weights @ (belief.start + np.arange(len(belief.weights)))
-                for belief in (group.solve([_source(x).expr])._belief for x in v.values())]
+                for belief in (group.solve([_source(x).name])._belief for x in v.values())]
 
     expected = [(_enumerated_moments(DiscreteGaussian)[0])]
     for order in itertools.permutations(range(5)):
@@ -389,7 +388,7 @@ def test_a_long_chain_of_equalities():
         assert _source(x).group is None
     from noisyvalue.factors import Linear
     from noisyvalue.groups import Group
-    facts = [Linear({_source(x).expr: 1, _source(y).expr: -1}, 0.0, 0.0)
+    facts = [Linear({_source(x).name: 1, _source(y).name: -1}, 0.0, 0.0)
              for x, y in zip(values, values[1:])]
     solved = Group([_source(x) for x in values], facts).solve()
     draws = solved.draw(np.random.default_rng(0), 2_000)
@@ -513,7 +512,7 @@ def test_plotting_uses_the_joint_posterior_of_tied_values():
 
 
 def test_rereading_a_member_of_a_group_is_refused():
-    read = lambda: DiscreteGaussianFamily().cell(3, 9.0, symbol="row")
+    read = lambda: DiscreteGaussianFamily().cell(3, 9.0, name="row")
     other = _observe(5)
     first, again = read(), read()
     assume_sum(8, [first, other])
@@ -551,10 +550,10 @@ def test_copy_preserves_hierarchical_noise():
     np.testing.assert_array_equal(a, b)
 
 
-# ── one symbol, two versions ──────────────────────────────────────────────────
+# ── one name, two versions ────────────────────────────────────────────────────
 
 def test_rereading_a_value_after_an_assumption_is_refused():
-    read = lambda: DiscreteGaussianFamily().cell(3, 9.0, symbol="row")
+    read = lambda: DiscreteGaussianFamily().cell(3, 9.0, name="row")
     first, again = read(), read()
     a, b = _draws(first, again)             # same source, same distribution: fine
     np.testing.assert_array_equal(a, b)
@@ -671,7 +670,7 @@ def test_assume_sums_equals_one_assume_sum_per_key(order):
 
     for value, other in zip(values, one_by_one):
         beliefs = [
-            _source(v).group.solve([_source(v).expr])._belief for v in (value, other)]
+            _source(v).group.solve([_source(v).name])._belief for v in (value, other)]
         assert beliefs[0].start == beliefs[1].start
         np.testing.assert_allclose(beliefs[0].weights, beliefs[1].weights, atol=1e-12)
 
@@ -842,7 +841,7 @@ def test_priors_and_sums_combine_exactly():
     nv.assume_prior(b, _DIE)
     assume_sum(7, [a, b])
     group = _source(a).group
-    belief = group.solve([_source(a).expr]).belief
+    belief = group.solve([_source(a).name]).belief
     np.testing.assert_allclose(belief.weights, np.full(6, 1 / 6), atol=0.02)
 
 

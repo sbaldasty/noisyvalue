@@ -1,20 +1,21 @@
 import json
+import pathlib
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
-import sympy as sp
 
 import conftest as noise
 import noisyvalue as nv
 from noisyvalue.contingency import NoisyContingencyTable
 from noisyvalue.core import NoisyBool, NoisyFloat, NoisyInt
-from noisyvalue.graph import NoiseNode
+from noisyvalue.graph import NoiseNode, operate
+from noisyvalue.operations import OPERATIONS
 from noisyvalue.laws import DiscreteGaussian, Law, Params
 from noisyvalue.sample import noisy_value_sampler, sample_noisy_values
-from noisyvalue.io import LawSerializer, expr_to_dict, load, save
+from noisyvalue.io import LawSerializer, load, save
 from noisyvalue.pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
@@ -116,7 +117,7 @@ def test_loaded_values_can_be_jointly_sampled_with_new_values(tmp_path):
     v = NoisyFloat.draw(3.0, noise.gaussian(0, 0.5), rng=0)
     rt = _roundtrip(tmp_path, v)
     fresh = NoisyFloat.draw(7.0, noise.gaussian(0, 0.5), rng=1)
-    # This would raise if symbol names collided.
+    # This would raise if names collided.
     batch_rt, batch_fresh = sample_noisy_values(rt, fresh, n=200, rng=3)
     assert batch_rt.draws.shape == (200,)
     assert batch_fresh.draws.shape == (200,)
@@ -173,7 +174,7 @@ def test_saved_file_is_valid_json_with_expected_keys(tmp_path):
     p = tmp_path / "data.json"
     save(p, v)
     doc = json.loads(p.read_text())
-    assert doc["version"] == 12
+    assert doc["version"] == 13
     assert "nodes" in doc
     assert "container" in doc
     assert doc["container"]["tag"] == "noisy_float"
@@ -230,22 +231,6 @@ def test_load_rejects_an_unknown_factor(tmp_path):
         load(p)
 
 
-def test_version_9_groups_still_load(tmp_path):
-    a, b, total = (NoisyInt.observe(o, DiscreteGaussian, scale=3) for o in (10, 20, 36))
-    nv.assume_sum(total, [a, b])
-    p = tmp_path / "data.json"
-    save(p, (a, b, total))
-    # Rewritten as version 9 wrote it: sums under "facts", untagged, no members
-    doc = json.loads(p.read_text())
-    doc["version"] = 9
-    doc["groups"] = [
-        {"facts": [{k: v for k, v in f.items() if k != "tag"} for f in g["factors"]]}
-        for g in doc["groups"]]
-    p.write_text(json.dumps(doc))
-    draws = [s.draws for s in sample_noisy_values(*load(p), n=2000, rng=0)]
-    assert (draws[0] + draws[1] == draws[2]).all()
-
-
 def test_truncated_noise_with_a_noisy_parent_survives_roundtrip(tmp_path):
     parent = NoisyFloat.gaussian(0, 1, obs=0.0)
     child = NoisyFloat.gaussian(parent, 1, low=0, obs=1.0)
@@ -256,81 +241,75 @@ def test_truncated_noise_with_a_noisy_parent_survives_roundtrip(tmp_path):
     assert loaded[1].min() >= 0
 
 
-def _as_version_10(doc, bounds):
-    """`doc` as version 10 wrote it: truncation among the parameters of the
-    location-scale laws.  `bounds` gives the ends for nodes by name; the rest
-    are unbounded."""
-    doc["version"] = 10
-    for name, node in doc["nodes"].items():
-        if node["tag"] == "noise" and node["law"] in ("gaussian", "discrete_gaussian"):
-            low, high = bounds.get(name, (-sp.oo, sp.oo))
-            node["params"].update(low=expr_to_dict(low), high=expr_to_dict(high))
-    return doc
+# ── files of earlier versions ─────────────────────────────────────────────────
 
-
-def test_version_10_truncation_in_parameters_becomes_a_range(tmp_path):
-    p = tmp_path / "data.json"
-    save(p, NoisyFloat.gaussian(0, 1, obs=0.5))
-    doc = json.loads(p.read_text())
-    (name,) = [k for k, d in doc["nodes"].items() if d["tag"] == "noise"]
-    p.write_text(json.dumps(_as_version_10(doc, {name: (0, sp.oo)})))
-    draws = sample_noisy_values(load(p), n=2000, rng=0)[0].draws
-    assert draws.min() >= 0 and draws.max() > 1
-
-
-def test_version_10_truncation_joins_the_ranges_of_a_group(tmp_path):
-    a = NoisyInt.observe(4, DiscreteGaussian, scale=3)
-    b = NoisyInt.observe(6, DiscreteGaussian, scale=3)
-    nv.assume_sum(10, [a, b])
-    nv.assume_between(a, -10, 10)
-    p = tmp_path / "data.json"
-    save(p, (a, b))
-    doc = json.loads(p.read_text())
-    (group,) = doc["groups"]
-    (ranged,) = [f["symbol"] for f in group["factors"] if f["tag"] == "range"]
-    # the noise of `a` truncated to [-1, 3] by its law, as version 10 kept it
-    p.write_text(json.dumps(_as_version_10(doc, {ranged: (-1, 3)})))
-    a, b = load(p)
-    (node,) = [n for n in a._root.closure() if isinstance(n, NoiseNode)]
-    assert len(node.group.nodes) == 2
-    # a = 4 - noise, so a in [-10, 10] is noise in [-6, 14], here narrowed
-    assert node.group.range(node.expr) == (-1, 3)
-    draws = [s.draws for s in sample_noisy_values(a, b, n=2000, rng=0)]
-    assert (draws[0] + draws[1] == 10).all()
-    assert draws[0].min() >= 1 and draws[0].max() <= 5
-
-
-def _as_version_11(doc):
-    """`doc` as version 11 wrote it: every derived node had constraints."""
-    doc["version"] = 11
-    for node in doc["nodes"].values():
-        if node["tag"] == "derived":
-            node["constraints"] = []
-    return doc
-
-
-def test_version_11_files_still_load(tmp_path):
-    p = tmp_path / "v.json"
-    x = NoisyFloat.gaussian(0, 1, obs=2.0)
-    save(p, (x, 2 * x + 1))
-    p.write_text(json.dumps(_as_version_11(json.loads(p.read_text()))))
-    a, b = (s.draws for s in sample_noisy_values(*load(p), n=100, rng=0))
-    np.testing.assert_allclose(b, 2 * a + 1)
+@pytest.mark.parametrize("version", [9, 10, 12])
+def test_files_from_before_version_13_still_load(version):
+    # Written by the library as it was then, except that version 9 and 10
+    # files were made from version 12 ones; see `saved_files/README.md`
+    data = pathlib.Path(__file__).parent / "saved_files"
+    a, b, total, x, child, guarded, flag, root = load(data / f"version_{version}.json")
+    draws = [s.draws for s in sample_noisy_values(
+        a, b, total, x, child, guarded, flag, root, n=4000, rng=0)]
+    a, b, total, x, child, guarded, flag, root = draws
+    assert (a + b == total).all()
+    assert a.min() >= 0 and total.mean() == pytest.approx(36, abs=3)
+    assert x.min() >= 0
+    np.testing.assert_allclose(guarded, np.where(x > 1, 2 * x + 0.5, -1))
+    np.testing.assert_array_equal(flag, (x <= 1) | ~(a == b))
+    np.testing.assert_allclose(root, np.sqrt(np.abs(child)) * np.exp(-x) / 3)
+    assert np.corrcoef(x, child)[0, 1] > 0.3
 
 
 def test_files_with_latents_are_refused(tmp_path):
     p = tmp_path / "v.json"
-    save(p, 2 * NoisyFloat.gaussian(0, 1, obs=2.0) + 1)
-    doc = _as_version_11(json.loads(p.read_text()))
-    pinned = json.loads(json.dumps(doc))
-    for node in pinned["nodes"].values():
-        if node["tag"] == "derived":
-            node["constraints"] = [node["definition"]]
-    doc["nodes"]["theta"] = {"tag": "latent", "deps": []}
-    for bad in (pinned, doc):
-        p.write_text(json.dumps(bad))
+    definition = {"tag": "Rational", "p": 1, "q": 1}
+    latent = {"theta": {"tag": "latent", "deps": []}}
+    pinned = {"d": {"tag": "derived", "deps": [], "definition": definition,
+                    "constraints": [definition]}}
+    for nodes in (latent, pinned):
+        p.write_text(json.dumps({"version": 11, "nodes": nodes, "container": {}}))
         with pytest.raises(ValueError, match="latent variables"):
             load(p)
+
+
+@pytest.mark.parametrize("change, match", [
+    (("tag", "mystery"), "Unknown kind of node.*mystery"),
+    (("name", "mystery"), "Unknown operation.*mystery"),
+])
+def test_load_rejects_unknown_nodes_and_operations(tmp_path, change, match):
+    p = tmp_path / "v.json"
+    save(p, NoisyFloat.gaussian(0, 1, obs=2.0).exp())
+    doc = json.loads(p.read_text())
+    (node,) = [d for d in doc["nodes"].values() if d["tag"] == "operation"]
+    node.update([change])
+    p.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match=match):
+        load(p)
+
+
+@pytest.mark.parametrize("name", sorted(OPERATIONS))
+def test_every_operation_survives_a_roundtrip(tmp_path, name):
+    # `noisy_max` and `noisy_min` could not be saved once
+    x, y = NoisyFloat.gaussian(2, 1, obs=2.0), NoisyFloat.gaussian(3, 1, obs=3.0)
+    truth = (x > 2)._root, (y > 3)._root
+    args = {"where": (truth[0], x._root, y._root), "and": truth, "or": truth, "not": truth[:1],
+            **dict.fromkeys(("absolute", "exp", "log", "sqrt", "floor"), (x._root,))
+            }.get(name, (x._root, y._root))
+    value = NoisyFloat(0.0, operate(name, *args))
+    before, after = (sample_noisy_values(v, n=200, rng=0)[0].draws
+                     for v in (value, _roundtrip(tmp_path, value)))
+    np.testing.assert_array_equal(before, after)
+
+
+def test_infinite_and_nan_constants_are_saved_as_strict_json(tmp_path):
+    x = NoisyFloat.gaussian(0, 1, obs=2.0)
+    value = x.guarded(x > 0) + NoisyFloat.lift(0.0)
+    p = tmp_path / "v.json"
+    save(p, value)
+    json.loads(p.read_text(), parse_constant=lambda c: pytest.fail(f"{c} is not JSON"))
+    draws = sample_noisy_values(load(p), n=100, rng=0)[0].draws
+    assert 0 < np.isnan(draws).sum() < 100
 
 
 def test_load_rejects_unknown_version(tmp_path):
@@ -509,7 +488,7 @@ def test_custom_law_with_a_serializer_survives_roundtrip(tmp_path):
     node, = [x for x in rt_v._root.closure()
              if isinstance(x, NoiseNode) and x.law is Exponential]
     # the parameter still refers to the loaded rate, not a copy of it
-    assert node.params.rate == rt_rate._root.expr
+    assert node.params.rate is rt_rate._root
     orig, loaded = (sample_noisy_values(x, n=200, rng=0)[0].draws for x in (v, rt_v))
     assert np.array_equal(orig, loaded)
 

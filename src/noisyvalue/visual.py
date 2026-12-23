@@ -1,6 +1,6 @@
 import numpy as np
-import sympy as sp
 
+from .expressions import Evaluation, describe
 from .groups import solve_sources
 from .sources import sources_of
 
@@ -43,25 +43,20 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
         raise ValueError("quadrature_points must be at least 2")
 
     independent, dependent = sources_of([noisy_value._root])
-    value_expr = noisy_value.expr
-    needed_symbols = value_expr.free_symbols
-
-    dependent_symbols = needed_symbols & dependent.keys()
-    if dependent_symbols:
+    if dependent:
         raise ValueError(
             "Deterministic quadrature does not support dependent (hierarchical) noise; "
-            f"found {sorted(map(str, dependent_symbols))}. Use sample_noisy_values instead."
+            f"found {', '.join(dependent)}. Use sample_noisy_values instead."
         )
 
-    integration_syms = sorted(needed_symbols & independent.keys(), key=str)
-
-    if not integration_syms:
-        value = float(value_expr)
+    evaluation = Evaluation([noisy_value._root])
+    if not independent:
+        (value,) = evaluation.run({})
         return np.asarray([value], dtype=float), np.asarray([1.0], dtype=float)
 
     # As many axes per source as it takes to draw it: one for a source drawn
     # alone, more for the needed members of a group
-    sources = solve_sources(independent[sym] for sym in integration_syms)
+    sources = solve_sources(independent.values())
     n_axes = sum(source.dims for source in sources)
     total_points = quadrature_points ** n_axes
     if total_points > max_grid_points:
@@ -75,16 +70,14 @@ def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_
     u, u_weights = _unit_interval_nodes(quadrature_points)
     point_weights = np.prod(u_weights[grid], axis=0)
 
-    sym_to_values = {}
+    draws = {}
     axis = 0
     for source in sources:
-        sym_to_values.update(source.transform(u[grid[axis:axis + source.dims]]))
+        draws.update(source.transform(u[grid[axis:axis + source.dims]]))
         axis += source.dims
 
-    z_values = np.empty(total_points, dtype=float)
-    for point_index in range(total_points):
-        draws = {sym: sym_to_values[sym][point_index] for sym in integration_syms}
-        z_values[point_index] = float(value_expr.subs(draws))
+    (z_values,) = evaluation.run(draws)
+    z_values = np.array(np.broadcast_to(z_values, (total_points,)), dtype=float)
 
     weight_sum = float(np.sum(point_weights))
     if weight_sum <= 0.0 or not np.isfinite(weight_sum):
@@ -147,10 +140,10 @@ def plot(
     ax=None,
 ):
     """
-    Plot posterior densities of each NoisyFloat's composed expression.
+    Plot posterior densities of each noisy value.
 
     This is deterministic (no Monte Carlo): it approximates integration over all
-    noise symbols using tensor-product Gauss-Legendre quadrature in quantile
+    random sources using tensor-product Gauss-Legendre quadrature in quantile
     space, then uses weighted KDE to render a smooth density curve.
     """
     if not noisy_values:
@@ -168,7 +161,6 @@ def plot(
 
     curves = []
     for idx, noisy_value in enumerate(noisy_values, start=1):
-        value_expr = noisy_value.expr
         z_values, z_weights = _compute_posterior_quadrature_points(
             noisy_value,
             quadrature_points=quadrature_points,
@@ -182,7 +174,7 @@ def plot(
             tail_quantile=tail_quantile,
         )
 
-        label = f"expr_{idx}: {sp.sstr(value_expr)}"
+        label = f"expr_{idx}: {describe(noisy_value._root)}"
         ax.plot(x_grid, density, linewidth=2.0, label=label)
         curves.append(
             {

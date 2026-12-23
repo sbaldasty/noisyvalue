@@ -31,13 +31,14 @@ another family of laws exactly means adding a `Message` class to
 `MESSAGE_KINDS`.
 """
 
+import math
 from typing import NamedTuple
 
 import numpy as np
-import sympy as sp
 
 from .factors import Linear, Prior, Range
-from .graph import NoiseNode
+from .graph import NoiseNode, same_function
+from .operations import number
 
 
 class Contradiction(ValueError):
@@ -246,10 +247,10 @@ class Group:
     """
 
     def __init__(self, nodes, factors=()):
-        self.nodes = {node.expr: node for node in nodes}
+        self.nodes = {node.name: node for node in nodes}
         self.linears = {}  # frozenset of the terms of a Linear -> the Linear
-        self.ranges = {}   # symbol -> Range
-        self.priors = {}   # symbol -> Prior
+        self.ranges = {}   # name -> Range
+        self.priors = {}   # name -> Prior
         for factor in factors:
             self.add(factor)
 
@@ -273,15 +274,15 @@ class Group:
                     factor.terms, max(known.low, factor.low), min(known.high, factor.high))
             self.linears[terms] = factor
         elif isinstance(factor, Range):
-            known = self.ranges.get(factor.symbol)
+            known = self.ranges.get(factor.name)
             if known is not None:
-                factor = Range(factor.symbol, sp.Max(known.low, factor.low),
-                               sp.Min(known.high, factor.high))
-            self.ranges[factor.symbol] = factor
+                factor = Range(factor.name, max(known.low, factor.low),
+                               min(known.high, factor.high))
+            self.ranges[factor.name] = factor
         elif isinstance(factor, Prior):
-            if factor.symbol in self.priors:
-                raise ValueError(f"{factor.symbol} already has a prior")
-            self.priors[factor.symbol] = factor
+            if factor.name in self.priors:
+                raise ValueError(f"{factor.name} already has a prior")
+            self.priors[factor.name] = factor
         else:
             raise TypeError(f"Not a factor: {factor!r}")
 
@@ -292,10 +293,10 @@ class Group:
         self.ranges.update(other.ranges)
         self.priors.update(other.priors)
 
-    def range(self, symbol):
-        """The ends of a member's range, as SymPy numbers."""
-        r = self.ranges.get(symbol)
-        return (-sp.oo, sp.oo) if r is None else (r.low, r.high)
+    def range(self, name):
+        """The ends of a member's range, as plain numbers."""
+        r = self.ranges.get(name)
+        return (-math.inf, math.inf) if r is None else (r.low, r.high)
 
     @property
     def lone(self):
@@ -303,11 +304,11 @@ class Group:
         a range, which its law is restricted to."""
         return len(self.nodes) == 1 and not self.linears and not self.priors
 
-    def _belief(self, kind, symbol):
-        node = self.nodes[symbol]
-        low, high = self.range(symbol)
+    def _belief(self, kind, name):
+        node = self.nodes[name]
+        low, high = self.range(name)
         belief = kind.of(node.law, node.params.map(float), float(low), float(high))
-        prior = self.priors.get(symbol)
+        prior = self.priors.get(name)
         return belief if prior is None else belief.weighted(prior)
 
     def attach(self):
@@ -315,7 +316,7 @@ class Group:
             node.group = self
 
     def solve(self, wanted=None):
-        """The joint posterior of the symbols `wanted` (default all).
+        """The joint posterior of the members `wanted`, by name (default all).
 
         Raises `Contradiction` if the factors cannot all hold, and
         `NotImplementedError` if no kind of message suits every member.  A
@@ -329,10 +330,10 @@ class Group:
         root = min(wanted, key=str)
 
         # Top-down: each sum with the member it was reached from
-        linears_at = {symbol: [] for symbol in self.nodes}
+        linears_at = {name: [] for name in self.nodes}
         for linear in self.linears.values():
-            for symbol in linear.terms:
-                linears_at[symbol].append(linear)
+            for name in linear.terms:
+                linears_at[name].append(linear)
         reached = []
         frontier = [(root, None)]
         while frontier:
@@ -340,12 +341,12 @@ class Group:
             for linear in linears_at[parent]:
                 if linear is via:
                     continue
-                children = [symbol for symbol in linear.terms if symbol != parent]
+                children = [name for name in linear.terms if name != parent]
                 reached.append((linear, parent, children))
                 frontier.extend((child, linear) for child in children)
 
         # Bottom-up: fold each sum into the member it was reached from
-        beliefs = {symbol: self._belief(kind, symbol) for symbol in self.nodes}
+        beliefs = {name: self._belief(kind, name) for name in self.nodes}
         steps = []
         for linear, parent, children in reversed(reached):
             parts = [_signed(beliefs[c], linear.terms[c]) for c in children]
@@ -387,7 +388,7 @@ class Group:
 class _Sum(NamedTuple):
     """A node of the binary tree that adds up the parts of a `Linear`."""
     message: Message
-    symbol: object = None  # at a leaf, the member to draw, if it is wanted
+    name: object = None  # at a leaf, the member to draw, if it is wanted
     halves: tuple = ()     # the two nodes this one is the sum of
 
     @property
@@ -462,16 +463,16 @@ class SolvedGroup:
 
     @property
     def belief(self):
-        """The marginal posterior of the root, the first wanted symbol by
+        """The marginal posterior of the root, the first wanted member by
         name, as a `Message`."""
         return self._belief
 
     def draw(self, rng, n):
-        """`n` joint draws, as a dict of float arrays by symbol."""
+        """`n` joint draws, as a dict of float arrays by name."""
         return self.transform(rng.random((self.dims, n)))
 
     def transform(self, u):
-        """Values by symbol, for uniforms `u` of shape `(dims, n)`."""
+        """Values by name, for uniforms `u` of shape `(dims, n)`."""
         u = iter(u)
         values = {self._root: self._belief.draw(next(u))}
         for step in self._steps:
@@ -487,10 +488,10 @@ class SolvedGroup:
                     left, right = node.halves
                     part = right.message.draw_part(left.message, total, next(u))
                     pending += (left, total - part), (right, part)
-                elif node.symbol is not None:
-                    values[node.symbol] = linear.terms[node.symbol] * total
+                elif node.name is not None:
+                    values[node.name] = linear.terms[node.name] * total
         # Adding 0.0 turns a negated zero back into plain zero
-        return {symbol: np.asarray(v, dtype=float) + 0.0 for symbol, v in values.items()}
+        return {name: np.asarray(v, dtype=float) + 0.0 for name, v in values.items()}
 
 
 class SolvedAlone:
@@ -501,48 +502,49 @@ class SolvedAlone:
     dims = 1
 
     def __init__(self, node):
-        self._symbol = node.expr
+        self._name = node.name
         self._law = node.law
         self._params = node.params.map(float)
         self._low, self._high = map(float, range_of(node))
 
     def draw(self, rng, n):
-        """`n` draws, as a dict of one float array by symbol."""
-        return {self._symbol: self._law.sample(
+        """`n` draws, as a dict of one float array by name."""
+        return {self._name: self._law.sample(
             self._params, rng, size=(n,), low=self._low, high=self._high)}
 
     def transform(self, u):
-        """Values by symbol, for uniforms `u` of shape `(1, n)`."""
+        """Values by name, for uniforms `u` of shape `(1, n)`."""
         # A quadrature grid repeats each uniform many times
         unique, position = np.unique(u[0], return_inverse=True)
         values = np.asarray(
             self._law.quantile(self._params, unique, self._low, self._high), dtype=float)
-        return {self._symbol: values.reshape(-1)[position]}
+        return {self._name: values.reshape(-1)[position]}
 
 
 def solve_sources(nodes):
     """Solved forms that draw the noise `nodes`, which have no parents,
     jointly: `SolvedGroup`s first, then a `SolvedAlone` per other node, so
     that random draws come in the same order as ever."""
-    nodes = list({node.expr: node for node in nodes}.values())
-    wanted = {node.expr for node in nodes}
+    nodes = list({node.name: node for node in nodes}.values())
+    wanted = {node.name for node in nodes}
     solved = [group.solve([s for s in group.nodes if s in wanted])
               for group in groups_of(nodes) if not group.lone]
     return tuple(solved) + tuple(SolvedAlone(node) for node in nodes if _drawn_alone(node))
 
 
 def same_source(a, b):
-    """Whether two noise nodes with one symbol are one distribution: the same
+    """Whether two noise nodes with one name are one distribution: the same
     law and parameters, and either one group or, both drawn alone, one
     range.  Two reads of one Wikimedia cell are the latter."""
-    if a.law is not b.law or a.params.as_dict() != b.params.as_dict():
+    if a.law is not b.law or not all(
+            map(same_function, a.params.as_dict().values(), b.params.as_dict().values())):
         return False
     if a.group is b.group:
         return True
     return _drawn_alone(a) and _drawn_alone(b) and range_of(a) == range_of(b)
 
 
-def bounded(node, low=-sp.oo, high=sp.oo):
+def bounded(node, low=-math.inf, high=math.inf):
     """`node`, new and in no group, with the factor `low <= node <= high`
     attached; infinite ends add nothing.
 
@@ -551,9 +553,9 @@ def bounded(node, low=-sp.oo, high=sp.oo):
     the range is possible.  It is also how a law is truncated, as in
     `NoisyFloat.gaussian(..., low=0)`.
     """
-    low, high = sp.sympify(low), sp.sympify(high)
-    if low != -sp.oo or high != sp.oo:
-        Group([node], [Range(node.expr, low, high)]).attach()
+    low, high = number(low), number(high)
+    if low != -math.inf or high != math.inf:
+        Group([node], [Range(node.name, low, high)]).attach()
     return node
 
 
@@ -563,10 +565,10 @@ def _drawn_alone(node):
 
 
 def range_of(node):
-    """The ends of the range `node` is known to lie in, as SymPy numbers;
+    """The ends of the range `node` is known to lie in, as plain numbers;
     infinite if none is.  A node with no other factor is drawn from its law
     restricted to them (`SolvedAlone`), as is noise with parents."""
-    return (-sp.oo, sp.oo) if node.group is None else node.group.range(node.expr)
+    return (-math.inf, math.inf) if node.group is None else node.group.range(node.name)
 
 
 def groups_of(nodes):

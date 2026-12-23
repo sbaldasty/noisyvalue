@@ -1,9 +1,8 @@
 import matplotlib
 import numpy as np
 import pytest
-import sympy as sp
 
-from conftest import rooted_float
+from conftest import value_of
 
 import conftest as noise
 from noisyvalue.graph import NoiseNode
@@ -17,16 +16,12 @@ def test_plot_posteriors_for_composed_expression_returns_density_curve():
     eps_0_node = noise.gaussian(0, 1)
     eps_1_node = noise.gaussian(0, 2)
     eps_pred_node = noise.gaussian(0, 0.5)
-    eps_pred = eps_pred_node.expr
+    eps_pred = value_of(eps_pred_node)
 
     # Posterior of a composed expression of two observed values.
-    theta_0 = 3.0 - eps_0_node.expr
-    theta_1 = -1.0 - eps_1_node.expr
-    noisy = rooted_float(
-        obs=0.0,
-        expr=theta_0 * theta_1 + eps_pred,
-        deps=(eps_0_node, eps_1_node, eps_pred_node),
-    )
+    theta_0 = 3.0 - value_of(eps_0_node)
+    theta_1 = -1.0 - value_of(eps_1_node)
+    noisy = theta_0 * theta_1 + eps_pred
 
     result = plot(noisy, quadrature_points=7, grid_size=220)
 
@@ -51,20 +46,12 @@ def test_plot_posteriors_for_composed_expression_returns_density_curve():
 
 def test_plot_posteriors_supports_multiple_values():
     eps_obs_node = noise.gaussian(0, 1)
-    theta = 1.0 - eps_obs_node.expr
+    theta = 1.0 - value_of(eps_obs_node)
     eps_pred_node = noise.gaussian(0, 1)
-    eps_pred = eps_pred_node.expr
+    eps_pred = value_of(eps_pred_node)
 
-    noisy_a = rooted_float(
-        obs=0.0,
-        expr=theta + eps_pred,
-        deps=(eps_obs_node, eps_pred_node),
-    )
-    noisy_b = rooted_float(
-        obs=0.0,
-        expr=2 * theta + eps_pred,
-        deps=(eps_obs_node, eps_pred_node),
-    )
+    noisy_a = theta + eps_pred
+    noisy_b = 2 * theta + eps_pred
 
     result = plot(noisy_a, noisy_b, quadrature_points=7, grid_size=180)
 
@@ -72,9 +59,7 @@ def test_plot_posteriors_supports_multiple_values():
 
 
 def test_plot_posterior_supports_discrete_laplace_cells():
-    # sympy cannot invert the Laplace CDF (its _quantile returns None), so
-    # the node supplies its own closed form; the density must come out
-    # centred on the observation
+    # the density must come out centred on the observation
     from noisyvalue.dataset import DiscreteLaplaceFamily
 
     family = DiscreteLaplaceFamily()
@@ -87,8 +72,7 @@ def test_plot_posterior_supports_discrete_laplace_cells():
 
 
 def test_plot_posterior_supports_suppressed_cells():
-    # censored nodes have no sympy RV at all; the density comes entirely
-    # through their own quantile hook, and should span [0, threshold]
+    # the density should span [0, threshold]
     from noisyvalue.dataset import DiscreteGaussianFamily
 
     cell = DiscreteGaussianFamily().suppressed(90, 332.2)
@@ -115,7 +99,7 @@ def test_plot_posterior_rejects_dependent_noise():
     scale_node = noise.gaussian(5, 1)
     eps_node = NoiseNode(Gaussian, loc=0, scale=scale_node)
 
-    noisy = rooted_float(obs=0.0, expr=eps_node.expr, deps=(eps_node,))
+    noisy = value_of(eps_node)
 
     with pytest.raises(ValueError, match="dependent"):
         plot(noisy, quadrature_points=5)

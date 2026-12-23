@@ -5,7 +5,7 @@ from scipy.stats import chi2_contingency
 
 import conftest as noise
 
-from conftest import rooted_float
+from conftest import value_of
 from noisyvalue import NoisyContingencyTable
 from noisyvalue import NoisyFloat
 from noisyvalue.graph import Node
@@ -64,7 +64,7 @@ def test_chi_squared_returns_nan_when_a_row_has_no_mass():
 
 def test_chi_squared_builds_single_noisy_float_with_propagated_uncertainty():
     eps_node = noise.gaussian(0, 0.1)
-    noisy_a = rooted_float(obs=5.0, expr=5.0 - eps_node.expr, deps=(eps_node,))
+    noisy_a = 5.0 - value_of(eps_node)
 
     result = NoisyContingencyTable([[noisy_a, 7.0], [11.0, 13.0]]).chi_squared()
 
@@ -107,7 +107,7 @@ def test_odds_ratio_sample_with_zero_n_returns_empty_array():
 
 def test_odds_ratio_builds_single_noisy_float_with_propagated_uncertainty():
     eps_node = noise.gaussian(0, 1)
-    noisy_a = rooted_float(obs=5.0, expr=5.0 - eps_node.expr, deps=(eps_node,))
+    noisy_a = 5.0 - value_of(eps_node)
 
     ratio = NoisyContingencyTable([[noisy_a, 7.0], [11.0, 13.0]]).odds_ratio()
 

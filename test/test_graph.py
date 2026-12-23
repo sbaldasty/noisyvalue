@@ -1,97 +1,99 @@
 import numpy as np
 import pytest
-import conftest as noise
-import sympy as sp
 
-from conftest import from_node
-from noisyvalue.graph import DerivedNode
-from noisyvalue.graph import Node
-from noisyvalue.graph import NoiseNode
+import conftest as noise
+from noisyvalue.expressions import describe, linear_form
+from noisyvalue.graph import (
+    Constant, Node, NoiseNode, Operation, operate, same_function, walk)
 from noisyvalue.laws import Gaussian
 
 
 def test_node_constructors_reject_unknown_kwargs():
     with pytest.raises(TypeError):
-        Node(symbol=sp.Symbol("z"))
+        Node(name="z")
 
 
-def test_node_derived_uses_explicit_dependencies():
-    theta = noise.gaussian(0, 1)
-    eps = noise.gaussian(0, 1)
-
-    value = DerivedNode(expr=theta.expr + eps.expr, deps=(theta, eps))
-
-    assert {dep.expr for dep in value.deps} == {theta.expr, eps.expr}
-
-
-def test_node_noise_uses_explicit_dependencies():
-    theta = noise.gaussian(0, 1)
-
-    z = NoiseNode(Gaussian, loc=theta.expr, scale=1, deps=(theta,))
-
-    assert {dep.expr for dep in z.deps} == {theta.expr}
+def test_noise_depends_on_the_nodes_among_its_parameters():
+    mean = noise.gaussian(0, 1)
+    z = NoiseNode(Gaussian, loc=mean, scale=1)
+    assert z.deps == (mean,)
+    assert z.params.loc is mean
+    assert z.params.scale == 1
 
 
-def test_node_noise_derives_dependencies_from_node_parameters():
-    theta = noise.gaussian(0, 1)
-
-    z = NoiseNode(Gaussian, loc=theta, scale=1)
-
-    assert z.deps == (theta,)
-    assert z.params.loc == theta.expr
-
-
-def test_node_noise_constant_node_parameter_adds_no_dependency():
-    z = NoiseNode(Gaussian, loc=DerivedNode(3), scale=1)
-
+def test_a_constant_parameter_is_no_dependency():
+    z = NoiseNode(Gaussian, loc=Constant(3), scale=np.float64(2.5))
     assert z.deps == ()
-    assert z.params.loc == 3
+    assert (z.params.loc, z.params.scale) == (3, 2.5)
+    assert type(z.params.scale) is float
 
 
-def test_node_noise_refuses_parameter_symbols_outside_its_dependencies():
-    theta = noise.gaussian(0, 1)
-
-    with pytest.raises(ValueError, match="outside its dependencies"):
-        NoiseNode(Gaussian, loc=theta.expr, scale=1)
-
-
-def test_node_noise_accepts_symbols_reachable_through_a_derived_dependency():
-    theta = noise.gaussian(0, 1)
-    eps = noise.gaussian(0, 1)
-    total = DerivedNode(theta.expr + eps.expr, deps=(theta, eps))
-
-    z = NoiseNode(Gaussian, loc=total, scale=1)
-
-    assert z.deps == (total,)
+@pytest.mark.parametrize("bad", ["3", None, 1j, noise.value_of(Constant(1.0))])
+def test_parameters_must_be_numbers_or_nodes(bad):
+    # A noisy value among them would lose its uncertainty if converted
+    with pytest.raises(TypeError, match="real number"):
+        NoiseNode(Gaussian, loc=bad, scale=1)
 
 
-def test_node_noise_sympifies_its_parameters():
-    z = NoiseNode(Gaussian, loc=0, scale=2.5)
-
-    assert isinstance(z.params.loc, sp.Basic)
-    assert isinstance(z.params.scale, sp.Basic)
-
-
-def test_node_noise_refuses_parameters_of_another_law():
+def test_noise_refuses_parameters_of_another_law():
     with pytest.raises(TypeError, match="trials"):
         NoiseNode(Gaussian, trials=10, prob=0.5)
 
 
-def test_node_uses_fresh_symbols_for_each_node():
-    first = noise.gaussian(0, 1)
-    second = noise.gaussian(0, 1)
-
-    assert first.expr != second.expr
+def test_noise_gets_a_fresh_name():
+    assert noise.gaussian(0, 1).name != noise.gaussian(0, 1).name
 
 
-def test_node_derived_wires_wrapper_and_symbol_nodes_explicitly():
-    z_node = noise.gaussian(0, 1)
-    theta = z_node.expr
-    base_root = DerivedNode(expr=theta, deps=(z_node,))
-    wrapped = from_node(obs=3.0, root=base_root, expr=theta + 1.0)
+def test_operations_on_constants_are_computed_right_away():
+    node = operate("add", 2, Constant(3))
+    assert isinstance(node, Constant)
+    assert type(node.value) is int and node.value == 5
+    assert operate("divide", 1, 4).value == 0.25
+    assert operate("less", 1, 4).value is True
 
-    out = DerivedNode(expr=theta + 2.0, deps=(wrapped._root, z_node))
 
-    dep_symbols = {dep.expr for dep in out.deps}
-    assert wrapped._root.expr in dep_symbols
-    assert theta in dep_symbols
+def test_unknown_operations_are_refused():
+    with pytest.raises(ValueError, match="mystery"):
+        Operation("mystery", [Constant(1)])
+
+
+def test_walk_gives_each_node_once_after_those_it_depends_on():
+    x, y = noise.gaussian(0, 1), noise.gaussian(0, 1)
+    total = operate("add", x, y)
+    child = NoiseNode(Gaussian, loc=total, scale=1)
+    root = operate("multiply", child, total)
+    assert walk(root, total, x) == (x, y, total, child, root)
+
+
+def test_same_function_compares_structure_and_sources():
+    x, y = noise.gaussian(0, 1), noise.gaussian(0, 1)
+    build = lambda a, b: operate("add", operate("multiply", a, 2), b)
+    assert same_function(build(x, y), build(x, y))
+    assert not same_function(build(x, y), build(y, x))
+    assert not same_function(build(x, y), operate("add", x, y))
+    assert same_function(3, 3.0) and not same_function(3, x)
+
+
+def test_linear_form_collects_slopes_exactly():
+    x, y = noise.gaussian(0, 1), noise.gaussian(0, 1)
+    third = operate("divide", operate("subtract", x, y), 3)
+    root = operate("add", operate("multiply", 3, third), y, 5)      # x + 5
+    assert linear_form(root) == (5, {x.name: 1, y.name: 0})
+
+
+@pytest.mark.parametrize("name, args", [
+    ("multiply", "xx"), ("exp", "x"), ("divide", "1x"), ("divide", "x0"), ("maximum", "x1")])
+def test_nonlinear_functions_have_no_linear_form(name, args):
+    x = noise.gaussian(0, 1)
+    assert linear_form(operate(name, *(x if a == "x" else int(a) for a in args))) is None
+
+
+def test_describe_writes_short_text():
+    x = NoiseNode(Gaussian, name="x", loc=0, scale=1)
+    y = operate("multiply", operate("subtract", 72, x), 2)
+    assert describe(y) == "(72 - x) * 2"
+    assert describe(operate("maximum", y, 0)) == "maximum(((72 - x) * 2), 0)"
+    assert describe(operate("add", *[x] * 50)) == "x + x + x + x + x + x + ..."
+    for _ in range(5000):
+        y = operate("add", y, 1)
+    assert describe(y) == "((... + 1) + 1) + 1) + 1".replace("((...", "(((...")

@@ -1,7 +1,7 @@
 """Factors: what is known about random sources, beyond their own laws.
 
-A factor is a nonnegative function of one or more random sources (noise nodes,
-named by their symbols).  What is believed about the sources is their laws
+A factor is a nonnegative function of one or more random sources (noise
+nodes, given by name).  What is believed about the sources is their laws
 multiplied by every factor, rescaled to total 1.  The law of a noise node is
 the first factor of that source: for an observed value, `obs - noise`, it is
 the likelihood of the observation.  The assumptions add the others:
@@ -20,13 +20,14 @@ about values, which are linear functions of the noise, into them.  A `Group`
 from typing import NamedTuple
 
 import numpy as np
-import sympy as sp
+
+from .operations import number
 
 
 class Linear:
-    """`low <= sum(sign * symbol) <= high`, over the symbols of noise nodes.
+    """`low <= sum(sign * source) <= high`, over noise nodes by name.
 
-    `terms` maps each symbol to a sign of 1 or -1.  `low` and `high` are plain
+    `terms` maps each name to a sign of 1 or -1.  `low` and `high` are plain
     numbers, possibly infinite, and equal for an exact sum.
     """
 
@@ -36,11 +37,11 @@ class Linear:
         self.high = high
 
     @property
-    def symbols(self):
+    def names(self):
         return tuple(self.terms)
 
-    def renamed(self, symbols):
-        return Linear({symbols[s]: sign for s, sign in self.terms.items()}, self.low, self.high)
+    def renamed(self, names):
+        return Linear({names[name]: sign for name, sign in self.terms.items()}, self.low, self.high)
 
     def __repr__(self):
         terms = " ".join(f"{'+' if s > 0 else '-'} {x}" for x, s in self.terms.items())
@@ -48,50 +49,50 @@ class Linear:
 
 
 class Range:
-    """`low <= symbol <= high`, for one noise node.  The ends are SymPy
-    numbers, possibly infinite.
+    """`low <= source <= high`, for the noise node called `name`.  The ends are
+    plain numbers, possibly infinite.
 
-    A law with `low` and `high` parameters takes a range in as truncation, so
-    a source with nothing but ranges is drawn from its own law as before.
+    A source with nothing but ranges is drawn from its own law, restricted to
+    them.
     """
 
-    def __init__(self, symbol, low, high):
-        self.symbol = symbol
-        self.low = sp.sympify(low)
-        self.high = sp.sympify(high)
+    def __init__(self, name, low, high):
+        self.name = name
+        self.low = number(low)
+        self.high = number(high)
 
     @property
-    def symbols(self):
-        return (self.symbol,)
+    def names(self):
+        return (self.name,)
 
-    def renamed(self, symbols):
-        return Range(symbols[self.symbol], self.low, self.high)
+    def renamed(self, names):
+        return Range(names[self.name], self.low, self.high)
 
     def weights(self, k):
         return ((k >= float(self.low)) & (k <= float(self.high))).astype(float)
 
     def __repr__(self):
-        return f"Range({self.low} <= {self.symbol} <= {self.high})"
+        return f"Range({self.low} <= {self.name} <= {self.high})"
 
 
 class Prior:
     """Weights of the consecutive integers from `start`, for one integer-valued
     noise node; values outside them are impossible."""
 
-    def __init__(self, symbol, start, weights):
+    def __init__(self, name, start, weights):
         weights = np.asarray(weights, dtype=float)
         if weights.ndim != 1 or len(weights) == 0 or np.any(weights < 0):
             raise ValueError("A prior needs nonnegative weights")
-        self.symbol = symbol
+        self.name = name
         self.start = int(start)
         self.weights_table = weights
 
     @property
-    def symbols(self):
-        return (self.symbol,)
+    def names(self):
+        return (self.name,)
 
-    def renamed(self, symbols):
-        return Prior(symbols[self.symbol], self.start, self.weights_table)
+    def renamed(self, names):
+        return Prior(names[self.name], self.start, self.weights_table)
 
     def weights(self, k):
         index = np.asarray(k) - self.start
@@ -101,7 +102,7 @@ class Prior:
 
     def __repr__(self):
         end = self.start + len(self.weights_table) - 1
-        return f"Prior({self.symbol} in {self.start}..{end})"
+        return f"Prior({self.name} in {self.start}..{end})"
 
 
 class Pmf(NamedTuple):

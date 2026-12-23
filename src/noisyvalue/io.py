@@ -2,29 +2,24 @@
 
 import dataclasses
 import json
+import math
+
 import numpy as np
 import pandas as pd
-import sympy as sp
-
-from sympy import Abs, Add, And, Eq, Float, Mul, Ne, Not, Or, Pow, Piecewise, Rational, Symbol, exp, log, floor
-from sympy.core.numbers import Infinity, NaN, NegativeInfinity
-from sympy.core.relational import GreaterThan, LessThan, StrictGreaterThan, StrictLessThan
-from sympy.functions.elementary.piecewise import ExprCondPair
-from sympy.logic.boolalg import BooleanAtom
 
 from . import util
 from .contingency import NoisyContingencyTable
 from .consolidate import consolidate
 from .core import NoisyFloat, NoisyInt, NoisyBool
-from .graph import DerivedNode, NoiseNode
 from .factors import Linear, Prior, Range
+from .graph import Constant, Node, NoiseNode, Operation, operate, walk
 from .groups import Group, bounded, groups_of
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
 from .laws import GaussianCensored, LaplaceCensored
 from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 
-VERSION = 12
+VERSION = 13
 
 # Version 9 added groups; a version 8 file is one without any.  Version 10
 # lists a group's members and all its factors, each with a tag, and keeps the
@@ -34,8 +29,11 @@ VERSION = 12
 # laws that have none any more (the location-scale laws): before it, they
 # held truncation, which becomes a range on loading.  Version 12 has no latent
 # nodes, and no constraints on derived ones that pin them; the library had long
-# stopped making any, so an older file with some is refused.
-READABLE_VERSIONS = (8, 9, 10, 11, 12)
+# stopped making any, so an older file with some is refused.  Version 13 saves
+# the graph as it is, constants and operations included; before it, a derived
+# node had a whole expression, as a tree of tagged SymPy classes, and so did
+# parameters and the ends of ranges (see `_old_expression`).
+READABLE_VERSIONS = (8, 9, 10, 11, 12, 13)
 
 
 class Serializer:
@@ -58,245 +56,54 @@ class Serializer:
 
 
 # ----------------------------------------------------------------------------
-# SymPy serializers
+# Numbers and nodes
 # ----------------------------------------------------------------------------
 
 
-class SympySerializer(Serializer):
-    @classmethod
-    def from_dict(cls, d, name_map):
-        raise NotImplementedError
-
-
-class SympySymbolSerializer(SympySerializer):
-    tag = "Symbol"
-    matches_type = Symbol
-
-    @classmethod
-    def to_dict(cls, obj):
-        return {"tag": cls.tag, "name": obj.name}
-
-    @classmethod
-    def from_dict(cls, d, name_map):
-        if d["name"] not in name_map:
-            raise ValueError(f"Unresolved symbol in serialized expression: {d['name']!r}")
-        return name_map[d["name"]]
-
-
-class SympyNaNSerializer(SympySerializer):
-    tag = "NaN"
-    matches_type = NaN
-
-    @classmethod
-    def to_dict(cls, obj):
-        return {"tag": cls.tag}
-
-    @classmethod
-    def from_dict(cls, d, name_map):
-        return sp.nan
-
-
-class SympyInfinitySerializer(SympySerializer):
-    tag = "Infinity"
-    matches_type = Infinity
-
-    @classmethod
-    def to_dict(cls, obj):
-        return {"tag": cls.tag}
-
-    @classmethod
-    def from_dict(cls, d, name_map):
-        return sp.oo
-
-
-class SympyNegativeInfinitySerializer(SympySerializer):
-    tag = "NegativeInfinity"
-    matches_type = NegativeInfinity
-
-    @classmethod
-    def to_dict(cls, obj):
-        return {"tag": cls.tag}
-
-    @classmethod
-    def from_dict(cls, d, name_map):
-        return -sp.oo
-
-
-class SympyBooleanSerializer(SympySerializer):
-    tag = "Boolean"
-    matches_type = BooleanAtom
-
-    @classmethod
-    def to_dict(cls, obj):
-        return {"tag": cls.tag, "value": bool(obj)}
-
-    @classmethod
-    def from_dict(cls, d, name_map):
-        return sp.true if d["value"] else sp.false
-
-
-class SympyFloatSerializer(SympySerializer):
-    tag = "Float"
-    matches_type = Float
-
-    @classmethod
-    def to_dict(cls, obj):
-        return {"tag": cls.tag, "value": repr(float(obj)), "precision": obj._prec}
-
-    @classmethod
-    def from_dict(cls, d, name_map):
-        return Float(d["value"], precision=d["precision"])
-
-
-class SympyRationalSerializer(SympySerializer):
-    tag = "Rational"
-    matches_type = Rational
-
-    @classmethod
-    def to_dict(cls, obj):
-        return {"tag": cls.tag, "p": int(obj.p), "q": int(obj.q)}
-
-    @classmethod
-    def from_dict(cls, d, name_map):
-        return Rational(d["p"], d["q"])
-
-
-class SympyExprSerializer(SympySerializer):
-    @classmethod
-    def to_dict(cls, obj):
-        return {"tag": cls.tag, "args": [expr_to_dict(a) for a in obj.args]}
-
-    @classmethod
-    def from_dict(cls, d, name_map):
-        args = [expr_from_dict(a, name_map) for a in d["args"]]
-        return cls.matches_type(*args)
-
-
-class SympyAbsSerializer(SympyExprSerializer):
-    matches_type = Abs
-    tag = "Abs"
-
-
-class SympyAddSerializer(SympyExprSerializer):
-    matches_type = Add
-    tag = "Add"
-
-
-class SympyMulSerializer(SympyExprSerializer):
-    matches_type = Mul
-    tag = "Mul"
-
-
-class SympyPowSerializer(SympyExprSerializer):
-    matches_type = Pow
-    tag = "Pow"
-
-
-class SympyExpSerializer(SympyExprSerializer):
-    matches_type = exp
-    tag = "exp"
-
-
-class SympyLogSerializer(SympyExprSerializer):
-    matches_type = log
-    tag = "log"
-
-
-class SympyFloorSerializer(SympyExprSerializer):
-    matches_type = floor
-    tag = "floor"
-
-
-class SympyPiecewiseSerializer(SympyExprSerializer):
-    matches_type = Piecewise
-    tag = "Piecewise"
-
-
-class SympyExprCondPairSerializer(SympyExprSerializer):
-    matches_type = ExprCondPair
-    tag = "ExprCondPair"
-
-
-class SympyAndSerializer(SympyExprSerializer):
-    matches_type = And
-    tag = "And"
-
-
-class SympyOrSerializer(SympyExprSerializer):
-    matches_type = Or
-    tag = "Or"
-
-
-class SympyNotSerializer(SympyExprSerializer):
-    matches_type = Not
-    tag = "Not"
-
-
-class SympyEqSerializer(SympyExprSerializer):
-    matches_type = Eq
-    tag = "Eq"
-
-
-class SympyNeSerializer(SympyExprSerializer):
-    matches_type = Ne
-    tag = "Ne"
-
-
-class SympyStrictLessThanSerializer(SympyExprSerializer):
-    matches_type = StrictLessThan
-    tag = "StrictLessThan"
-
-
-class SympyLessThanSerializer(SympyExprSerializer):
-    matches_type = LessThan
-    tag = "LessThan"
-
-
-class SympyStrictGreaterThanSerializer(SympyExprSerializer):
-    matches_type = StrictGreaterThan
-    tag = "StrictGreaterThan"
-
-
-class SympyGreaterThanSerializer(SympyExprSerializer):
-    matches_type = GreaterThan
-    tag = "GreaterThan"
-
-
-# ----------------------------------------------------------------------------
-# Node serializers
-# ----------------------------------------------------------------------------
+def number_to_json(x):
+    """A plain number as JSON has it, or as text if infinite or NaN."""
+    return repr(x) if isinstance(x, float) and not math.isfinite(x) else x
+
+
+def number_from_json(x):
+    if isinstance(x, dict):
+        return _old_expression(x, {}).value
+    return float(x) if isinstance(x, str) else x
 
 
 class NodeSerializer(Serializer):
-    @classmethod
-    def to_dict(cls, node):
-        return {"tag": cls.tag, "deps": [_node_name(dep) for dep in node.deps]}
+    """Saves one kind of node.  Other nodes are referred to by their keys in
+    the file (`_node_key`), and are in `built` by the time of loading."""
 
     @classmethod
-    def from_dict(cls, d, deps, name_map):
+    def from_dict(cls, d, built):
         raise NotImplementedError
 
 
-_NO_LATENTS = (
-    "This file has latent variables pinned by equations, which are no longer "
-    "supported; `NoisyFloat.observe` expresses the same thing")
-
-
-class DerivedNodeSerializer(NodeSerializer):
-    tag = "derived"
-    matches_type = DerivedNode
+class ConstantSerializer(NodeSerializer):
+    tag = "constant"
+    matches_type = Constant
 
     @classmethod
     def to_dict(cls, node):
-        d = super().to_dict(node)
-        d["definition"] = expr_to_dict(node.expr)
-        return d
+        return {"tag": cls.tag, "value": number_to_json(node.value)}
 
     @classmethod
-    def from_dict(cls, d, deps, name_map):
-        if d.get("constraints"):
-            raise ValueError(_NO_LATENTS)
-        return DerivedNode(expr_from_dict(d["definition"], name_map), deps=deps)
+    def from_dict(cls, d, built):
+        return Constant(number_from_json(d["value"]))
+
+
+class OperationSerializer(NodeSerializer):
+    tag = "operation"
+    matches_type = Operation
+
+    @classmethod
+    def to_dict(cls, node):
+        return {"tag": cls.tag, "name": node.name, "args": [_node_key(a) for a in node.args]}
+
+    @classmethod
+    def from_dict(cls, d, built):
+        return Operation(d["name"], [built[key] for key in d["args"]])
 
 
 class NoiseNodeSerializer(NodeSerializer):
@@ -306,22 +113,81 @@ class NoiseNodeSerializer(NodeSerializer):
     @classmethod
     def to_dict(cls, node):
         law_serializer = serializer_for_obj(node.law, accept=LawSerializer)
-        d = super().to_dict(node)
-        d["law"] = law_serializer.tag
-        d["params"] = law_serializer.to_dict(node.params)
-        return d
+        return {"tag": cls.tag, "law": law_serializer.tag,
+                "params": law_serializer.to_dict(node.params)}
 
     @classmethod
-    def from_dict(cls, d, deps, name_map):
+    def from_dict(cls, d, built):
         if d["law"] not in Serializer.subclasses:
             raise ValueError(f"Unknown law in file: {d['law']!r}")
         law_serializer = serializer_for_tag(LawSerializer, d["law"])
-        params = law_serializer.from_dict(d["params"], name_map)
+        params = law_serializer.from_dict(d["params"], built)
         # Before version 11, truncation was among the parameters
         names = {f.name for f in dataclasses.fields(law_serializer.law.Params)}
         ends = [params.pop(end, default) if end not in names else default
-                for end, default in (("low", -sp.oo), ("high", sp.oo))]
-        return bounded(NoiseNode(law_serializer.law, deps=deps, **params), *ends)
+                for end, default in (("low", -math.inf), ("high", math.inf))]
+        ends = [end.value if isinstance(end, Constant) else end for end in ends]
+        return bounded(NoiseNode(law_serializer.law, **params), *ends)
+
+
+# ----------------------------------------------------------------------------
+# Files before version 13
+# ----------------------------------------------------------------------------
+
+
+_NO_LATENTS = (
+    "This file has latent variables pinned by equations, which are no longer "
+    "supported; `NoisyFloat.observe` expresses the same thing")
+
+_OLD_CONSTANTS = {
+    "NaN": lambda d: math.nan,
+    "Infinity": lambda d: math.inf,
+    "NegativeInfinity": lambda d: -math.inf,
+    "Boolean": lambda d: d["value"],
+    "Float": lambda d: float(d["value"]),
+    "Rational": lambda d: d["p"] if d["q"] == 1 else d["p"] / d["q"],
+}
+
+_OLD_OPERATIONS = {
+    "Abs": "absolute", "Add": "add", "Pow": "power", "exp": "exp", "log": "log",
+    "floor": "floor", "And": "and", "Or": "or", "Not": "not", "Eq": "equal",
+    "Ne": "not_equal", "StrictLessThan": "less", "LessThan": "less_equal",
+    "StrictGreaterThan": "greater", "GreaterThan": "greater_equal",
+}
+
+
+def _old_expression(d, built):
+    """The node for an expression in a file before version 13."""
+    tag = d["tag"]
+    if tag == "Symbol":
+        if d["name"] not in built:
+            raise ValueError(f"Unresolved symbol in serialized expression: {d['name']!r}")
+        return built[d["name"]]
+    if tag in _OLD_CONSTANTS:
+        return Constant(_OLD_CONSTANTS[tag](d))
+    if tag == "Piecewise":
+        # Pairs of a value and its condition, of which the first to hold counts
+        node = Constant(math.nan)
+        for pair in reversed(d["args"]):
+            value, condition = (_old_expression(a, built) for a in pair["args"])
+            node = operate("where", condition, value, node)
+        return node
+    if tag != "Mul" and tag not in _OLD_OPERATIONS:
+        raise ValueError(f"Unknown or disallowed expression type in file: {tag!r}")
+    args = [_old_expression(a, built) for a in d["args"]]
+    if tag == "Mul":
+        product = args[0]
+        for arg in args[1:]:
+            product = operate("multiply", product, arg)
+        return product
+    return operate(_OLD_OPERATIONS[tag], *args)
+
+
+def _old_node(d, built):
+    """A node other than noise in a file before version 13."""
+    if d["tag"] == "latent" or d.get("constraints"):
+        raise ValueError(_NO_LATENTS)
+    return _old_expression(d["definition"], built)
 
 
 # ----------------------------------------------------------------------------
@@ -346,12 +212,18 @@ class LawSerializer(Serializer):
 
     @classmethod
     def to_dict(cls, params):
-        return {name: expr_to_dict(v) for name, v in params.as_dict().items()}
+        return {name: {"node": _node_key(v)} if isinstance(v, Node) else number_to_json(v)
+                for name, v in params.as_dict().items()}
 
     @classmethod
-    def from_dict(cls, d, name_map):
+    def from_dict(cls, d, built):
         """The parameters by name, as `NoiseNode` accepts them."""
-        return {name: expr_from_dict(v, name_map) for name, v in d.items()}
+        def param(v):
+            if not isinstance(v, dict):
+                return number_from_json(v)
+            return built[v["node"]] if "node" in v else _old_expression(v, built)
+
+        return {name: param(v) for name, v in d.items()}
 
 
 class GaussianSerializer(LawSerializer):
@@ -438,8 +310,13 @@ class FactorSerializer(Serializer):
         raise NotImplementedError
 
     @classmethod
-    def from_dict(cls, d, name_map, tables):
+    def from_dict(cls, d, built, tables):
         raise NotImplementedError
+
+
+def _source_name(d, built):
+    """The name of the noise node that a one-source factor is about."""
+    return built[d["source"] if "source" in d else d["symbol"]].name
 
 
 class LinearSerializer(FactorSerializer):
@@ -449,16 +326,16 @@ class LinearSerializer(FactorSerializer):
     @classmethod
     def to_dict(cls, factor, tables):
         return {
-            "terms": {str(symbol): sign for symbol, sign in factor.terms.items()},
-            "low": expr_to_dict(factor.low),
-            "high": expr_to_dict(factor.high),
+            "terms": dict(factor.terms),
+            "low": number_to_json(factor.low),
+            "high": number_to_json(factor.high),
         }
 
     @classmethod
-    def from_dict(cls, d, name_map, tables):
-        return Linear({name_map[name]: sign for name, sign in d["terms"].items()},
-                      float(expr_from_dict(d["low"], name_map)),
-                      float(expr_from_dict(d["high"], name_map)))
+    def from_dict(cls, d, built, tables):
+        return Linear({built[name].name: sign for name, sign in d["terms"].items()},
+                      float(number_from_json(d["low"])),
+                      float(number_from_json(d["high"])))
 
 
 class RangeSerializer(FactorSerializer):
@@ -467,13 +344,13 @@ class RangeSerializer(FactorSerializer):
 
     @classmethod
     def to_dict(cls, factor, tables):
-        return {"symbol": str(factor.symbol),
-                "low": expr_to_dict(factor.low), "high": expr_to_dict(factor.high)}
+        return {"source": factor.name,
+                "low": number_to_json(factor.low), "high": number_to_json(factor.high)}
 
     @classmethod
-    def from_dict(cls, d, name_map, tables):
-        return Range(name_map[d["symbol"]], expr_from_dict(d["low"], name_map),
-                     expr_from_dict(d["high"], name_map))
+    def from_dict(cls, d, built, tables):
+        return Range(_source_name(d, built), number_from_json(d["low"]),
+                     number_from_json(d["high"]))
 
 
 class PriorSerializer(FactorSerializer):
@@ -482,12 +359,12 @@ class PriorSerializer(FactorSerializer):
 
     @classmethod
     def to_dict(cls, factor, tables):
-        return {"symbol": str(factor.symbol), "start": factor.start,
+        return {"source": factor.name, "start": factor.start,
                 "table": tables.add(factor.weights_table)}
 
     @classmethod
-    def from_dict(cls, d, name_map, tables):
-        return Prior(name_map[d["symbol"]], d["start"], tables[d["table"]])
+    def from_dict(cls, d, built, tables):
+        return Prior(_source_name(d, built), d["start"], tables[d["table"]])
 
 
 # ----------------------------------------------------------------------------
@@ -567,7 +444,7 @@ class NoisySeriesSerializer(SeriesSerializer):
         arr = obj.array
         elements = [
             None if arr._mask[i]
-            else {"obs": arr[i]._obs, "root": _node_name(arr[i]._root)}
+            else {"obs": arr[i]._obs, "root": _node_key(arr[i]._root)}
             for i in range(len(arr))
         ]
         return {"tag": cls.tag, "elements": elements}
@@ -611,7 +488,7 @@ class NoisyValueSerializer(ContainerSerializer):
         return {
             "tag": cls.tag,
             "obs": obj._obs,
-            "root": _node_name(obj._root),
+            "root": _node_key(obj._root),
         }
 
     @classmethod
@@ -758,21 +635,20 @@ def container_from_dict(accept, d, built):
     cls = serializer_for_tag(accept, d["tag"])
     return cls.from_dict(d, built)
 
-def node_from_dict(d, deps, name_map):
-    if d["tag"] == "latent":
-        raise ValueError(_NO_LATENTS)
-    cls = serializer_for_tag(NodeSerializer, d["tag"])
-    return cls.from_dict(d, deps, name_map)
+def node_from_dict(d, built):
+    if d["tag"] in ("latent", "derived"):
+        return _old_node(d, built)
+    if d["tag"] not in Serializer.subclasses:
+        raise ValueError(f"Unknown kind of node in file: {d['tag']!r}")
+    return serializer_for_tag(NodeSerializer, d["tag"]).from_dict(d, built)
 
 def node_to_dict(node):
     cls = serializer_for_obj(node, NodeSerializer)
     return cls.to_dict(node)
 
-def _node_name(node):
-    """Return a serialization name for a node that is stable within a save() call."""
-    if isinstance(node, DerivedNode):
-        return f"derived_{id(node)}"
-    return str(node.expr)
+def _node_key(node):
+    """What a node is called in the file, stable within a save() call."""
+    return node.name if isinstance(node, NoiseNode) else f"node_{id(node)}"
 
 def serializer_for_obj(obj, accept=Serializer):
     for serializer in Serializer.subclasses.values():
@@ -785,31 +661,18 @@ def serializer_for_tag(accept, tag):
     result = Serializer.subclasses[tag]
     return util.require_subclass(accept, result)
 
-def expr_to_dict(expr):
-    """Serialize a SymPy expression to a JSON-safe structural tree."""
-    expr = sp.sympify(expr)
-    cls = serializer_for_obj(expr, accept=SympySerializer)
-    return cls.to_dict(expr)
-
-def expr_from_dict(d, name_map):
-    tag = d["tag"]
-    if tag not in Serializer.subclasses:
-        raise ValueError(f"Unknown or disallowed expression type in file: {tag!r}")
-    cls = serializer_for_tag(SympySerializer, tag)
-    return cls.from_dict(d, name_map)
-
 def group_to_dict(group, tables):
     return {
-        "members": [str(symbol) for symbol in group.nodes],
+        "members": list(group.nodes),
         "factors": [factor_to_dict(factor, tables) for factor in group.factors],
     }
 
-def group_from_dict(d, built, name_map, tables):
+def group_from_dict(d, built, tables):
     if "factors" in d:
-        factors = [factor_from_dict(f, name_map, tables) for f in d["factors"]]
+        factors = [factor_from_dict(f, built, tables) for f in d["factors"]]
     else:
         # Version 9: sums only, without a tag
-        factors = [LinearSerializer.from_dict(f, name_map, tables) for f in d["facts"]]
+        factors = [LinearSerializer.from_dict(f, built, tables) for f in d["facts"]]
     members = [built[name] for name in
                d.get("members") or {name for f in d["facts"] for name in f["terms"]}]
     # Ranges that a file before version 11 had among a member's parameters
@@ -820,11 +683,11 @@ def factor_to_dict(factor, tables):
     cls = serializer_for_obj(factor, FactorSerializer)
     return {"tag": cls.tag, **cls.to_dict(factor, tables)}
 
-def factor_from_dict(d, name_map, tables):
+def factor_from_dict(d, built, tables):
     tag = d["tag"]
     if tag not in Serializer.subclasses:
         raise ValueError(f"Unknown kind of factor in file: {tag!r}")
-    return serializer_for_tag(FactorSerializer, tag).from_dict(d, name_map, tables)
+    return serializer_for_tag(FactorSerializer, tag).from_dict(d, built, tables)
 
 def save(path, container):
     """Save a NoisyValue, ndarray of NoisyValues, or list/tuple of either to a JSON file."""
@@ -833,16 +696,11 @@ def save(path, container):
     consolidated = consolidate(*flat)
     container = serializer.rebuild(container, iter(consolidated))
 
-    nodes = {}
-    for v in serializer.children(container):
-        for node in v._root.closure():
-            name = _node_name(node)
-            if name not in nodes:
-                nodes[name] = node
-    groups = groups_of(nodes.values())
-    for group in groups:
-        for node in group.nodes.values():
-            nodes.setdefault(_node_name(node), node)
+    nodes = walk(*(v._root for v in serializer.children(container)))
+    groups = groups_of(nodes)
+    # Two reads of one source are two nodes with one key, of which one is saved
+    members = (node for group in groups for node in group.nodes.values())
+    nodes = {_node_key(node): node for node in (*members, *nodes)}
 
     tables = Tables()
     doc = {
@@ -863,34 +721,32 @@ def load(path):
     if doc.get("version") not in READABLE_VERSIONS:
         raise ValueError(f"Unsupported file version: {doc.get('version')!r}")
 
-    nodes_dict = doc["nodes"]
-    visited = set()
-    order = []
-
-    def visit(name):
-        if name in visited:
-            return
-        visited.add(name)
-        for dep in nodes_dict[name].get("deps", []):
-            visit(dep)
-        order.append(name)
-
-    for name in nodes_dict:
-        visit(name)
-
-    name_map = {}  # old symbol name str -> new Symbol
-    built = {}  # old symbol name str -> Node
-
-    for old_name in order:
-        nd = nodes_dict[old_name]
-        deps = [built[dep_name] for dep_name in nd.get("deps", [])]
-
-        node = node_from_dict(nd, deps, name_map)
-        name_map[old_name] = node.expr
-        built[old_name] = node
+    built = {}  # key in the file -> Node
+    for key in _in_order(doc["nodes"]):
+        built[key] = node_from_dict(doc["nodes"][key], built)
 
     tables = Tables(doc.get("tables", []))
     for group in doc.get("groups", []):
-        group_from_dict(group, built, name_map, tables).attach()
+        group_from_dict(group, built, tables).attach()
 
     return container_from_dict(ContainerSerializer, doc["container"], built)
+
+
+def _in_order(nodes):
+    """The keys of saved nodes, each after those it refers to."""
+    def referred(d):
+        return (*d.get("deps", ()), *d.get("args", ()), *(
+            p["node"] for p in d.get("params", {}).values()
+            if isinstance(p, dict) and "node" in p))
+
+    ordered, seen = [], set()
+    stack = [(key, False) for key in reversed(nodes)]
+    while stack:
+        key, finished = stack.pop()
+        if finished:
+            ordered.append(key)
+        elif key not in seen:
+            seen.add(key)
+            stack.append((key, True))
+            stack.extend((dep, False) for dep in referred(nodes[key]))
+    return ordered

@@ -46,7 +46,7 @@ def test_consolidate_returns_same_type():
     assert type(z_cons) is NoisyFloat
 
 
-def test_consolidate_shared_noise_symbol_not_combined():
+def test_consolidate_shared_noise_not_combined():
     # eps_x appears in both x and z=x+y, so it must remain in both outputs.
     x = _draw(1.0)
     y = _draw(2.0)

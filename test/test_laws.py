@@ -2,7 +2,6 @@ import dataclasses
 
 import numpy as np
 import pytest
-import sympy as sp
 
 from noisyvalue.laws import Binomial
 from noisyvalue.laws import DiscreteGaussian
@@ -17,7 +16,7 @@ from noisyvalue.laws import LocationScale
 def test_params_are_the_dataclass_fields_in_order():
     params = LocationScale(loc=1, scale=2)
     assert params.as_dict() == {"loc": 1, "scale": 2}
-    censored = GaussianCensored.Params(cutoff=5, scale=2, low=0, high=sp.oo)
+    censored = GaussianCensored.Params(cutoff=5, scale=2, low=0, high=np.inf)
     assert list(censored.as_dict()) == ["cutoff", "scale", "low", "high"]
 
 
@@ -54,7 +53,7 @@ def test_scalar_params_give_a_0d_draw():
             (Binomial, dict(trials=10, prob=0.5), -np.inf),
             (Binomial, dict(trials=10, prob=0.5), 3),
             (DiscreteGaussian, dict(loc=0, scale=3), -np.inf),
-            (GaussianCensored, dict(cutoff=5, scale=2, low=0, high=sp.oo), -np.inf)):
+            (GaussianCensored, dict(cutoff=5, scale=2, low=0, high=np.inf), -np.inf)):
         draw = law.sample(law.Params(**params), rng, low=low)
         assert draw.shape == ()
         assert np.isfinite(draw)
@@ -150,18 +149,10 @@ def test_binomial_restricted_to_a_range_is_its_table_renormalized():
     assert np.isnan(Binomial.sample(params, rng, low=11))
 
 
-class _SympyOnly(Gaussian):
-    """A law plotted only through `sympy_rv`."""
-
+class _NoQuantile(Gaussian):
     quantile = classmethod(Law.quantile.__func__)
 
 
-def test_default_quantile_comes_from_sympy_rv():
-    params = LocationScale(loc=1, scale=2)
-    u = np.array([0.1, 0.5, 0.9])
-    assert _SympyOnly.quantile(params, u) == pytest.approx(Gaussian.quantile(params, u))
-
-
-def test_default_quantile_refuses_a_range():
-    with pytest.raises(ValueError, match="no quantile method"):
-        _SympyOnly.quantile(LocationScale(loc=1, scale=2), 0.5, low=0)
+def test_a_law_without_a_quantile_method_cannot_be_plotted():
+    with pytest.raises(NotImplementedError, match="_NoQuantile has no quantile"):
+        _NoQuantile.quantile(LocationScale(loc=1, scale=2), 0.5)

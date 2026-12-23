@@ -9,7 +9,7 @@ That is honest about both halves.  A view is stateful and holds memory -- it
 memoizes a node per cell it has resolved -- and in exchange, asking for the
 same measurement twice returns the *same node objects*, so sampling the two
 together cannot disagree.  Without a view, `Name.fresh()` hands out a new
-symbol every time and two reads of one physical unknown are two independent
+name every time and two reads of one physical unknown are two independent
 posteriors.
 
 What a view deliberately does *not* promise in this version: reconciling

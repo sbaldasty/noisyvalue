@@ -1,133 +1,80 @@
-import sympy as sp
+"""Merging sums of Gaussian noise into fewer random sources."""
 
+import math
 from collections import Counter
-from sympy import Add
 
 from . import util
 from .core import NoisyValue
-from .sources import coeff_and_symbol
-from .sources import sources_of
-from .graph import DerivedNode
-from .graph import NoiseNode
+from .expressions import linear_args
+from .graph import NoiseNode, Operation, operate, walk
 from .laws import Gaussian
-
-
-class ConsolidationRule:
-    """Base class for noise-combination rules used in consolidation.
-
-    Concrete subclasses are auto-registered in `ConsolidationRule.registry`,
-    which is the default rule set consolidate() applies.
-    """
-
-    registry = []
-
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
-        ConsolidationRule.registry.append(cls())
-
-    def matches(self, expr, symbol_to_node, eligible):
-        raise NotImplementedError
-
-    def apply(self, expr, symbol_to_node, eligible):
-        raise NotImplementedError
-
-
-class NormalSumRule(ConsolidationRule):
-    """Collapse a linear combination of independent normal noise symbols into one."""
-
-    def _parse(self, expr, symbol_to_node, eligible):
-        if not isinstance(expr, Add):
-            return None, None
-        normal_terms = []
-        other_args = []
-        for arg in expr.args:
-            coeff, sym = coeff_and_symbol(arg)
-            if (
-                sym is not None
-                and sym in eligible
-                and sym in symbol_to_node
-                and isinstance(symbol_to_node[sym], NoiseNode)
-                and symbol_to_node[sym].law is Gaussian
-                and not symbol_to_node[sym].deps
-            ):
-                normal_terms.append((coeff, symbol_to_node[sym]))
-            else:
-                other_args.append(arg)
-        if len(normal_terms) < 2:
-            return None, None
-        return normal_terms, other_args
-
-    def matches(self, expr, symbol_to_node, eligible):
-        terms, _ = self._parse(expr, symbol_to_node, eligible)
-        return terms is not None
-
-    def apply(self, expr, symbol_to_node, eligible):
-        normal_terms, other_args = self._parse(expr, symbol_to_node, eligible)
-        combined_mu = sum(c * node.params.loc for c, node in normal_terms)
-        combined_sigma = sp.sqrt(sum((c * node.params.scale) ** 2 for c, node in normal_terms))
-        new_node = NoiseNode(Gaussian, loc=combined_mu, scale=combined_sigma)
-        symbol_to_node[new_node.expr] = new_node
-        for _, node in normal_terms:
-            eligible.discard(node.expr)
-        return Add(new_node.expr, *other_args)
 
 
 def consolidate(*values):
     """Return copies of values backed by a simplified noise graph.
 
-    Noise symbols that can be combined by a rule are merged into fewer nodes.
-    The returned values have the same observed values and equivalent marginal
-    distributions, but share no nodes with the originals.
-
-    Noise symbols that appear in more than one value's expression are
-    left untouched, preserving correlations between the consolidated values.
+    Independent Gaussian sources that only ever appear together, in one
+    linear combination, are merged into a single one. The returned values
+    have the same observations and the same joint distribution, but one that
+    changed no longer shares the merged sources with the original.
     """
     values = util.as_nonempty_tuple(values, NoisyValue)
-    rules = ConsolidationRule.registry
+    roots = [v._root for v in values]
+    nodes = walk(*roots)
 
-    # Mutable symbol → node lookup; rules may add new entries.
-    sources = sources_of([v._root for v in values])
-    symbol_to_node = {**sources.independent, **sources.dependent}
+    uses = Counter(id(dep) for node in nodes for dep in node.deps)
+    uses.update(map(id, roots))
+    noise = [node for node in nodes if isinstance(node, NoiseNode)]
+    named = Counter(node.name for node in noise)
+    # What parameters refer to stays as it is, since noise nodes do
+    fixed = {id(node) for node in walk(*(dep for node in noise for dep in node.deps))}
 
-    # Symbols referenced by dependent (law) node source parameters must stay
-    # untouched: consolidating them away breaks the law node's sampling.
-    law_param_symbols = {
-        symbol for node in sources.dependent.values() for symbol in node.param_symbols()}
+    def mergeable(node):
+        return (isinstance(node, NoiseNode) and node.law is Gaussian and not node.deps
+                and node.group is None and uses[id(node)] == 1 and named[node.name] == 1
+                and id(node) not in fixed)
 
-    # A noise symbol is eligible for combination only if it appears exactly once
-    # across the joint expression, ensuring no cross-value correlation is broken.
-    # Occurrences are tallied in one traversal; per-symbol joint.count() calls
-    # are quadratic in the number of values.
-    joint = sp.Tuple(*(v.expr for v in values))
-    occurrences = Counter(
-        sub
-        for sub in sp.preorder_traversal(joint)
-        if isinstance(sub, sp.Symbol)
-    )
-    eligible = {
-        expr
-        for expr, node in symbol_to_node.items()
-        if not node.deps
-        and node.group is None
-        and occurrences.get(expr, 0) == 1
-        and expr not in law_param_symbols
-    }
+    # Linear operations that are only part of one larger linear operation
+    inner = {
+        id(arg) for node in nodes for arg, _ in linear_args(node) or ()
+        if uses[id(arg)] == 1 and linear_args(arg) is not None}
 
-    def _query(expr):
-        return any(rule.matches(expr, symbol_to_node, eligible) for rule in rules)
+    rewritten = {}
+    for node in nodes:
+        new = node
+        if isinstance(node, Operation) and id(node) not in fixed:
+            terms = []
+            if id(node) not in inner and linear_args(node) is not None:
+                terms = _terms(node, inner)
+            gaussians = [(c, term) for c, term in terms if mergeable(term) and c != 0]
+            if len(gaussians) > 1:
+                merged = NoiseNode(
+                    Gaussian,
+                    loc=sum(float(c) * term.params.loc for c, term in gaussians),
+                    scale=math.sqrt(sum(
+                        (float(c) * term.params.scale) ** 2 for c, term in gaussians)))
+                taken = {id(term) for _, term in gaussians}
+                new = operate("add", merged, *(
+                    rewritten[id(term)] if c == 1
+                    else operate("multiply", c, rewritten[id(term)])
+                    for c, term in terms if id(term) not in taken))
+            else:
+                args = [rewritten[id(arg)] for arg in node.args]
+                if any(a is not b for a, b in zip(args, node.args)):
+                    new = operate(node.name, *args)
+        rewritten[id(node)] = new
+    return tuple(type(v)(v._obs, rewritten[id(v._root)]) for v in values)
 
-    def _value(expr):
-        for rule in rules:
-            if rule.matches(expr, symbol_to_node, eligible):
-                return rule.apply(expr, symbol_to_node, eligible)
-        return expr
 
-    new_joint = joint.replace(_query, _value)
-    new_exprs = new_joint.args
-
-    result = []
-    for v, new_expr in zip(values, new_exprs):
-        dep_nodes = {symbol_to_node[s] for s in new_expr.free_symbols if s in symbol_to_node}
-        root = DerivedNode(new_expr, deps=list(dep_nodes))
-        result.append(type(v)(v._obs, root))
-    return tuple(result)
+def _terms(root, inner):
+    """`root` as pairs of a coefficient and a node, looking into the linear
+    operations whose ids are in `inner`."""
+    terms = []
+    stack = [(1, root)]
+    while stack:
+        weight, node = stack.pop()
+        if node is root or id(node) in inner:
+            stack.extend((weight * c, arg) for arg, c in reversed(linear_args(node)))
+        else:
+            terms.append((weight, node))
+    return terms

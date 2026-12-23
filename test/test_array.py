@@ -1,6 +1,6 @@
 import numpy as np
 
-from conftest import rooted_float
+from conftest import value_of
 from noisyvalue.array import float_array_sampler
 from noisyvalue.array import sample_float_array
 from noisyvalue.core import NoisyFloat
@@ -28,12 +28,9 @@ def test_sample_shaped_returns_table_shape_plus_sample_axis():
 
 
 def test_sample_shaped_preserves_shared_dependency_across_cells():
-    eps_node = noise.gaussian(0, 1)
-    theta = 1.0 - eps_node.expr
+    theta = 1.0 - value_of(noise.gaussian(0, 1))
 
-    a = rooted_float(obs=0.0, expr=theta, deps=(eps_node,))
-    b = rooted_float(obs=0.0, expr=2.0 * theta, deps=(eps_node,))
-    table = np.array([[a, b]], dtype=object)
+    table = np.array([[theta, 2.0 * theta]], dtype=object)
 
     draws = sample_float_array(table, n=300, rng=123)
     assert draws.shape == (1, 2, 300)

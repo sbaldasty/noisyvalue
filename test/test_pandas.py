@@ -45,7 +45,7 @@ def test_filtering_with_comparison_mask_works():
     assert float(filtered.iloc[0]) == 1.0
 
 
-# ── arithmetic: preserves the symbolic posterior, matches scalar bin_op ────
+# ── arithmetic: preserves the posterior, matches scalar bin_op ────
 
 def test_addition_matches_scalar_bin_op_and_preserves_joint_structure():
     a = NoisyFloat.draw(5.0, noise.gaussian(0, 1), rng=1)

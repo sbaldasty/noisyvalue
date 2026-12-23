@@ -1,0 +1,600 @@
+{
+ "version": 12,
+ "nodes": {
+  "derived_127895716365136": {
+   "tag": "derived",
+   "deps": [
+    "id_0"
+   ],
+   "definition": {
+    "tag": "Add",
+    "args": [
+     {
+      "tag": "Rational",
+      "p": 10,
+      "q": 1
+     },
+     {
+      "tag": "Mul",
+      "args": [
+       {
+        "tag": "Rational",
+        "p": -1,
+        "q": 1
+       },
+       {
+        "tag": "Symbol",
+        "name": "id_0"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "id_0": {
+   "tag": "noise",
+   "deps": [],
+   "law": "discrete_gaussian",
+   "params": {
+    "loc": {
+     "tag": "Rational",
+     "p": 0,
+     "q": 1
+    },
+    "scale": {
+     "tag": "Rational",
+     "p": 3,
+     "q": 1
+    }
+   }
+  },
+  "derived_127895716364992": {
+   "tag": "derived",
+   "deps": [
+    "id_2"
+   ],
+   "definition": {
+    "tag": "Add",
+    "args": [
+     {
+      "tag": "Rational",
+      "p": 20,
+      "q": 1
+     },
+     {
+      "tag": "Mul",
+      "args": [
+       {
+        "tag": "Rational",
+        "p": -1,
+        "q": 1
+       },
+       {
+        "tag": "Symbol",
+        "name": "id_2"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "id_2": {
+   "tag": "noise",
+   "deps": [],
+   "law": "discrete_gaussian",
+   "params": {
+    "loc": {
+     "tag": "Rational",
+     "p": 0,
+     "q": 1
+    },
+    "scale": {
+     "tag": "Rational",
+     "p": 3,
+     "q": 1
+    }
+   }
+  },
+  "derived_127895716365376": {
+   "tag": "derived",
+   "deps": [
+    "id_4"
+   ],
+   "definition": {
+    "tag": "Add",
+    "args": [
+     {
+      "tag": "Rational",
+      "p": 36,
+      "q": 1
+     },
+     {
+      "tag": "Mul",
+      "args": [
+       {
+        "tag": "Rational",
+        "p": -1,
+        "q": 1
+       },
+       {
+        "tag": "Symbol",
+        "name": "id_4"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "id_4": {
+   "tag": "noise",
+   "deps": [],
+   "law": "discrete_gaussian",
+   "params": {
+    "loc": {
+     "tag": "Rational",
+     "p": 0,
+     "q": 1
+    },
+    "scale": {
+     "tag": "Rational",
+     "p": 3,
+     "q": 1
+    }
+   }
+  },
+  "derived_127895716365520": {
+   "tag": "derived",
+   "deps": [
+    "id_8"
+   ],
+   "definition": {
+    "tag": "Symbol",
+    "name": "id_8"
+   }
+  },
+  "id_8": {
+   "tag": "noise",
+   "deps": [],
+   "law": "gaussian",
+   "params": {
+    "loc": {
+     "tag": "Rational",
+     "p": 1,
+     "q": 1
+    },
+    "scale": {
+     "tag": "Rational",
+     "p": 1,
+     "q": 1
+    }
+   }
+  },
+  "derived_127895716365664": {
+   "tag": "derived",
+   "deps": [
+    "id_16"
+   ],
+   "definition": {
+    "tag": "Symbol",
+    "name": "id_16"
+   }
+  },
+  "id_16": {
+   "tag": "noise",
+   "deps": [
+    "derived_127895718489040",
+    "derived_127895719344272"
+   ],
+   "law": "gaussian",
+   "params": {
+    "loc": {
+     "tag": "Add",
+     "args": [
+      {
+       "tag": "Rational",
+       "p": 1,
+       "q": 1
+      },
+      {
+       "tag": "Mul",
+       "args": [
+        {
+         "tag": "Rational",
+         "p": 2,
+         "q": 1
+        },
+        {
+         "tag": "Symbol",
+         "name": "id_8"
+        }
+       ]
+      }
+     ]
+    },
+    "scale": {
+     "tag": "Add",
+     "args": [
+      {
+       "tag": "Float",
+       "value": "0.5",
+       "precision": 53
+      },
+      {
+       "tag": "Abs",
+       "args": [
+        {
+         "tag": "Symbol",
+         "name": "id_8"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "derived_127895718489040": {
+   "tag": "derived",
+   "deps": [
+    "id_8"
+   ],
+   "definition": {
+    "tag": "Add",
+    "args": [
+     {
+      "tag": "Rational",
+      "p": 1,
+      "q": 1
+     },
+     {
+      "tag": "Mul",
+      "args": [
+       {
+        "tag": "Rational",
+        "p": 2,
+        "q": 1
+       },
+       {
+        "tag": "Symbol",
+        "name": "id_8"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "derived_127895719344272": {
+   "tag": "derived",
+   "deps": [
+    "id_8"
+   ],
+   "definition": {
+    "tag": "Add",
+    "args": [
+     {
+      "tag": "Float",
+      "value": "0.5",
+      "precision": 53
+     },
+     {
+      "tag": "Abs",
+      "args": [
+       {
+        "tag": "Symbol",
+        "name": "id_8"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "derived_127895716365808": {
+   "tag": "derived",
+   "deps": [
+    "id_8"
+   ],
+   "definition": {
+    "tag": "Piecewise",
+    "args": [
+     {
+      "tag": "ExprCondPair",
+      "args": [
+       {
+        "tag": "Add",
+        "args": [
+         {
+          "tag": "Float",
+          "value": "0.5",
+          "precision": 53
+         },
+         {
+          "tag": "Mul",
+          "args": [
+           {
+            "tag": "Rational",
+            "p": 2,
+            "q": 1
+           },
+           {
+            "tag": "Symbol",
+            "name": "id_8"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "tag": "StrictGreaterThan",
+        "args": [
+         {
+          "tag": "Symbol",
+          "name": "id_8"
+         },
+         {
+          "tag": "Rational",
+          "p": 1,
+          "q": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "tag": "ExprCondPair",
+      "args": [
+       {
+        "tag": "Rational",
+        "p": -1,
+        "q": 1
+       },
+       {
+        "tag": "Boolean",
+        "value": true
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "derived_127895716365952": {
+   "tag": "derived",
+   "deps": [
+    "id_2",
+    "id_8",
+    "id_0"
+   ],
+   "definition": {
+    "tag": "Or",
+    "args": [
+     {
+      "tag": "LessThan",
+      "args": [
+       {
+        "tag": "Symbol",
+        "name": "id_8"
+       },
+       {
+        "tag": "Rational",
+        "p": 1,
+        "q": 1
+       }
+      ]
+     },
+     {
+      "tag": "Ne",
+      "args": [
+       {
+        "tag": "Add",
+        "args": [
+         {
+          "tag": "Rational",
+          "p": 10,
+          "q": 1
+         },
+         {
+          "tag": "Mul",
+          "args": [
+           {
+            "tag": "Rational",
+            "p": -1,
+            "q": 1
+           },
+           {
+            "tag": "Symbol",
+            "name": "id_0"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "tag": "Add",
+        "args": [
+         {
+          "tag": "Rational",
+          "p": 20,
+          "q": 1
+         },
+         {
+          "tag": "Mul",
+          "args": [
+           {
+            "tag": "Rational",
+            "p": -1,
+            "q": 1
+           },
+           {
+            "tag": "Symbol",
+            "name": "id_2"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "derived_127895716366096": {
+   "tag": "derived",
+   "deps": [
+    "id_8",
+    "id_16"
+   ],
+   "definition": {
+    "tag": "Mul",
+    "args": [
+     {
+      "tag": "Rational",
+      "p": 1,
+      "q": 3
+     },
+     {
+      "tag": "Pow",
+      "args": [
+       {
+        "tag": "Abs",
+        "args": [
+         {
+          "tag": "Symbol",
+          "name": "id_16"
+         }
+        ]
+       },
+       {
+        "tag": "Rational",
+        "p": 1,
+        "q": 2
+       }
+      ]
+     },
+     {
+      "tag": "exp",
+      "args": [
+       {
+        "tag": "Mul",
+        "args": [
+         {
+          "tag": "Rational",
+          "p": -1,
+          "q": 1
+         },
+         {
+          "tag": "Symbol",
+          "name": "id_8"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "groups": [
+  {
+   "members": [
+    "id_4",
+    "id_0",
+    "id_2"
+   ],
+   "factors": [
+    {
+     "tag": "linear",
+     "terms": {
+      "id_4": -1,
+      "id_0": 1,
+      "id_2": 1
+     },
+     "low": {
+      "tag": "Float",
+      "value": "-6.0",
+      "precision": 53
+     },
+     "high": {
+      "tag": "Float",
+      "value": "-6.0",
+      "precision": 53
+     }
+    },
+    {
+     "tag": "range",
+     "symbol": "id_0",
+     "low": {
+      "tag": "NegativeInfinity"
+     },
+     "high": {
+      "tag": "Rational",
+      "p": 10,
+      "q": 1
+     }
+    }
+   ]
+  },
+  {
+   "members": [
+    "id_8"
+   ],
+   "factors": [
+    {
+     "tag": "range",
+     "symbol": "id_8",
+     "low": {
+      "tag": "Rational",
+      "p": 0,
+      "q": 1
+     },
+     "high": {
+      "tag": "Infinity"
+     }
+    }
+   ]
+  }
+ ],
+ "tables": [],
+ "container": {
+  "tag": "tuple",
+  "items": [
+   {
+    "tag": "noisy_int",
+    "obs": 10,
+    "root": "derived_127895716365136"
+   },
+   {
+    "tag": "noisy_int",
+    "obs": 20,
+    "root": "derived_127895716364992"
+   },
+   {
+    "tag": "noisy_int",
+    "obs": 36,
+    "root": "derived_127895716365376"
+   },
+   {
+    "tag": "noisy_float",
+    "obs": 1.0,
+    "root": "derived_127895716365520"
+   },
+   {
+    "tag": "noisy_float",
+    "obs": 3.0,
+    "root": "derived_127895716365664"
+   },
+   {
+    "tag": "noisy_float",
+    "obs": -1.0,
+    "root": "derived_127895716365808"
+   },
+   {
+    "tag": "noisy_bool",
+    "obs": true,
+    "root": "derived_127895716365952"
+   },
+   {
+    "tag": "noisy_float",
+    "obs": 0.21239529438966132,
+    "root": "derived_127895716366096"
+   }
+  ]
+ }
+}

@@ -26,12 +26,10 @@ weakening is reported (`View.unused_evidence`), never silent.
 import math
 
 import numpy as np
-import sympy as sp
 
 from ..assume import assume_sum
 from ..core import NoisyInt
-from ..graph import DerivedNode
-from ..graph import NoiseNode
+from ..graph import Constant, NoiseNode, operate
 from ..groups import bounded
 from ..laws import DiscreteGaussian, DiscreteLaplace
 from ..laws import GaussianCensored, LaplaceCensored
@@ -47,7 +45,7 @@ def exact_count(pinned):
     value, since the posterior is a point mass and the noisy number is known
     to be wrong.
     """
-    return NoisyInt(int(pinned), DerivedNode(sp.Integer(int(pinned))))
+    return NoisyInt(int(pinned), Constant(int(pinned)))
 
 
 class NoiseFamily:
@@ -55,12 +53,12 @@ class NoiseFamily:
 
     name = "unknown"
 
-    def cell(self, obs, variance, lo=None, hi=None, symbol=None):
+    def cell(self, obs, variance, lo=None, hi=None, name=None):
         """Posterior for one measured cell, truncated to `[lo, hi]`.
 
-        `symbol`, when given, fixes the noise node's symbol name.  The
-        sampler collects nodes by symbol, so two cells built with the same
-        symbol -- and, necessarily, the same parameters -- are one random
+        `name`, when given, fixes the noise node's name.  The
+        sampler collects nodes by name, so two cells built with the same
+        name -- and, necessarily, the same parameters -- are one random
         variable to it: a dataset whose cells have stable identities can
         keep repeated reads of one physical cell consistent this way,
         without holding the built values anywhere.
@@ -113,20 +111,18 @@ class LatticeFamily(NoiseFamily):
         """The law's scale parameter for a noise law of this variance."""
         raise NotImplementedError
 
-    def cell(self, obs, variance, lo=None, hi=None, symbol=None):
+    def cell(self, obs, variance, lo=None, hi=None, name=None):
         obs = int(obs)
         scale = self.scale_from_variance(float(variance))
         if lo is not None and hi is not None and lo == hi:
             return exact_count(lo)
         lo, hi = self._drop_inert(obs, scale, lo, hi)
         # theta = obs - eps lies in [lo, hi] iff eps lies in [obs-hi, obs-lo].
-        low = -sp.oo if hi is None else sp.Integer(obs - int(hi))
-        high = sp.oo if lo is None else sp.Integer(obs - int(lo))
-        node = NoiseNode(self.law_cls, loc=sp.Integer(0), scale=sp.Float(scale))
-        if symbol is not None:
-            node.expr = sp.Symbol(symbol)
+        low = -math.inf if hi is None else obs - int(hi)
+        high = math.inf if lo is None else obs - int(lo)
+        node = NoiseNode(self.law_cls, loc=0, scale=scale, name=name)
         bounded(node, low, high)
-        return NoisyInt(obs, DerivedNode(sp.Integer(obs) - node.expr, deps=(node,)))
+        return NoisyInt(obs, operate("subtract", obs, node))
 
     def _drop_inert(self, obs, scale, lo, hi):
         """Discard bounds that lie outside the sampled support entirely."""
@@ -152,7 +148,7 @@ class LatticeFamily(NoiseFamily):
         pmf = np.exp(log_pmf - log_pmf.max(axis=1, keepdims=True))
         return float(np.sum((pmf * true).sum(axis=1) / pmf.sum(axis=1)))
 
-    def suppressed(self, threshold, variance, lo=0, hi=None, symbol=None):
+    def suppressed(self, threshold, variance, lo=0, hi=None, name=None):
         """Flat-prior posterior for a cell whose noisy count stayed *below*
         `threshold` -- the information carried by a row's absence from a
         release that publishes only noisy counts at or above it.
@@ -166,11 +162,8 @@ class LatticeFamily(NoiseFamily):
         scale = self.scale_from_variance(float(variance))
         node = NoiseNode(
             self.censored_law_cls,
-            cutoff=sp.Integer(int(threshold) - 1), scale=sp.Float(scale),
-            low=sp.Integer(int(lo)),
-            high=sp.oo if hi is None else sp.Integer(int(hi)))
-        if symbol is not None:
-            node.expr = sp.Symbol(symbol)
+            cutoff=int(threshold) - 1, scale=scale,
+            low=int(lo), high=math.inf if hi is None else int(hi), name=name)
         return NoisyInt(int(node.law.quantile(node.params, 0.5)), node)
 
 
@@ -197,19 +190,19 @@ class DiscreteGaussianFamily(LatticeFamily):
         again a discrete Gaussian, which is why it is the only one built jointly.
         """
         obs_a, obs_b, total = int(obs_a), int(obs_b), int(total)
-        scale = sp.sqrt(sp.Float(float(variance)) / 2)
-        delta = sp.Rational(obs_a + obs_b - total, 2)
+        scale = math.sqrt(float(variance) / 2)
+        delta = (obs_a + obs_b - total) / 2
         # b = total - a, so each bound on b is also one on a
         a_lo, a_hi = max(lo[0], total - hi[1]), min(hi[0], total - lo[1])
         if a_lo > a_hi:
             return None
-        low = sp.Integer(obs_a - int(a_hi)) if math.isfinite(a_hi) else -sp.oo
-        high = sp.Integer(obs_a - int(a_lo)) if math.isfinite(a_lo) else sp.oo
+        low = obs_a - int(a_hi) if math.isfinite(a_hi) else -math.inf
+        high = obs_a - int(a_lo) if math.isfinite(a_lo) else math.inf
         node = bounded(
             NoiseNode(DiscreteGaussian, loc=delta, scale=scale),
             low, high)
-        a_root = DerivedNode(sp.Integer(obs_a) - node.expr, deps=(node,))
-        b_root = DerivedNode(sp.Integer(total) - a_root.expr, deps=(a_root,))
+        a_root = operate("subtract", obs_a, node)
+        b_root = operate("subtract", total, a_root)
         return NoisyInt(obs_a, a_root), NoisyInt(obs_b, b_root)
 
 

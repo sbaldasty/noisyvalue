@@ -289,9 +289,9 @@ serialized and reloaded reproducibly. The cheapest path keeps `Name.fresh()`
 and has the view memo map keys to nodes, serializing the key map alongside the
 graph.
 
-**`consolidate()` will do less work.** Its eligibility rule is that a symbol
+**`consolidate()` will do less work.** Its eligibility rule is that a source
 appears exactly once across the joint expression (`consolidate.py:128`). Views
-increase sharing, so fewer symbols qualify. That is correct behaviour, but the
+increase sharing, so fewer sources qualify. That is correct behaviour, but the
 performance characteristics shift.
 
 ## Deferred

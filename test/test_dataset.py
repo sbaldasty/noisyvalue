@@ -37,7 +37,6 @@ from noisyvalue.dataset.solve import build_values
 from noisyvalue.graph import NoiseNode
 from noisyvalue.groups import range_of
 from noisyvalue.laws import DiscreteGaussian
-from sympy import oo
 
 
 # ── partitions ───────────────────────────────────────────────────────────────
@@ -480,7 +479,7 @@ def test_a_bound_outside_the_sampled_support_is_dropped_as_inert():
     assert node.law is DiscreteGaussian
     # theta <= 505 becomes a lower bound in eps-space (eps = obs - theta),
     # as a factor: the law itself stays untruncated
-    assert range_of(node)[0] != -oo
+    assert range_of(node)[0] != -np.inf
     assert sample_noisy_values(values[0], n=400, rng=1)[0].draws.max() <= 505
 
 
@@ -573,10 +572,10 @@ def test_suppressed_cell_respects_an_upper_bound():
     assert draws.max() <= 500
 
 
-def test_suppressed_cells_share_symbols_when_asked():
+def test_suppressed_cells_share_names_when_asked():
     family = DiscreteLaplaceFamily()
-    a = family.suppressed(450, 1800.0, symbol="s_cell")
-    b = family.suppressed(450, 1800.0, symbol="s_cell")
+    a = family.suppressed(450, 1800.0, name="s_cell")
+    b = family.suppressed(450, 1800.0, name="s_cell")
     batch_a, batch_b = sample_noisy_values(a, b, n=100, rng=4)
     assert np.array_equal(batch_a.draws, batch_b.draws)
 

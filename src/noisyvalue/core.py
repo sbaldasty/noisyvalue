@@ -1,25 +1,10 @@
 import dataclasses
-import operator as op
-import sympy as sp
+import math
+
 import numpy as np
 
-from sympy import Abs
-from sympy import And
-from sympy import Eq
-from sympy import Max
-from sympy import Min
-from sympy import Ne
-from sympy import Not
-from sympy import Or
-from sympy import Piecewise
-from sympy import Pow
-from sympy import Rational
-from sympy import sympify
-
 from . import util
-from .graph import DerivedNode
-from .graph import Node
-from .graph import NoiseNode
+from .graph import Constant, Node, NoiseNode, operate
 from .groups import bounded, range_of
 from .laws import Binomial
 from .laws import DiscreteGaussian
@@ -28,6 +13,7 @@ from .laws import Gaussian
 from .laws import Laplace
 from .laws import Law
 from .laws import LocationScale
+from .operations import compute_number, number
 
 
 def _draw_one(node, params, rng):
@@ -40,19 +26,16 @@ def _draw_one(node, params, rng):
     return value
 
 
-def _truncated(law, low=-sp.oo, high=sp.oo, **params):
+def _truncated(law, low=-math.inf, high=math.inf, **params):
     """A new noise node for `law`, restricted to `[low, high]`: a range
     factor, since laws have no bounds of their own."""
-    ends = []
-    for end in (low, high):
-        if isinstance(end, NoisyValue) or sympify(end).free_symbols:
-            raise TypeError("The ends of a range of noise must be plain numbers")
-        ends.append(sympify(end))
-    return bounded(NoiseNode(law, **params), *ends)
+    if isinstance(low, NoisyValue) or isinstance(high, NoisyValue):
+        raise TypeError("The ends of a range of noise must be plain numbers")
+    return bounded(NoiseNode(law, **params), low, high)
 
 
 # What a law's parameters default to when noise is described by name.
-_NOISE_DEFAULTS = {"loc": 0, "low": -sp.oo, "high": sp.oo}
+_NOISE_DEFAULTS = {"loc": 0, "low": -math.inf, "high": math.inf}
 
 
 def _noise_node(noise, params):
@@ -74,12 +57,12 @@ def _noise_node(noise, params):
 
 
 class NoisyValue:
-    """An observation paired with a symbolic posterior over its true value.
+    """An observation paired with a posterior over its true value.
 
-    Every noisy value carries its full probabilistic provenance as a DAG of
-    `Node`s, so values built from one another stay correlated under joint
+    Every noisy value carries its full probabilistic provenance as a graph of
+    `Node`s (see `graph.py`), so values built from one another stay correlated under joint
     sampling. Arithmetic on the subclasses composes the observed scalar and
-    the symbolic expression in tandem. Use `sample_noisy_values` to draw from
+    the graph in tandem. Use `sample_noisy_values` to draw from
     the posterior.
 
     Examples
@@ -114,29 +97,20 @@ class NoisyValue:
         """Truth of the observed value; the posterior is ignored."""
         return bool(self._obs)
 
-    @property
-    def expr(self):
-        """The SymPy expression for this value in terms of its nodes' symbols."""
-        return self._root.expr
+    def bin_op(self, x, out_cls, operation, rev=False):
+        """The named operation (see `operations.py`) on this value and `x`."""
+        if not isinstance(x, NoisyValue):
+            x = self._lift_operand(x)
+        lhs, rhs = (x, self) if rev else (self, x)
+        return _combined(out_cls, operation, lhs, rhs)
 
-    def bin_op(self, x, out_cls, obs_op, expr_op=None, rev=False):
-        x = type(self).lift(x, accept=NoisyValue)
-        lhs = x if rev else self
-        rhs = self if rev else x
+    def unary_op(self, out_cls, operation):
+        return _combined(out_cls, operation, self)
 
-        if expr_op is None:
-            expr_op = obs_op
-
-        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-            obs = obs_op(lhs._obs, rhs._obs)
-
-        expr = expr_op(lhs.expr, rhs.expr)
-        root = DerivedNode.operational(expr, deps=[lhs._root, rhs._root])
-        return out_cls(obs, root)
-
-    def unary_op(self, out_cls, obs_op, expr_op):
-        root = DerivedNode.operational(expr_op(self.expr), deps=[self._root])
-        return out_cls(obs_op(self._obs), root)
+    @classmethod
+    def _lift_operand(cls, value):
+        """A plain operand of `bin_op` as a noisy value."""
+        return cls.lift(value)
 
     @classmethod
     def lift(cls, value, accept=None):
@@ -155,7 +129,14 @@ class NoisyValue:
         accept = cls if accept is None else accept
         if not isinstance(accept, type) or not issubclass(accept, NoisyValue):
             raise TypeError(f"Expected accept to be subclass of NoisyValue, got {accept!r}")
-        return value if isinstance(value, accept) else cls(value, DerivedNode(value))
+        return value if isinstance(value, accept) else cls(value, Constant(value))
+
+
+def _combined(cls, operation, *values):
+    """The value of class `cls` given by an operation on noisy values, for the
+    observations and the posterior alike."""
+    return cls(compute_number(operation, *(v._obs for v in values)),
+               operate(operation, *(v._root for v in values)))
 
 
 class NoisyNumber(NoisyValue):
@@ -203,7 +184,7 @@ class NoisyNumber(NoisyValue):
         (1.1, 8.9)
         """
         node = _noise_node(noise, params)
-        return cls(obs, DerivedNode(sympify(obs) - node.expr, deps=(node,)))
+        return cls(obs, operate("subtract", obs, node))
 
     @classmethod
     def draw(cls, true_value, noise, /, *, rng=None, **params):
@@ -225,53 +206,55 @@ class NoisyNumber(NoisyValue):
         noise = _draw_one(node, concrete, util.generator(rng))
         return cls.observe(true_value + noise, node)
 
+    @classmethod
+    def _lift_operand(cls, value):
+        # By the operand's own type, so that 1.5 is not cut to an integer
+        return (NoisyInt if is_int_like(value) else NoisyFloat).lift(value)
+
     def __abs__(self):
-        return self.unary_op(type(self), abs, Abs)
+        return self.unary_op(type(self), "absolute")
 
     def __add__(self, other):
-        return self.bin_op(other, _numeric_result_cls(self, other), op.add)
+        return self.bin_op(other, _numeric_result_cls(self, other), "add")
 
     def __radd__(self, other):
-        return self.bin_op(other, _numeric_result_cls(self, other), op.add, rev=True)
+        return self.bin_op(other, _numeric_result_cls(self, other), "add", rev=True)
 
     def __sub__(self, other):
-        return self.bin_op(other, _numeric_result_cls(self, other), op.sub)
+        return self.bin_op(other, _numeric_result_cls(self, other), "subtract")
 
     def __rsub__(self, other):
-        return self.bin_op(other, _numeric_result_cls(self, other), op.sub, rev=True)
+        return self.bin_op(other, _numeric_result_cls(self, other), "subtract", rev=True)
 
     def __mul__(self, other):
-        return self.bin_op(other, _numeric_result_cls(self, other), op.mul)
+        return self.bin_op(other, _numeric_result_cls(self, other), "multiply")
 
     def __rmul__(self, other):
-        return self.bin_op(other, _numeric_result_cls(self, other), op.mul, rev=True)
+        return self.bin_op(other, _numeric_result_cls(self, other), "multiply", rev=True)
 
     def __truediv__(self, other):
-        return self.bin_op(other, NoisyFloat, np.divide, op.truediv)
+        return self.bin_op(other, NoisyFloat, "divide")
 
     def __rtruediv__(self, other):
-        return self.bin_op(other, NoisyFloat, np.divide, op.truediv, rev=True)
+        return self.bin_op(other, NoisyFloat, "divide", rev=True)
 
     def __pow__(self, other):
-        return self.bin_op(other, NoisyFloat, np.power, Pow)
+        return self.bin_op(other, NoisyFloat, "power")
 
     def __rpow__(self, other):
-        return self.bin_op(other, NoisyFloat, np.power, Pow, rev=True)
+        return self.bin_op(other, NoisyFloat, "power", rev=True)
 
     def __lt__(self, other):
-        return self.bin_op(other, NoisyBool, op.lt)
+        return self.bin_op(other, NoisyBool, "less")
 
     def __le__(self, other):
-        return self.bin_op(other, NoisyBool, op.le)
+        return self.bin_op(other, NoisyBool, "less_equal")
 
     def __gt__(self, other):
-        return self.bin_op(other, NoisyBool, op.gt)
+        return self.bin_op(other, NoisyBool, "greater")
 
     def __ge__(self, other):
-        return self.bin_op(other, NoisyBool, op.ge)
-
-    # `op.eq` on SymPy expressions asks whether they are the same formula and
-    # answers with a plain bool, so the symbolic side needs `Eq` / `Ne`.
+        return self.bin_op(other, NoisyBool, "greater_equal")
 
     def __eq__(self, other):
         """Whether the two true values are equal, as a `NoisyBool`.
@@ -301,7 +284,7 @@ class NoisyNumber(NoisyValue):
         0.5
         """
         _refuse_boolean(other)
-        return self.bin_op(other, NoisyBool, op.eq, Eq)
+        return self.bin_op(other, NoisyBool, "equal")
 
     def __ne__(self, other):
         """Whether the two true values differ, as a `NoisyBool`.
@@ -315,9 +298,9 @@ class NoisyNumber(NoisyValue):
         ~False
         """
         _refuse_boolean(other)
-        return self.bin_op(other, NoisyBool, op.ne, Ne)
+        return self.bin_op(other, NoisyBool, "not_equal")
 
-    def guarded(self, guard, fallback=sp.nan):
+    def guarded(self, guard, fallback=math.nan):
         """Restrict this value to the event `guard`.
 
         Where `guard` (a `NoisyBool` or plain bool) holds the result equals this
@@ -334,15 +317,10 @@ class NoisyNumber(NoisyValue):
         ~0.0
         """
         guard = NoisyBool.lift(guard)
-        fallback = sympify(fallback)
-
-        obs = self._obs if bool(guard) else fallback
-        expr = Piecewise(
-            (self.expr, guard.expr),
-            (fallback, True))
-
-        root = DerivedNode.operational(expr, deps=[self._root, guard._root])
-        return type(self)(obs, root)
+        fallback = number(fallback)
+        return type(self)(
+            self._obs if bool(guard) else fallback,
+            operate("where", guard._root, self._root, fallback))
 
 
 class NoisyFloat(NoisyNumber):
@@ -358,23 +336,20 @@ class NoisyFloat(NoisyNumber):
         super().__init__(float(obs), root)
 
     def exp(self):
-        return self.unary_op(NoisyFloat, np.exp, sp.exp)
+        return self.unary_op(NoisyFloat, "exp")
 
     def log(self):
-        return self.unary_op(NoisyFloat, np.log, sp.log)
+        return self.unary_op(NoisyFloat, "log")
 
     def round_nearest(self):
         """Round to the nearest integer, with halves rounding up, as a `NoisyInt`."""
-        obs = np.floor(self._obs + 0.5)
-        expr = sp.floor(self.expr + Rational(1, 2))
-        root = DerivedNode.operational(expr, deps=[self._root])
-        return NoisyInt(obs, root)
+        return (self + 0.5).unary_op(NoisyInt, "floor")
 
     def sqrt(self):
-        return self.unary_op(NoisyFloat, np.sqrt, sp.sqrt)
+        return self.unary_op(NoisyFloat, "sqrt")
 
     @classmethod
-    def gaussian(cls, loc, scale, low=-sp.oo, high=sp.oo, obs=None, rng=None):
+    def gaussian(cls, loc, scale, low=-math.inf, high=math.inf, obs=None, rng=None):
         """A normally distributed noisy value, optionally truncated to `[low, high]`.
 
         `loc` and `scale` may be numbers or noisy values, giving hierarchical
@@ -397,7 +372,7 @@ class NoisyFloat(NoisyNumber):
         return cls(obs, node)
 
     @classmethod
-    def laplace(cls, loc, scale, low=-sp.oo, high=sp.oo, obs=None, rng=None):
+    def laplace(cls, loc, scale, low=-math.inf, high=math.inf, obs=None, rng=None):
         """A Laplace distributed noisy value, optionally truncated to `[low, high]`.
 
         `loc` and `scale` may be numbers or noisy values, giving hierarchical
@@ -472,7 +447,7 @@ class NoisyInt(NoisyNumber):
         return cls(obs, node)
 
     @classmethod
-    def discrete_gaussian(cls, scale, loc=sp.Integer(0), low=-sp.oo, high=sp.oo, obs=None, rng=None):
+    def discrete_gaussian(cls, scale, loc=0, low=-math.inf, high=math.inf, obs=None, rng=None):
         """A discrete Gaussian noisy value on the integers, optionally truncated to `[low, high]`.
 
         `scale` may be a number or a noisy value. If `obs` is omitted it is
@@ -492,7 +467,7 @@ class NoisyInt(NoisyNumber):
         return cls(obs, node)
 
     @classmethod
-    def discrete_laplace(cls, scale, loc=sp.Integer(0), low=-sp.oo, high=sp.oo, obs=None, rng=None):
+    def discrete_laplace(cls, scale, loc=0, low=-math.inf, high=math.inf, obs=None, rng=None):
         """A discrete Laplace noisy value on the integers, optionally truncated to `[low, high]`.
 
         `scale` may be a number or a noisy value. If `obs` is omitted it is
@@ -570,7 +545,7 @@ class NoisyBool(NoisyValue):
         0.5
         """
         _refuse_number(other)
-        return self.bin_op(other, NoisyBool, op.eq, Eq)
+        return self.bin_op(other, NoisyBool, "equal")
 
     def __ne__(self, other):
         """Whether exactly one of two events holds (exclusive or).
@@ -585,22 +560,22 @@ class NoisyBool(NoisyValue):
         ~True
         """
         _refuse_number(other)
-        return self.bin_op(other, NoisyBool, op.ne, Ne)
+        return self.bin_op(other, NoisyBool, "not_equal")
 
     def __and__(self, other):
-        return self.bin_op(other, NoisyBool, op.and_, And)
+        return self.bin_op(other, NoisyBool, "and")
 
     def __rand__(self, other):
-        return self.bin_op(other, NoisyBool, op.and_, And, rev=True)
+        return self.bin_op(other, NoisyBool, "and", rev=True)
 
     def __or__(self, other):
-        return self.bin_op(other, NoisyBool, op.or_, Or)
+        return self.bin_op(other, NoisyBool, "or")
 
     def __ror__(self, other):
-        return self.bin_op(other, NoisyBool, op.or_, Or, rev=True)
+        return self.bin_op(other, NoisyBool, "or", rev=True)
 
     def __invert__(self):
-        return self.unary_op(NoisyBool, op.not_, Not)
+        return self.unary_op(NoisyBool, "not")
 
 
 def _plain_bool(value):
@@ -610,8 +585,8 @@ def _plain_bool(value):
     raise TypeError(f"Expected a boolean, got {value!r}")
 
 
-# SymPy never counts a number as equal to a boolean, so a mixed comparison
-# would look reasonable in the observation and be false in every draw.
+# NumPy counts True as 1, so a mixed comparison would be answered, if rarely
+# as meant.
 
 def _refuse_boolean(other):
     if isinstance(other, (NoisyBool, bool, np.bool_)):
@@ -636,7 +611,7 @@ def _numeric_result_cls(a, b):
     return NoisyInt if is_int_like(a) and is_int_like(b) else NoisyFloat
 
 
-def _fold_numbers(values, op):
+def _fold_numbers(values, operation):
     # Accept either several values or one iterable
     if len(values) == 1:
         try:
@@ -651,7 +626,7 @@ def _fold_numbers(values, op):
               for v in values]
     result = values[0]
     for value in values[1:]:
-        result = result.bin_op(value, _numeric_result_cls(result, value), op)
+        result = result.bin_op(value, _numeric_result_cls(result, value), operation)
     return result
 
 
@@ -673,7 +648,7 @@ def noisy_min(*values):
     >>> noisy_min([a, 5.5])
     ~2.0
     """
-    return _fold_numbers(values, Min)
+    return _fold_numbers(values, "minimum")
 
 
 def noisy_max(*values):
@@ -694,4 +669,4 @@ def noisy_max(*values):
     >>> noisy_max([a, 5.5])
     ~5.5
     """
-    return _fold_numbers(values, Max)
+    return _fold_numbers(values, "maximum")

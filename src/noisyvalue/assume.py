@@ -22,31 +22,31 @@ knowledge from before.
 """
 
 import copy as _copy
+import math
 from contextlib import contextmanager
 from typing import NamedTuple
 
 import numpy as np
-import sympy as sp
 
 from . import util
 from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
-from .graph import DerivedNode, Name, Node, NoiseNode
+from .expressions import exact, linear_form
+from .graph import Name, NoiseNode, Operation, walk
 from .factors import Linear, Prior, Range, learn_prior
 from .groups import Contradiction, Group, Table, groups_of, range_of
-from .sources import linear_terms, sources_of
+from .operations import number
+from .sources import sources_of
 
 
 _CONTRADICTION = (
     "This contradicts what is already known: it leaves no possible value with "
     "a probability that can be computed")
 
-_ZERO = sp.Integer(0)
-
 # Stands for the absence of a key, as any ordinary value might be one
 _NO_KEY = object()
 
 
-def assume_between(value, low=-sp.oo, high=sp.oo):
+def assume_between(value, low=-math.inf, high=math.inf):
     """Assume that the true value of `value` lies in `[low, high]`.
 
     Both ends are included.  Assumptions accumulate: a second range narrows
@@ -282,34 +282,30 @@ def copy(*values):
     (True, False)
     """
     values = util.as_nonempty_tuple(values, NoisyValue)
-    nodes = {id(n): n for v in values for n in v._root.closure()}
-    groups = groups_of(nodes.values())
-    nodes.update((id(n), n) for group in groups for n in group.nodes.values())
+    roots = [v._root for v in values]
+    groups = groups_of(walk(*roots))
+    nodes = walk(*roots, *(n for group in groups for n in group.nodes.values()))
 
-    # Keyed by symbol rather than node, since nodes sharing a symbol are one
-    # random variable and must stay so.
-    symbols = {
-        n.expr: sp.Symbol(Name.fresh())
-        for n in nodes.values() if not isinstance(n, DerivedNode)}
-    rename = lambda expr: expr.xreplace(symbols)
-
+    # By name rather than node, since nodes sharing a name are one random
+    # variable and must stay so.
+    names = {node.name: Name.fresh() for node in nodes if isinstance(node, NoiseNode)}
     copies = {}
-
-    def copied(node):
-        if id(node) not in copies:
+    for node in nodes:
+        if isinstance(node, Operation):
+            new = Operation(node.name, [copies[id(arg)] for arg in node.args])
+        elif isinstance(node, NoiseNode):
             new = _copy.copy(node)
-            new.expr = rename(node.expr)
-            new.deps = util.as_tuple([copied(d) for d in node.deps], Node)
-            if isinstance(node, NoiseNode):
-                new.params = node.params.map(rename)
-            copies[id(node)] = new
-        return copies[id(node)]
+            new.name = names[node.name]
+            new.params = node.params.map(lambda p: copies.get(id(p), p))
+        else:
+            new = node
+        copies[id(node)] = new
 
     for group in groups:
-        Group([copied(n) for n in group.nodes.values()],
-              [factor.renamed(symbols) for factor in group.factors]).attach()
+        Group([copies[id(n)] for n in group.nodes.values()],
+              [factor.renamed(names) for factor in group.factors]).attach()
 
-    result = tuple(type(v)(v._obs, copied(v._root)) for v in values)
+    result = tuple(type(v)(v._obs, copies[id(v._root)]) for v in values)
     return result[0] if len(result) == 1 else result
 
 
@@ -331,10 +327,21 @@ def _prior_table(prior):
 def _bound(x):
     if isinstance(x, NoisyValue):
         raise TypeError("The ends of a range must be plain numbers, not noisy values")
-    x = sp.sympify(x)
-    if not x.is_extended_real:
-        raise ValueError(f"The ends of a range must be real numbers, got {x}")
-    return x
+    try:
+        x = number(x)
+    except TypeError:
+        raise TypeError(f"The ends of a range must be real numbers, got {x!r}") from None
+    if math.isnan(x):
+        raise ValueError("The ends of a range must be real numbers, got nan")
+    return exact(x)
+
+
+def _ceil(x):
+    return math.ceil(x) if math.isfinite(x) else x
+
+
+def _floor(x):
+    return math.floor(x) if math.isfinite(x) else x
 
 
 def _as_number(x):
@@ -388,8 +395,8 @@ def _about(key):
 
 
 class _LinearForm(NamedTuple):
-    """`sum(slope * symbol) + offset`, over independent random sources, whose
-    nodes are in `nodes`."""
+    """`sum(slope * source) + offset`, over independent random sources by name,
+    whose nodes are in `nodes`.  The numbers are as in a `LinearForm`."""
     slopes: dict
     offset: object
     nodes: dict
@@ -408,22 +415,22 @@ def _linear_forms(differences, keys=None):
         offsets = []
         with _about(key):
             for sign, value in pairs:
-                expr = sp.expand(value.expr)
-                if not expr.free_symbols <= sources.keys():
+                if any(isinstance(node, NoiseNode) and node.deps
+                       for node in value._root.closure()):
                     raise NotImplementedError(
                         "Cannot make this assumption about a value whose "
                         "distribution depends on other noisy values")
-                linear = linear_terms(expr)
+                linear = linear_form(value._root)
                 if linear is None:
                     raise NotImplementedError(
                         "Cannot make this assumption about a nonlinear function of "
                         "noisy values; make it about the values themselves instead")
                 offset, terms = linear
                 offsets.append(sign * offset)
-                for symbol, slope in terms.items():
-                    slopes[symbol] = slopes.get(symbol, 0) + sign * slope
+                for name, slope in terms.items():
+                    slopes[name] = slopes.get(name, 0) + sign * slope
         slopes = {s: slope for s, slope in slopes.items() if slope != 0}
-        forms.append(_LinearForm(slopes, sp.Add(*offsets), {s: sources[s] for s in slopes}))
+        forms.append(_LinearForm(slopes, sum(offsets), {s: sources[s] for s in slopes}))
     return forms
 
 
@@ -434,7 +441,7 @@ def _assume_zero(differences, keys=None):
         with _about(key):
             if not form.slopes and form.offset != 0:
                 raise ValueError(f"The two sides are known to differ by {abs(form.offset)}")
-            plan.add(form, _ZERO, _ZERO, key)
+            plan.add(form, 0, 0, key)
     plan.carry_out()
 
 
@@ -448,7 +455,7 @@ class _Plan:
     """
 
     def __init__(self):
-        self._groups = {}   # symbol -> new Group, for the sources involved
+        self._groups = {}   # name -> new Group, for the sources involved
         self._keys = {}     # terms of a sum -> the key it was added for
 
     def add(self, form, low, high, key=_NO_KEY):
@@ -462,17 +469,17 @@ class _Plan:
         """Plan for the prior `weights` of `values` on the true value `form`,
         an integer plus or minus one integer-valued source."""
         node, slope = _prior_source(form)
-        symbol = node.expr
+        name = node.name
         group = self._group_of(node)
-        if symbol in group.priors:
+        if name in group.priors:
             raise ValueError(
                 "This value already has a prior; use `copy` to try another")
         # The noise is (true value - offset) / slope
         offset = int(form.offset)
         if slope > 0:
-            group.add(Prior(symbol, int(values[0]) - offset, weights))
+            group.add(Prior(name, int(values[0]) - offset, weights))
         else:
-            group.add(Prior(symbol, offset - int(values[-1]), weights[::-1]))
+            group.add(Prior(name, offset - int(values[-1]), weights[::-1]))
 
     def carry_out(self):
         groups = list({id(g): g for g in self._groups.values()}.values())
@@ -484,15 +491,15 @@ class _Plan:
 
     def _narrow(self, form, low, high):
         """Add a range on the only source of `form`."""
-        ((symbol, slope),) = form.slopes.items()
-        node = form.nodes[symbol]
+        ((name, slope),) = form.slopes.items()
+        node = form.nodes[name]
         ends = (low - form.offset) / slope, (high - form.offset) / slope
         node_low, node_high = ends if slope > 0 else ends[::-1]
         if node.law.integer_valued:
-            node_low, node_high = sp.ceiling(node_low), sp.floor(node_high)
+            node_low, node_high = _ceil(node_low), _floor(node_high)
         group = self._group_of(node)
-        group.add(Range(symbol, node_low, node_high))
-        new_low, new_high = group.ranges[symbol].low, group.ranges[symbol].high
+        group.add(Range(name, node_low, node_high))
+        new_low, new_high = group.ranges[name].low, group.ranges[name].high
         if new_low > new_high:
             raise ValueError(_CONTRADICTION)
         _check_possible(node.law, node.params, new_low, new_high)
@@ -500,7 +507,7 @@ class _Plan:
     def _link(self, form, low, high, key):
         """Tie the sources of `form` into one group."""
         scale = min(abs(slope) for slope in form.slopes.values())
-        terms = {symbol: slope / scale for symbol, slope in form.slopes.items()}
+        terms = {name: slope / scale for name, slope in form.slopes.items()}
         if any(abs(slope) != 1 for slope in terms.values()):
             raise NotImplementedError(
                 "Cannot make this assumption about a sum that counts some random "
@@ -509,10 +516,10 @@ class _Plan:
 
         # One sign convention, so that a repeated sum is recognized
         if terms[min(terms, key=str)] < 0:
-            terms = {symbol: -sign for symbol, sign in terms.items()}
+            terms = {name: -sign for name, sign in terms.items()}
             low, high = -high, -low
-        terms = {symbol: int(sign) for symbol, sign in terms.items()}
-        low, high = float(sp.ceiling(low)), float(sp.floor(high))
+        terms = {name: int(sign) for name, sign in terms.items()}
+        low, high = float(_ceil(low)), float(_floor(high))
 
         groups = [self._group_of(node) for node in form.nodes.values()]
         groups = list({id(g): g for g in groups}.values())
@@ -534,11 +541,11 @@ class _Plan:
 
     def _group_of(self, node):
         """The new group of `node`, which starts as a copy of its current one."""
-        if node.expr not in self._groups:
+        if node.name not in self._groups:
             old = node.group
             group = Group([node]) if old is None else Group(old.nodes.values(), old.factors)
             self._groups.update(dict.fromkeys(group.nodes, group))
-        return self._groups[node.expr]
+        return self._groups[node.name]
 
     def _solve(self, group):
         try:
@@ -554,12 +561,12 @@ def _prior_source(form):
     for, and its slope of 1 or -1.  Raises `NotImplementedError` otherwise."""
     if len(form.slopes) != 1:
         raise NotImplementedError("Cannot assume a prior for a value that is not observed")
-    ((symbol, slope),) = form.slopes.items()
-    if abs(slope) != 1 or not form.offset.is_Integer:
+    ((name, slope),) = form.slopes.items()
+    if abs(slope) != 1 or not form.offset.is_integer():
         raise NotImplementedError(
             "Cannot assume a prior for a value other than an observed whole "
             "number, plus or minus a whole number")
-    node = form.nodes[symbol]
+    node = form.nodes[name]
     if not hasattr(node.law, "tabulate"):
         raise NotImplementedError(
             f"Cannot assume a prior for a {node.law.__name__} value: only "
@@ -583,7 +590,7 @@ def _check_possible(law, params, low, high):
         with np.errstate(all="ignore"):
             draws = law.sample(params.map(float), np.random.default_rng(0), size=(32,),
                                low=low, high=high)
-        slack = 1e-9 * max(1.0, *(abs(float(b)) for b in (low, high) if b.is_finite))
+        slack = 1e-9 * max(1.0, *(abs(float(b)) for b in (low, high) if math.isfinite(b)))
         if np.all(np.isfinite(draws)
                   & (draws >= float(low) - slack)
                   & (draws <= float(high) + slack)):

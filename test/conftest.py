@@ -1,49 +1,24 @@
-import sympy as sp
-
-from noisyvalue.core import NoisyFloat
-from noisyvalue.graph import DerivedNode, NoiseNode
+from noisyvalue.core import NoisyFloat, NoisyValue
+from noisyvalue.graph import NoiseNode
 from noisyvalue.laws import Binomial, DiscreteGaussian, Gaussian
-from sympy import Basic, sympify
 
 
-def from_node(obs, root, expr=None):
-    expr = root.expr if expr is None else sp.sympify(expr)
-    if expr != root.expr:
-        root = DerivedNode.operational(expr, deps=[root])
-    return NoisyFloat(obs, root)
+def value_of(node, obs=0.0):
+    """A `NoisyFloat` backed by `node`."""
+    return NoisyFloat(obs, node)
 
 
-def rooted_float(obs, expr, deps=()):
-    expr = sp.sympify(expr)
-    root = DerivedNode(expr, deps=deps)
-    return from_node(obs=obs, root=root, expr=expr)
-
-
-def _to_expr(value):
-    if isinstance(value, Basic):
-        return value
-    if isinstance(value, (int, float)):
-        return value
-
-    from noisyvalue.core import NoisyFloat, NoisyInt
-
-    if isinstance(value, (NoisyFloat, NoisyInt)):
-        return value._root
-
-    expr = sympify(value)
-    if isinstance(expr, Basic):
-        return expr
-    raise TypeError(f"Unsupported value type: {type(value)}")
+def _param(value):
+    return value._root if isinstance(value, NoisyValue) else value
 
 
 def gaussian(loc, scale):
-    return NoiseNode(
-        Gaussian, loc=_to_expr(loc), scale=_to_expr(scale))
+    return NoiseNode(Gaussian, loc=_param(loc), scale=_param(scale))
 
 
 def binomial(n, p):
-    return NoiseNode(Binomial, trials=_to_expr(n), prob=_to_expr(p))
+    return NoiseNode(Binomial, trials=_param(n), prob=_param(p))
 
 
 def discrete_gaussian(scale):
-    return NoiseNode(DiscreteGaussian, loc=_to_expr(0), scale=_to_expr(scale))
+    return NoiseNode(DiscreteGaussian, loc=0, scale=_param(scale))

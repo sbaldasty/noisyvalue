@@ -12,8 +12,6 @@ this module; nothing here depends on any DP library.
 
 import math
 
-import sympy as sp
-
 from .core import NoisyFloat, NoisyInt
 from .graph import NoiseNode
 from .groups import bounded
@@ -73,13 +71,13 @@ def _posterior_node(mechanism, discrete, center, scale, low=None, high=None):
         low = None
     if high is not None and high > center + slack:
         high = None
-    to_bound = (lambda v: sp.Integer(int(v))) if discrete else (lambda v: sp.Float(float(v)))
-    node = NoiseNode(law_cls, loc=sp.Float(center), scale=sp.Float(scale))
+    to_bound = int if discrete else float
+    node = NoiseNode(law_cls, loc=center, scale=scale)
     # The bounds are prior knowledge, so a factor, not part of the law
     return bounded(
         node,
-        -sp.oo if low is None else to_bound(low),
-        sp.oo if high is None else to_bound(high))
+        -math.inf if low is None else to_bound(low),
+        math.inf if high is None else to_bound(high))
 
 
 def _issue(obs, node, discrete):
@@ -237,4 +235,4 @@ class SharedLatentRegistry:
         # A node's parameters are read at sample time, so replacing them in
         # place retunes every value already issued for this statistic.
         stat.node.params = stat.node.params.replace(
-            loc=sp.Float(combined), scale=sp.Float(math.sqrt(stat.variance)))
+            loc=combined, scale=math.sqrt(stat.variance))

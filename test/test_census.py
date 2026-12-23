@@ -15,7 +15,6 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
-import sympy as sp
 
 from noisyvalue import census
 from noisyvalue.core import NoisyInt
@@ -24,7 +23,6 @@ from noisyvalue.dataset import BoundOnly, GeographyUnavailable
 from noisyvalue.graph import NoiseNode
 from noisyvalue.groups import range_of
 from noisyvalue.laws import DiscreteGaussian
-from sympy import oo
 
 
 def _only_noise(value):

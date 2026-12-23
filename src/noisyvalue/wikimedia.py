@@ -9,7 +9,7 @@ terms: `fetch_pageviews` mirrors the days you name into a local root, and
 `get_pageviews` returns them as a tidy DataFrame whose `value` column holds
 the posterior of each true count.
 
-Unlike `census.py`, repeated reads agree: a cell's noise symbol is derived
+Unlike `census.py`, repeated reads agree: a cell's noise name is derived
 from its identity (day, country, project, page), so asking for the same
 cell twice yields the same random variable, and expressions combining the
 two sample consistently.  Cells never overlap across rows -- each
@@ -103,19 +103,19 @@ class Mechanism:
     def __repr__(self):
         return f"<Mechanism {self.source!r}: threshold {self.threshold}>"
 
-    def cell(self, obs, symbol=None):
+    def cell(self, obs, name=None):
         """The flat-prior posterior for a released count: nonnegative,
         centred at the observation."""
-        return self.family.cell(int(obs), self.variance, lo=0, symbol=symbol)
+        return self.family.cell(int(obs), self.variance, lo=0, name=name)
 
-    def suppressed(self, symbol=None):
+    def suppressed(self, name=None):
         """The flat-prior posterior for a cell *absent* from its day's file:
         its noisy count stayed below the release threshold, so the true
         count is essentially uniform below it with the noise's upper tail
         as a shoulder.  The observation is fabricated as the posterior
         median; `get_pageviews` flags such rows in its `censored` column."""
         return self.family.suppressed(self.threshold, self.variance,
-                                      symbol=symbol)
+                                      name=name)
 
 
 # The pure epsilon-DP eras protect m daily pageviews per user at epsilon = 1,
@@ -490,8 +490,8 @@ def _filters(country, project, page, page_id, item):
     return conditions
 
 
-def _symbol_name(day, country_code, project, page_id):
-    """A cell's noise symbol: stable across calls, unique across cells."""
+def _cell_name(day, country_code, project, page_id):
+    """A cell's noise name: stable across calls, unique across cells."""
     key = f"{day.isoformat()}|{country_code}|{project}|{page_id}"
     return "wmpv_" + hashlib.md5(key.encode()).hexdigest()[:16]
 
@@ -627,7 +627,7 @@ def get_pageviews(days, *, country=None, project=None, page=None,
                 page_key = row["page_title"]
             value = mech.cell(
                 row["count"],
-                symbol=_symbol_name(day, code, row["project"], page_key))
+                name=_cell_name(day, code, row["project"], page_key))
             if request is not None:
                 present.add((code, row["project"],
                              row["page_title"] if request.by_title
@@ -640,7 +640,7 @@ def get_pageviews(days, *, country=None, project=None, page=None,
                 continue
             _check_censorable(day, code)
             mech = mechanism(day, code)
-            value = mech.suppressed(symbol=_symbol_name(day, code, proj, pg))
+            value = mech.suppressed(name=_cell_name(day, code, proj, pg))
             fields = {"country": names.get(code), "country_code": code,
                       "project": proj,
                       ("page_title" if request.by_title else "page_id"): pg}

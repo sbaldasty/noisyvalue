@@ -1,13 +1,11 @@
 import numpy as np
-import sympy as sp
 
 from . import util
-from .core import NoisyValue
-from .sources import linear_terms
-from .sources import sources_of
 from .consolidate import consolidate
-from .graph import topological_sort_law_nodes
-from .groups import range_of, solve_sources
+from .core import NoisyValue
+from .expressions import Evaluation
+from .groups import solve_sources
+from .sources import sources_of
 
 
 def _cast_draws(arr, dtype):
@@ -21,36 +19,10 @@ def _cast_draws(arr, dtype):
     return arr.astype(dtype)
 
 
-def _compiled(expr):
-    """A function from draws, a dict of arrays by symbol, to the value of `expr`.
-
-    Linear expressions, which nearly all are, skip `lambdify`: it costs about
-    a millisecond each time, and there may be many thousands of them.
-    """
-    linear = linear_terms(expr)
-    if linear is not None and all(
-            c.is_extended_real for c in (linear[0], *linear[1].values())):
-        offset, terms = linear
-        offset = int(offset) if offset.is_Integer else float(offset)
-        terms = [(symbol, float(coeff)) for symbol, coeff in terms.items()]
-
-        def evaluate(draws):
-            total = offset
-            for symbol, coeff in terms:
-                total = total + (draws[symbol] if coeff == 1 else coeff * draws[symbol])
-            return total
-
-        return evaluate
-
-    symbols = sorted(expr.free_symbols, key=str)
-    fn = sp.lambdify(symbols, expr, modules="numpy")
-    return lambda draws: fn(*(draws[s] for s in symbols))
-
-
 def noisy_value_sampler(*vals):
     """Prepare a reusable joint sampler for one or more noisy values.
 
-    The returned object caches symbolic setup work and can be reused for
+    The returned object caches the setup work and can be reused for
     repeated `sample` calls with different sample sizes or RNG seeds. It is a
     snapshot: assumptions made about the values afterwards (see
     `noisyvalue.assume`) do not affect it, so prepare a new one to see them.
@@ -73,17 +45,13 @@ def sample_noisy_values(*vals, n=1000, rng=None):
 class NoisyValueSampler:
     def __init__(self, vals):
         self._vals = tuple(vals)
-        sources = sources_of([v._root for v in self._vals])
-
-        # Noise without parents first, through its solved forms (see
-        # `groups.solve_sources`).  Then dependent noise, every node after its
-        # parents and within its range.  Each such node's parameters compile
-        # to a function of the symbols drawn before it, so one draw call per node covers all `n` samples.
-        self._sources = solve_sources(sources.independent.values())
-        self._noise_entries = tuple(
-            (node, node.params.map(_compiled), *map(float, range_of(node)))
-            for node in topological_sort_law_nodes(sources.dependent.values()))
-        self._eval_fns = tuple(_compiled(v.expr) for v in self._vals)
+        roots = [v._root for v in self._vals]
+        # Noise without parents is drawn first, through its solved forms (see
+        # `groups.solve_sources`).  Then every other node is evaluated for all
+        # draws at once, after the ones it depends on, noise with parents
+        # included.
+        self._sources = solve_sources(sources_of(roots).independent.values())
+        self._evaluation = Evaluation(roots)
 
     def sample(self, n=1000, rng=None):
         dtypes = tuple(type(value._obs) for value in self._vals)
@@ -95,14 +63,9 @@ class NoisyValueSampler:
         draws = {}
         for source in self._sources:
             draws.update(source.draw(rng, n))
-        for node, param_fns, low, high in self._noise_entries:
-            params = param_fns.map(lambda fn: fn(draws))
-            draws[node.expr] = node.law.sample(params, rng, size=(n,), low=low, high=high)
-
         return tuple(
-            SampleBatch(_cast_draws(np.broadcast_to(fn(draws), (n,)), dtype))
-            for fn, dtype in zip(self._eval_fns, dtypes)
-        )
+            SampleBatch(_cast_draws(np.broadcast_to(values, (n,)), dtype))
+            for values, dtype in zip(self._evaluation.run(draws, rng, n), dtypes))
 
 
 class SampleBatch:

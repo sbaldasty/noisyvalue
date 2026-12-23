@@ -5,16 +5,15 @@ import scipy.stats
 
 from noisyvalue.groups import range_of
 import conftest as noise
-import sympy as sp
 
 from numpy.random import default_rng
-from conftest import rooted_float
-from conftest import from_node
+from conftest import value_of
 from noisyvalue.core import NoisyBool
 from noisyvalue.core import NoisyFloat
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
-from noisyvalue.graph import DerivedNode
+from noisyvalue.sources import sources_of
+from noisyvalue.graph import Constant, Operation
 from noisyvalue.graph import NoiseNode
 from noisyvalue.laws import DiscreteGaussian
 from noisyvalue.laws import DiscreteLaplace
@@ -28,7 +27,7 @@ _rng_factory = lambda: default_rng(42)
 def test_literal_conversions_use_native_root_model():
     converted = NoisyFloat.lift(7.0)
 
-    assert isinstance(converted._root, DerivedNode)
+    assert isinstance(converted._root, Constant)
     assert converted._root.deps == ()
     assert float(converted) == 7.0
 
@@ -53,8 +52,7 @@ def test_noisyfloat_round_nearest_tie_uses_floor_plus_half_rule():
 
 
 def test_noisyfloat_divide_by_zero_returns_inf_observation():
-    symbol = sp.Symbol("symbol")
-    node = DerivedNode(expr=symbol)
+    node = noise.gaussian(0, 1)
     x = NoisyFloat(1.0, node)
     y = NoisyFloat(0.0, node)
 
@@ -65,8 +63,7 @@ def test_noisyfloat_divide_by_zero_returns_inf_observation():
 
 
 def test_noisyfloat_zero_divide_zero_returns_nan_observation():
-    symbol = sp.Symbol("symbol")
-    node = DerivedNode(expr=symbol)
+    node = noise.gaussian(0, 1)
     x = NoisyFloat(0.0, node)
     y = NoisyFloat(0.0, node)
 
@@ -100,7 +97,7 @@ def test_noisyfloat_guarded_returns_nan_when_guard_false():
 
 def test_noisyfloat_guarded_preserves_uncertainty_when_guard_is_noisy_bool():
     eps_node = noise.gaussian(0, 1)
-    value = rooted_float(obs=4.0, expr=4.0 - eps_node.expr, deps=(eps_node,))
+    value = 4.0 - value_of(eps_node)
     guarded = value.guarded(value > 0)
 
     assert isinstance(guarded, NoisyFloat)
@@ -162,7 +159,7 @@ def test_noisyint_binomial_invalid_binomial_parameter_yields_nan_draws():
     prob = NoisyFloat.lift(1.5)
     resampled = NoisyInt.binomial(10, prob, obs=3)
 
-    noisy_float = from_node(obs=float(int(resampled)), root=resampled._root, expr=resampled._root.expr)
+    noisy_float = value_of(resampled._root)
     draws = sample_noisy_values(noisy_float, n=16, rng=123)[0].draws
 
     assert draws.shape == (16,)
@@ -191,7 +188,7 @@ def test_draw_uses_root_node():
     noise_source = noise.gaussian(loc=0, scale=1)
     noisy_float = NoisyFloat.draw(5.0, noise_source, rng=_rng_factory())
 
-    assert isinstance(noisy_float._root, DerivedNode)
+    assert isinstance(noisy_float._root, Operation)
     assert noise_source in noisy_float._root.closure()
 
 
@@ -238,7 +235,7 @@ def test_noisyfloat_gaussian_samples_from_correct_distribution():
 def test_noisyfloat_gaussian_unbounded_by_default():
     x = NoisyFloat.gaussian(3.0, 2.0, rng=42)
 
-    assert range_of(x._root) == (-sp.oo, sp.oo)
+    assert range_of(x._root) == (-np.inf, np.inf)
     assert x._root.group is None
 
 
@@ -288,7 +285,7 @@ def test_noisyfloat_laplace_samples_from_correct_distribution():
 def test_noisyfloat_laplace_unbounded_by_default():
     x = NoisyFloat.laplace(3.0, 2.0, rng=42)
 
-    assert range_of(x._root) == (-sp.oo, sp.oo)
+    assert range_of(x._root) == (-np.inf, np.inf)
     assert x._root.group is None
 
 
@@ -507,7 +504,7 @@ def test_mixing_noisy_types_in_one_expression_keeps_every_operand_noisy():
     for part in parts[1:]:
         total = total + part
 
-    assert len(total.expr.free_symbols) == len(parts)
+    assert len(sources_of([total._root]).independent) == len(parts)
 
     batches = sample_noisy_values(total, *parts, n=300, rng=4)
     assert np.array_equal(batches[0].draws, sum(b.draws for b in batches[1:]))
@@ -519,7 +516,7 @@ def test_a_noisy_float_times_a_noisy_int_keeps_both_posteriors():
     count = NoisyInt.discrete_gaussian(5, obs=100)
     product = scale * count
 
-    assert len(product.expr.free_symbols) == 2
+    assert len(sources_of([product._root]).independent) == 2
     a, b, c = sample_noisy_values(product, scale, count, n=300, rng=6)
     assert np.allclose(a.draws, b.draws * c.draws)
 
@@ -541,15 +538,14 @@ def test_noisy_min_raises_for_empty_input():
 
 def test_noisy_max_combines_noisy_value_metadata():
     eps_node = noise.gaussian(0, 1)
-    theta = 1.0 - eps_node.expr
-    a = rooted_float(obs=1.0, expr=theta, deps=(eps_node,))
-    b = rooted_float(obs=2.0, expr=2.0 * theta, deps=(eps_node,))
+    a = 1.0 - value_of(eps_node)
+    b = 2.0 * a
 
     out = nv.noisy_max(a, b)
 
     assert isinstance(out, NoisyFloat)
     assert float(out) == 2.0
-    assert out._root.deps == (eps_node,)
+    assert list(sources_of([out._root]).independent.values()) == [eps_node]
     draws = sample_noisy_values(a, b, out, n=200, rng=0)
     assert np.allclose(draws[2].draws, np.maximum(draws[0].draws, draws[1].draws))
 
@@ -770,3 +766,21 @@ def test_draw_forwards_noise_parameters_and_seed():
 def test_observe_and_draw_refuse_bad_noise(call, error):
     with pytest.raises(error):
         call()
+
+
+@pytest.mark.parametrize("combine, expected", [
+    (lambda x: x + 1.5, 5.5), (lambda x: 1.5 + x, 5.5), (lambda x: x - 0.5, 3.5),
+    (lambda x: x * 0.5, 2.0), (lambda x: x / 2.5, 1.6), (lambda x: x ** 0.5, 2.0),
+    (lambda x: x ** -1, 0.25), (lambda x: 2.5 ** x, 39.0625), (lambda x: x < 4.5, True),
+    (lambda x: x == 4.5, False), (lambda x: nv.noisy_max(x, 4.5), 4.5),
+])
+def test_an_integer_and_a_plain_float_combine_without_rounding(combine, expected):
+    # The float used to be cut to an integer in the observation, not in draws
+    result = combine(NoisyInt.lift(4))
+    assert result._obs == expected
+    assert np.all(sample_noisy_values(result, n=3, rng=0)[0].draws == expected)
+
+
+def test_large_integers_stay_exact():
+    x = NoisyInt.lift(10 ** 12)
+    assert int(x * x + 1) == 10 ** 24 + 1

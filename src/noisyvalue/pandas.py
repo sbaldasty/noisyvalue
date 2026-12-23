@@ -12,8 +12,8 @@ IntegerArray/BooleanArray), not with a sentinel-in-obs, so "no observation"
 stays distinguishable from "observation happens to be NaN/0/False".
 
 `unique`/`factorize`/`isin`/`groupby`-by-a-noisy-column are intentionally left
-unsupported for all three types (none of them have a real equality/hash, only
-a symbolic one).
+unsupported for all three types (their `==` gives a `NoisyBool`, not an answer,
+and they have no hash).
 
 Shared structure: `_NoisyArrayBase` holds the obs/roots/mask storage and all
 the plumbing pandas requires (construction, indexing, take, concat, ...).
@@ -30,13 +30,12 @@ import operator
 
 import numpy as np
 import pandas as pd
-import sympy as sp
 from pandas.api.extensions import ExtensionArray, ExtensionDtype, register_extension_dtype
 from pandas.core.arraylike import OpsMixin
-from sympy import And, Or, Not
 
 from .core import NoisyBool, NoisyFloat, NoisyInt, NoisyNumber
-from .graph import DerivedNode
+from .graph import Constant, operate
+from .operations import compute
 
 _NUMERIC_REDUCTIONS = frozenset({"sum", "mean"})
 _LOGICAL_REDUCTIONS = frozenset({"any", "all"})
@@ -157,6 +156,14 @@ class _NoisyArrayBase(OpsMixin, ExtensionArray):
 
 # ── shared numeric behavior (NoisyFloatArray, NoisyIntArray) ───────────────
 
+# The operation behind each operator that pandas passes on, by its name; the
+# reflected ones, such as "rsub", have an "r" in front.
+_ARITHMETIC = {
+    "add": "add", "sub": "subtract", "mul": "multiply", "truediv": "divide",
+    "floordiv": "floor_divide", "mod": "remainder", "pow": "power",
+}
+
+
 class _NumericOpsMixin:
     """Comparisons/arithmetic/reductions shared by NoisyNumber-backed arrays.
 
@@ -189,12 +196,21 @@ class _NumericOpsMixin:
         if other_obs is NotImplemented:
             return NotImplemented
 
-        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-            new_obs = op(self._obs.astype("float64"), np.asarray(other_obs, dtype="float64"))
+        name = op.__name__
+        reflected = name not in _ARITHMETIC
+        operation = _ARITHMETIC.get(name.removeprefix("r"))
+        if operation is None:
+            raise TypeError(f"{type(self).__name__} does not support {name!r}")
+
+        def in_order(a, b):
+            return (b, a) if reflected else (a, b)
+
+        new_obs = compute(operation, *in_order(
+            self._obs.astype("float64"), np.asarray(other_obs, dtype="float64")))
 
         result_mask = self._mask | other_mask
         new_roots = np.array([
-            None if is_missing else DerivedNode.operational(op(l.expr, r.expr), deps=[l, r])
+            None if is_missing else operate(operation, *in_order(l, r))
             for l, r, is_missing in zip(self._roots, other_roots, result_mask)
         ], dtype=object)
         return NoisyFloatArray(new_obs, new_roots, result_mask)
@@ -215,7 +231,7 @@ class _NumericOpsMixin:
                 np.ones(len(self), dtype=bool),
             )
         if isinstance(other, numbers.Real):
-            literal_root = DerivedNode(sp.sympify(other))
+            literal_root = Constant(other)
             return (
                 np.full(len(self), float(other)),
                 np.full(len(self), literal_root, dtype=object),
@@ -239,9 +255,7 @@ class _NumericOpsMixin:
         if len(roots) == 0:
             return self._na_reduce_result(keepdims)
 
-        total_expr = sp.Add(*(r.expr for r in roots))
-        root = DerivedNode.operational(total_expr, deps=roots)
-        result = NoisyFloat(float(np.sum(obs)), root)
+        result = NoisyFloat(float(np.sum(obs)), operate("add", *roots))
         if name == "mean":
             result = result / len(roots)
 
@@ -330,13 +344,13 @@ class NoisyBoolDtype(ExtensionDtype):
 
 
 _BOOL_LOGICAL_OPS = {
-    # operator name -> (obs op, expr op), mirroring NoisyBool's own bin_op calls.
+    # operator name -> operation, mirroring NoisyBool's own bin_op calls.
     # and/or are commutative, so the reflected variants (rand_/ror_, used for
     # e.g. `True & bool_series`) reuse the same forward computation.
-    "and_": (np.logical_and, And),
-    "rand_": (np.logical_and, And),
-    "or_": (np.logical_or, Or),
-    "ror_": (np.logical_or, Or),
+    "and_": "and",
+    "rand_": "and",
+    "or_": "or",
+    "ror_": "or",
 }
 
 
@@ -377,16 +391,16 @@ class NoisyBoolArray(_NoisyArrayBase):
         key = getattr(op, "__name__", None)
         if key not in _BOOL_LOGICAL_OPS:
             raise TypeError(f"NoisyBoolArray does not support {key!r} (only 'and_'/'or_' are supported)")
-        obs_op, expr_op = _BOOL_LOGICAL_OPS[key]
+        operation = _BOOL_LOGICAL_OPS[key]
 
         other_obs, other_roots, other_mask = self._coerce_operand(other)
         if other_obs is NotImplemented:
             return NotImplemented
 
-        new_obs = obs_op(self._obs, other_obs)
+        new_obs = compute(operation, self._obs, other_obs)
         result_mask = self._mask | other_mask
         new_roots = np.array([
-            None if is_missing else DerivedNode.operational(expr_op(l.expr, r.expr), deps=[l, r])
+            None if is_missing else operate(operation, l, r)
             for l, r, is_missing in zip(self._roots, other_roots, result_mask)
         ], dtype=object)
         return NoisyBoolArray(new_obs, new_roots, result_mask)
@@ -407,7 +421,7 @@ class NoisyBoolArray(_NoisyArrayBase):
                 np.ones(len(self), dtype=bool),
             )
         if isinstance(other, (bool, np.bool_)):
-            literal_root = DerivedNode(sp.sympify(bool(other)))
+            literal_root = Constant(bool(other))
             return (
                 np.full(len(self), bool(other)),
                 np.full(len(self), literal_root, dtype=object),
@@ -418,7 +432,7 @@ class NoisyBoolArray(_NoisyArrayBase):
     def __invert__(self):
         new_obs = ~self._obs
         new_roots = np.array([
-            None if m else DerivedNode.operational(Not(r.expr), deps=[r])
+            None if m else operate("not", r)
             for r, m in zip(self._roots, self._mask)
         ], dtype=object)
         return NoisyBoolArray(new_obs, new_roots, self._mask.copy())
@@ -439,11 +453,8 @@ class NoisyBoolArray(_NoisyArrayBase):
         if len(roots) == 0:
             return self._na_reduce_result(keepdims)
 
-        combine = Or if name == "any" else And
         obs_result = bool(np.any(obs)) if name == "any" else bool(np.all(obs))
-        combined_expr = combine(*(r.expr for r in roots))
-        root = DerivedNode.operational(combined_expr, deps=roots)
-        result = NoisyBool(obs_result, root)
+        result = NoisyBool(obs_result, operate("or" if name == "any" else "and", *roots))
 
         if keepdims:
             return NoisyBoolArray._from_sequence([result])
