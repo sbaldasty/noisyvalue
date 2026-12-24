@@ -198,3 +198,78 @@ def test_moments_of_a_restricted_law(law, low, high):
     x = law.quantile(params, u, low, high)
     assert mean == pytest.approx(x.mean(), abs=1e-3)
     assert variance == pytest.approx(x.var(), rel=1e-3)
+
+
+# ── the approximate solver ────────────────────────────────────────────────────
+
+_TABLE = (5, 6, 7, 9, 13, 15, 10, 18)      # four cells, two row and two column totals
+
+
+def _table(scale=2, approximate=True):
+    a, b, c, d, *totals = values = _ints(*_TABLE, scale=scale)
+    assume_sums(dict(zip("rsuv", totals)),
+                {"r": [a, b], "s": [c, d], "u": [a, c], "v": [b, d]}, approximate=approximate)
+    return values
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+def test_overlapping_sums_of_whole_numbers_are_close_to_enumeration(scale):
+    k = np.arange(-6, 24)
+    a, b, c, d = np.meshgrid(k, k, k, k, indexing="ij", sparse=True)
+    true = [a, b, c, d, a + b, c + d, a + c, b + d]
+    w = np.exp(-sum((x - o) ** 2 for x, o in zip(true, _TABLE)) / (2 * scale ** 2))
+    w /= w.sum()
+    mean = [(w * x).sum() for x in true]
+    sd = [np.sqrt((w * (x - m) ** 2).sum()) for x, m in zip(true, mean)]
+    values = _table(scale)
+    draws = _draws(*values)
+    np.testing.assert_allclose(draws.mean(axis=1), mean, atol=0.02)
+    np.testing.assert_allclose(draws.std(axis=1), sd, rtol=0.02)
+    np.testing.assert_allclose(draws[0] + draws[1], draws[4])
+    np.testing.assert_allclose(draws[1] + draws[3], draws[7])
+
+
+def test_approximating_takes_permission_and_is_reported():
+    with pytest.raises(NotImplementedError, match="Pass approximate=True"):
+        _table(approximate=False)
+    text = repr(nv.explain(*_table()))
+    assert "continuous solver, approximate, as it treats whole numbers as continuous: 8" in text
+    # Exact solvers still come first
+    a, b, total = _ints(3, 4, 9)
+    assume_sum(total, [a, b], approximate=True)
+    assert _solvers(a) == ["tree"]
+    assert _draws(a).dtype.kind == "i"
+
+
+def test_the_permission_stays_with_the_values(tmp_path):
+    values = _table()
+    nv.save(tmp_path / "x.json", tuple(values))
+    for again in (nv.copy(*values), nv.load(tmp_path / "x.json")):
+        assert _solvers(*again) == ["continuous"]
+        np.testing.assert_allclose(_draws(*again).mean(axis=1), _draws(*values).mean(axis=1),
+                                   atol=0.03)
+    assume_equal(values[0], _ints(6)[0])
+    assert _solvers(values[0]) == ["continuous"]
+
+
+@pytest.mark.parametrize("then", [
+    lambda x: assume_between(x, 0),
+    lambda x: nv.assume_prior(x, (np.arange(20), np.ones(20))),
+    lambda x: assume_equal(x, NoisyInt.observe(5, DiscreteLaplace, scale=2), approximate=True),
+    lambda x: assume_equal(x, _ints(5, scale=0.5)[0], approximate=True)])
+def test_what_the_approximation_cannot_represent_is_refused(then):
+    x = _table()[0]
+    before = _group(x)
+    with pytest.raises(NotImplementedError, match="continuous: it"):
+        then(x)
+    assert _group(x) is before
+
+
+def test_continuous_draws_of_counts_are_not_cut_off():
+    a = _table()[0]
+    mean = solve(_group(a), [a._root.name]).moments[0]
+    draws, successes = _draws(a, NoisyInt.binomial(abs(a), 1.0, obs=5))
+    assert draws.mean() == pytest.approx(mean, abs=0.02)
+    # A number of trials is rounded to the nearest whole one
+    assert np.abs(successes - np.abs(draws)).max() <= 0.5
+    assert (successes - np.abs(draws)).mean() == pytest.approx(0, abs=0.02)

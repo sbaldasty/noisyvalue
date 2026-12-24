@@ -154,7 +154,7 @@ class SharedLatentRegistry:
         self.add_estimate(total, *map(sum, zip(*moments)))
         self._folded.add((total, frozenset(parts)))
 
-    def assume_sums(self, parts):
+    def assume_sums(self, parts, *, approximate=False):
         """Assume that statistics are sums of others, given as a dict from the
         key of each total to the keys of its parts.
 
@@ -176,7 +176,8 @@ class SharedLatentRegistry:
             return _issue(0, self._require(key), self._discrete[key])
 
         assume_sums({total: value(total) for total in parts},
-                    {total: list(map(value, keys)) for total, keys in parts.items()})
+                    {total: list(map(value, keys)) for total, keys in parts.items()},
+                    approximate=approximate)
 
         self._assumed.update((total, frozenset(keys)) for total, keys in parts.items())
 

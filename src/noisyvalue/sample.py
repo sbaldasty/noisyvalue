@@ -13,6 +13,12 @@ def _cast_draws(arr, dtype):
             "source likely produced an invalid parameter (e.g. a probability "
             "outside [0, 1])"
         )
+    if np.issubdtype(dtype, np.integer) and arr.dtype.kind == "f":
+        whole = np.rint(arr)
+        if not np.all(np.abs(arr - whole) <= 1e-6):
+            # From `solvers.ContinuousSolver`; cutting off decimals would lean low
+            return arr
+        arr = whole
     return arr.astype(dtype)
 
 

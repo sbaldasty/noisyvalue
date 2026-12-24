@@ -12,8 +12,14 @@ They are tried in that order, and the first that accepts is used.  All of them
 are exact, up to rounding and to the far tails that tables of probabilities
 leave out (6 standard deviations for discrete Gaussian noise, and 30 scales for
 discrete Laplace noise).  If none accepts, that is an error which gives their
-reasons: nothing falls back on an approximation by itself.  To support more
-cases, add a solver to `SOLVERS`.
+reasons: nothing falls back on an approximation by itself.
+
+With permission (`Group.approximate`) there is one more to try:
+
+- `ContinuousSolver`: treats whole numbers with discrete Gaussian noise as
+  continuous, so that `GaussianSolver` can solve for them
+
+To support more cases, add a solver to `SOLVERS` or `APPROXIMATE_SOLVERS`.
 """
 
 import math
@@ -24,7 +30,7 @@ import scipy.sparse
 import scipy.special
 
 from .factors import Linear
-from .laws import Gaussian
+from .laws import DiscreteGaussian, Gaussian
 from .messages import Contradiction, Table, belief, has_table
 
 
@@ -48,12 +54,14 @@ class Solver:
 class Solution:
     """The joint posterior of the wanted members of a group.
 
-    `solver` names what found it.  `dims` is how many independent uniforms it
+    `solver` names what found it, and `approximation` says in what way it is
+    not exact, or is None.  `dims` is how many independent uniforms it
     takes to give every wanted member a value (`transform`).  `moments` are the
     mean and variance of a member if it was the only one wanted.
     """
 
     solver = None
+    approximation = None
 
     def draw(self, rng, n):
         """`n` joint draws, as a dict of float arrays by name."""
@@ -67,18 +75,23 @@ class Solution:
 
 def solve(group, wanted=None):
     """The posterior of the members `wanted`, by name (default all), from the
-    first solver that accepts the group.
+    first solver that accepts the group; approximate ones only if it permits.
 
     Raises `NotImplementedError` if none does, and `Contradiction` if the
     factors cannot all hold.
     """
     wanted = list(group.nodes if wanted is None else wanted)
     reasons = []
-    for solver in SOLVERS:
+    for solver in SOLVERS + (APPROXIMATE_SOLVERS if group.approximate else ()):
         reason = solver.refusal(group)
         if reason is None:
             return solver.solve(group, wanted)
         reasons.append(f"\n- {solver.name}: {reason}")
+    if not group.approximate:
+        reasons += [
+            f"\nThe {solver.name} solver could, approximately: it {solver.approximation}. "
+            "Pass approximate=True to allow that."
+            for solver in APPROXIMATE_SOLVERS if solver.refusal(group) is None]
     raise NotImplementedError(
         "No solver can combine what is known about these values." + "".join(reasons))
 
@@ -135,12 +148,13 @@ class GaussianSolver(Solver):
     """
 
     name = "gaussian"
+    laws = (Gaussian,)
 
     @classmethod
     def refusal(cls, group):
-        laws = {factor.law for name in group.nodes for factor in group.laws(name)}
-        if laws != {Gaussian}:
-            others = sorted(law.__name__ for law in laws - {Gaussian})
+        others = sorted({factor.law.__name__ for name in group.nodes
+                         for factor in group.laws(name) if factor.law not in cls.laws})
+        if others:
             return f"it takes Gaussian noise only, not {', '.join(others)}"
         if any(group.range(name) != (-math.inf, math.inf) for name in group.nodes):
             return "it cannot restrict tied values to a range"
@@ -235,6 +249,34 @@ class GaussianSolution(Solution):
     def transform(self, u):
         x = self._mean[self._positions, None] + self._directions @ scipy.special.ndtri(u)
         return dict(zip(self._wanted, x))
+
+
+class ContinuousSolver(GaussianSolver):
+    """As `GaussianSolver`, with discrete Gaussian noise taken to be continuous.
+
+    Means, variances and intervals come out nearly right, as the two kinds of
+    noise hardly differ at a scale of 1 or more.  But draws are not whole
+    numbers, so nothing that depends on that is right: two values are never
+    equal by chance, and `x > 5` differs from `x >= 6`.  Sums still hold in
+    every draw.
+    """
+
+    name = "continuous"
+    laws = (Gaussian, DiscreteGaussian)
+    approximation = "treats whole numbers as continuous"
+
+    @classmethod
+    def refusal(cls, group):
+        if any(factor.law is DiscreteGaussian and factor.params.scale < 1
+               for name in group.nodes for factor in group.laws(name)):
+            return "it takes whole numbers with noise of scale 1 or more"
+        return super().refusal(group)
+
+    @classmethod
+    def solve(cls, group, wanted):
+        solution = super().solve(group, wanted)
+        solution.solver, solution.approximation = cls.name, cls.approximation
+        return solution
 
 
 # ── tables along a tree ──────────────────────────────────────────────────────
@@ -424,3 +466,6 @@ class TreeSolution(Solution):
 
 # Tried in order; the first that accepts a group is used.
 SOLVERS = (DirectSolver, GaussianSolver, TreeSolver)
+
+# Tried after those, for groups that permit it.
+APPROXIMATE_SOLVERS = (ContinuousSolver,)

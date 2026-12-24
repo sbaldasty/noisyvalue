@@ -174,7 +174,7 @@ def test_saved_file_is_valid_json_with_expected_keys(tmp_path):
     p = tmp_path / "data.json"
     save(p, v)
     doc = json.loads(p.read_text())
-    assert doc["version"] == 14
+    assert doc["version"] == 15
     assert "nodes" in doc
     assert "container" in doc
     assert doc["container"]["tag"] == "noisy_float"
@@ -198,7 +198,7 @@ def test_groups_are_saved_as_members_and_tagged_factors(tmp_path):
     p = tmp_path / "data.json"
     save(p, _assumed_values())
     (group,) = json.loads(p.read_text())["groups"]
-    assert set(group) == {"members", "factors"}
+    assert set(group) == {"members", "approximate", "factors"}
     assert len(group["members"]) == 3
     assert sorted(f["tag"] for f in group["factors"]) == [
         "likelihood", "likelihood", "likelihood", "linear", "prior", "range"]
@@ -284,7 +284,7 @@ def test_infinite_and_nan_constants_are_saved_as_strict_json(tmp_path):
 
 def test_load_rejects_unknown_version(tmp_path):
     p = tmp_path / "bad.json"
-    p.write_text(json.dumps({"version": 13, "nodes": {}, "container": {}}))
+    p.write_text(json.dumps({"version": 14, "nodes": {}, "container": {}}))
     with pytest.raises(ValueError, match="version"):
         load(p)
 

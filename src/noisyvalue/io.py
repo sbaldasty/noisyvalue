@@ -20,7 +20,7 @@ from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 # Files of other versions are refused.  A file has the graph node by node, the
 # groups of unknowns with their factors, the large arrays that those refer to,
 # and the container.
-VERSION = 14
+VERSION = 15
 
 
 class Serializer:
@@ -583,12 +583,13 @@ def serializer_for_tag(accept, tag):
 def group_to_dict(group, tables):
     return {
         "members": list(group.nodes),
+        "approximate": group.approximate,
         "factors": [factor_to_dict(factor, tables) for factor in group.factors],
     }
 
 def group_from_dict(d, built, tables):
     return Group([built[name] for name in d["members"]],
-                 [factor_from_dict(f, built, tables) for f in d["factors"]])
+                 [factor_from_dict(f, built, tables) for f in d["factors"]], d["approximate"])
 
 def factor_to_dict(factor, tables):
     cls = serializer_for_obj(factor, FactorSerializer)

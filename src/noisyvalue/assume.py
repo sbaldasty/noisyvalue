@@ -88,7 +88,7 @@ def assume_between(value, low=-math.inf, high=math.inf):
     plan.carry_out()
 
 
-def assume_sum(total, parts):
+def assume_sum(total, parts, *, approximate=False):
     """Assume that the true value of `total` is the sum of those of `parts`.
 
     Everything involved is updated: the parts inform the total, the total
@@ -101,6 +101,12 @@ def assume_sum(total, parts):
     overlap in any way, but then the values cannot have ranges.  Mixtures of the
     two, and other continuous noise, are not supported (see `solvers.py`).
     Repeating an assumption is harmless.
+
+    With `approximate=True`, sums of whole numbers with discrete Gaussian noise
+    may overlap too, if no value has a range.  They are then treated as continuous,
+    so draws are not whole numbers, and `x == y` or `x > 5` should not be relied
+    on.  That permission stays with the values tied together here, but is only
+    used if no exact solver can handle them; `noisyvalue.explain` tells.
 
     To assume many sums, `assume_sums` is much faster than a loop.
 
@@ -119,10 +125,10 @@ def assume_sum(total, parts):
     >>> [round(float(d.mean())) for d in draws]
     [12, 22, 34]
     """
-    _assume_zero([_sum_difference(total, parts)])
+    _assume_zero([_sum_difference(total, parts)], approximate=approximate)
 
 
-def assume_sums(totals, parts):
+def assume_sums(totals, parts, *, approximate=False):
     """Assume many sums at once: each of `totals` is the sum of its `parts`.
 
     `totals` gives one value for each key, and `parts` several values for each
@@ -161,10 +167,10 @@ def assume_sums(totals, parts):
     for key in totals:
         with _about(key):
             differences.append(_sum_difference(totals[key], parts[key]))
-    _assume_zero(differences, keys=list(totals))
+    _assume_zero(differences, keys=list(totals), approximate=approximate)
 
 
-def assume_equal(a, b):
+def assume_equal(a, b, *, approximate=False):
     """Assume that the true values of `a` and `b` are the same.
 
     Use this for two independent measurements of one thing: afterwards both
@@ -183,7 +189,7 @@ def assume_equal(a, b):
     >>> bool((a_draws == b_draws).all())
     True
     """
-    _assume_zero([[(1, _as_number(a)), (-1, _as_number(b))]])
+    _assume_zero([[(1, _as_number(a)), (-1, _as_number(b))]], approximate=approximate)
 
 
 def assume_prior(value, prior):
@@ -307,7 +313,8 @@ def copy(*values):
 
     for group in groups:
         Group([copies[id(n)] for n in group.nodes.values()],
-              [factor.renamed(names) for factor in group.factors]).attach()
+              [factor.renamed(names) for factor in group.factors],
+              group.approximate).attach()
 
     result = tuple(type(v)(v._obs, copies[id(v._root)]) for v in values)
     return result[0] if len(result) == 1 else result
@@ -436,8 +443,8 @@ def _linear_forms(differences, keys=None):
     return forms
 
 
-def _assume_zero(differences, keys=None):
-    plan = _Plan()
+def _assume_zero(differences, keys=None, approximate=False):
+    plan = _Plan(approximate)
     keys = keys or [_NO_KEY] * len(differences)
     for key, form in zip(keys, _linear_forms(differences, keys)):
         with _about(key):
@@ -456,7 +463,8 @@ class _Plan:
     at the end.
     """
 
-    def __init__(self):
+    def __init__(self, approximate=False):
+        self._approximate = approximate
         self._groups = {}   # name -> new Group, for the unknowns involved
         self._keys = {}     # terms of a sum -> the key it was added for
         self._loops = set()  # terms of the sums that closed a loop
@@ -530,6 +538,7 @@ class _Plan:
             if group is not merged:
                 merged.absorb(group)
                 self._groups.update(dict.fromkeys(group.nodes, merged))
+        merged.approximate |= self._approximate
         merged.add(Linear(terms, low, high))
         if merged.linears[same].low > merged.linears[same].high:
             raise ValueError(_CONTRADICTION)
@@ -538,7 +547,7 @@ class _Plan:
     def _group_of(self, node):
         """The new group of `node`, which starts as a copy of its current one."""
         if node.name not in self._groups:
-            group = Group(node.group.nodes.values(), node.group.factors)
+            group = Group(node.group.nodes.values(), node.group.factors, node.group.approximate)
             self._groups.update(dict.fromkeys(group.nodes, group))
         return self._groups[node.name]
 
@@ -558,7 +567,7 @@ class _Plan:
 def learn(node, make_factor):
     """Add the factor that `make_factor` gives for the name of the unknown
     `node`.  Every value built from it reflects that."""
-    group = Group(node.group.nodes.values(), node.group.factors)
+    group = Group(node.group.nodes.values(), node.group.factors, node.group.approximate)
     group.add(make_factor(node.name))
     if group.only_law is None:
         try:

@@ -27,9 +27,13 @@ class Group:
     group is built up with `add` and `absorb`, and never modified once
     attached: a new factor makes a new group and points the members' `group`
     at it.
+
+    `approximate` is not knowledge but a permission, given by the user: these
+    unknowns may be solved for approximately if no exact solver accepts them.
     """
 
-    def __init__(self, nodes, factors=()):
+    def __init__(self, nodes, factors=(), approximate=False):
+        self.approximate = approximate
         self.nodes = {node.name: node for node in nodes}
         self.linears = {}       # frozenset of the terms of a Linear -> the Linear
         self.ranges = {}        # name -> Range
@@ -83,6 +87,7 @@ class Group:
 
     def absorb(self, other):
         """Add the members and factors of `other`, which shares none."""
+        self.approximate |= other.approximate
         self.nodes.update(other.nodes)
         self.linears.update(other.linears)
         self.ranges.update(other.ranges)

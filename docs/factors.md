@@ -103,6 +103,14 @@ of each solver. Nothing falls back on an approximation by itself. Tying the
 counts of one table to both its row *and* its column totals is refused, for
 example: only the tree solver takes whole numbers, and those sums do not nest.
 
+Such overlapping sums can be allowed with
+`assume_sums(totals, parts, approximate=True)`. If no exact solver accepts the
+group, the `continuous` solver then treats discrete Gaussian noise as continuous
+and uses the same linear algebra as `gaussian`. Means and intervals come out
+nearly right for noise of scale 1 or more, and sums hold in every draw. But draws
+are no longer whole numbers, so `x == y` and `x > 5` should not be relied on. It
+refuses ranges such as "at least 0", rather than ignore them.
+
 `nv.explain(x, y)` shows how values would be computed:
 
 ```text

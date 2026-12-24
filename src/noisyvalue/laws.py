@@ -342,7 +342,8 @@ class Binomial(TabulatedLattice):
         n, p = _float_arrays(params.trials, params.prob)
         valid = np.isfinite(n) & (n >= 0) & np.isfinite(p) & (p >= 0) & (p <= 1)
         result = np.asarray(rng.binomial(
-            np.where(valid, n, 0).astype(int),
+            # Not whole if it comes from `solvers.ContinuousSolver`
+            np.rint(np.where(valid, n, 0)).astype(int),
             np.where(valid, p, 0.5)), dtype=float)
         return np.where(valid, result, np.nan)
 

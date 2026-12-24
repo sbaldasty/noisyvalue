@@ -71,7 +71,9 @@ class Plan:
         for solution, group in zip(self.solutions, self._groups):
             groups[solution.solver] += 1
             members[solution.solver] += len(group.nodes)
-        lines = [f"{solver} solver, exact: {_count(members[solver], 'unknown')} in "
+        quality = {solution.solver: "approximate, as it " + solution.approximation
+                   if solution.approximation else "exact" for solution in self.solutions}
+        lines = [f"{solver} solver, {quality[solver]}: {_count(members[solver], 'unknown')} in "
                  f"{_count(groups[solver], 'independent group')}" for solver in groups]
         if self._removed:
             lines.insert(0, f"merging Gaussians: {_count(self._removed, 'unknown')} fewer")

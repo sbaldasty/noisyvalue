@@ -281,7 +281,7 @@ def release_query(query, *, registry=None, namespace=None,
                         cell_keys)
 
 
-def link_sum(fine, coarse, column=None, *, joint=False):
+def link_sum(fine, coarse, column=None, *, joint=False, approximate=False):
     """Inform a coarser release's cells by the sums of a finer one's.
 
     `fine` and `coarse` are `QueryRelease`s of the same additive aggregate
@@ -307,7 +307,8 @@ def link_sum(fine, coarse, column=None, *, joint=False):
 
     Joint links between counts must nest like a tree: regions into states and
     states into the nation, but not one table into both its row and its column
-    totals, which is refused (`solvers.TreeSolver`).
+    totals, which is refused unless `approximate=True` allows treating counts
+    as continuous (see `noisyvalue.assume_sum`).
     """
     if fine._registry is None or fine._registry is not coarse._registry:
         raise ValueError(
@@ -345,7 +346,7 @@ def link_sum(fine, coarse, column=None, *, joint=False):
         sums[cell_key] = parts
     registry = coarse._registry
     if joint:
-        registry.assume_sums(sums)
+        registry.assume_sums(sums, approximate=approximate)
     else:
         for cell_key, parts in sums.items():
             registry.add_sum_estimate(cell_key, parts)
