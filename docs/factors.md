@@ -137,6 +137,17 @@ operations are computed on all of them. What travels is draws, not
 distributions, and nothing travels back, because nothing is observed about a
 draw.
 
+## Many groups at once
+
+Groups that differ only by a shift, such as a thousand cells with the same noise,
+are drawn in one NumPy call. Where many groups also have the same sums, as census
+blocks do, a `Block` stores each as an array of its measurements, and all of them
+share the rest. That is only a way to store and compute: the unknowns are the same
+scalars with the same factors, and an assumption about one of them turns its
+block into an ordinary group.
+
+## What is checked
+
 Every assumption is checked before it is made: one that no solver can handle, not even approximately, or
 that contradicts what is known, raises an error and changes nothing. A value
 takes one prior; a second is refused, since priors multiply and repeating one

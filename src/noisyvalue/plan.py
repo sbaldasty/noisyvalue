@@ -19,7 +19,7 @@ from .expressions import Evaluation
 from .groups import groups_of
 from .rewrites import merge_gaussians
 from .priors import require_priors
-from .solvers import solve
+from .solvers import draw, solve
 from .sources import sources_of
 
 
@@ -57,10 +57,7 @@ class Plan:
 
     def sample(self, rng, n):
         """`n` joint draws of each value, as arrays or single numbers."""
-        given = {}
-        for solution in self.solutions:
-            given.update(solution.draw(rng, n))
-        return self._evaluation.run(given, rng, n)
+        return self._evaluation.run(draw(self.solutions, rng, n), rng, n)
 
     def at(self, u):
         """The values at uniforms `u` of shape `(dims, n)`.  It cannot be used
@@ -76,7 +73,7 @@ class Plan:
         groups, members = Counter(), Counter()
         for solution, group in zip(self.solutions, self._groups):
             groups[solution.solver] += 1
-            members[solution.solver] += len(group.nodes)
+            members[solution.solver] += group.members
         quality = {solution.solver: "approximate, as it " + solution.approximation
                    if solution.approximation else "exact" for solution in self.solutions}
         lines = [f"{solver} solver, {quality[solver]}: {_count(members[solver], 'unknown')} in "

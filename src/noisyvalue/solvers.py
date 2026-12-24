@@ -60,13 +60,23 @@ class Solution:
     not exact, or is None.  `dims` is how many independent uniforms it
     takes to give every wanted member a value (`transform`).  `moments` are the
     mean and variance of a member if it was the only one wanted.
+
+    Solutions of one class with the same `pattern` have the same distribution
+    but for a shift, so `draw_alike` can draw them all at once.  It is hashable,
+    or None if that is not supported.
     """
 
     solver = None
     approximation = None
+    pattern = None
 
     def draw(self, rng, n):
         """`n` joint draws, as a dict of float arrays by name."""
+        return self.draw_alike([self], rng, n)
+
+    @classmethod
+    def draw_alike(cls, solutions, rng, n):
+        """The draws of independent solutions with one `pattern`, together."""
         raise NotImplementedError
 
     def transform(self, u):
@@ -85,7 +95,7 @@ def solve(group, wanted=None, approximate=False):
     wanted = list(group.nodes if wanted is None else wanted)
     reasons = []
     for solver in SOLVERS + (APPROXIMATE_SOLVERS if approximate else ()):
-        reason = solver.refusal(group)
+        reason = _refusal(solver, group)
         if reason is None:
             return solver.solve(group, wanted)
         reasons.append(f"\n- {solver.name}: {reason}")
@@ -93,9 +103,41 @@ def solve(group, wanted=None, approximate=False):
         reasons += [
             f"\nThe {solver.name} solver could, approximately: it {solver.approximation}. "
             "Pass approximate=True where you sample or plot to allow that."
-            for solver in APPROXIMATE_SOLVERS if solver.refusal(group) is None]
+            for solver in APPROXIMATE_SOLVERS if _refusal(solver, group) is None]
     raise NotImplementedError(
         "No solver can combine what is known about these values." + "".join(reasons))
+
+
+def _refusal(solver, group):
+    """`solver.refusal(group)`, found once for all blocks of one layout."""
+    if group.layout is None:
+        return solver.refusal(group)
+    known = group.layout.refusals
+    if solver not in known:
+        known[solver] = solver.refusal(group.expanded())
+    return known[solver]
+
+
+# How many numbers to draw in one call, at most
+_AT_ONCE = 5_000_000
+
+
+def draw(solutions, rng, n):
+    """`n` joint draws of independent solutions, as a dict of arrays by name.
+    Those that are alike are drawn in one NumPy call."""
+    alike = {}
+    for i, solution in enumerate(solutions):
+        pattern = solution.pattern
+        alike.setdefault((type(solution), i if pattern is None else (pattern,)), []).append(solution)
+    draws = {}
+    for (kind, _), batch in alike.items():
+        if len(batch) == 1:
+            draws.update(batch[0].draw(rng, n))
+            continue
+        step = max(1, _AT_ONCE // (n * max(1, batch[0].dims)))
+        for start in range(0, len(batch), step):
+            draws.update(kind.draw_alike(batch[start:start + step], rng, n))
+    return draws
 
 
 # ── one law ──────────────────────────────────────────────────────────────────
@@ -129,8 +171,22 @@ class DirectSolution(Solution):
     def moments(self):
         return self._factor.moments(self._low, self._high)
 
-    def draw(self, rng, n):
-        return {self._factor.name: self._factor.sample(rng, (n,), self._low, self._high)}
+    @property
+    def pattern(self):
+        params = tuple(vars(self._factor.params).values())
+        if any(isinstance(p, np.ndarray) for p in params):
+            return None
+        _, sign, low, high = self._factor.in_law(self._low, self._high)
+        return self._factor.law, params, sign, low, high
+
+    @classmethod
+    def draw_alike(cls, solutions, rng, n):
+        first = solutions[0]._factor
+        _, sign, low, high = first.in_law(solutions[0]._low, solutions[0]._high)
+        draws = sign * first.law.sample(
+            first.params, rng, size=(len(solutions), n), low=low, high=high)
+        return {s._factor.name: s._factor.in_law(s._low, s._high)[0] + row
+                for s, row in zip(solutions, draws)}
 
     def transform(self, u):
         # A quadrature grid repeats each uniform many times
@@ -166,6 +222,10 @@ class GaussianSolver(Solver):
 
     @classmethod
     def solve(cls, group, wanted):
+        if group.layout is not None:
+            return GaussianSolution(
+                wanted, [group.position(name) for name in wanted], _layout_system(group.layout),
+                group.layout.centers(group.obs), group.totals)
         names = list(group.nodes)
         row_of = {name: i for i, name in enumerate(names)}
         # Several laws of one member are a precision-weighted mean
@@ -186,8 +246,49 @@ class GaussianSolver(Solver):
         sums = scipy.sparse.csr_array(
             (signs, (rows, columns)), shape=(len(linears), len(names)))
         return GaussianSolution(
-            wanted, [row_of[name] for name in wanted], weighted / precision, 1 / precision,
-            sums, np.array([linear.low for linear in linears], dtype=float))
+            wanted, [row_of[name] for name in wanted], _System(1 / precision, sums),
+            weighted / precision, np.array([linear.low for linear in linears], dtype=float))
+
+
+class _System:
+    """Independent Gaussians with the variances `variance`, given the value of
+    `sums @ x`: all that does not depend on what was observed.  So it is worked
+    out once for all blocks with one `Layout`."""
+
+    def __init__(self, variance, sums):
+        self.variance, self.sums = variance, sums
+        # The covariance of the sums, in units of their standard deviations.
+        # Sums that follow from others give it eigenvalues of 0
+        covariance = (sums * variance @ sums.T).toarray()
+        self.spread = np.sqrt(np.diag(covariance))
+        values, vectors = np.linalg.eigh(covariance / self.spread / self.spread[:, None])
+        free = values > 1e-10 * max(1, len(values))
+        self.dependent = vectors[:, ~free]
+        scaled = vectors[:, free] / self.spread[:, None]
+        self.inverse = scaled / values[free] @ scaled.T
+        self._directions = {}
+
+    def covariance(self, positions):
+        """That of some of the unknowns, given the sums."""
+        positions = list(positions)
+        reach = self.sums[:, positions].toarray() * self.variance[positions]
+        return np.diag(self.variance[positions]) - reach.T @ self.inverse @ reach
+
+    def directions(self, positions):
+        """The independent directions in which some of the unknowns vary, as a
+        matrix that turns standard Gaussians into their deviations."""
+        if positions not in self._directions:
+            values, vectors = np.linalg.eigh(self.covariance(positions))
+            free = values > 1e-12 * self.variance.max()
+            if len(self._directions) >= 8:
+                self._directions.clear()
+            self._directions[positions] = vectors[:, free] * np.sqrt(values[free])
+        return self._directions[positions]
+
+
+@functools.lru_cache(maxsize=64)
+def _layout_system(layout):
+    return _System(layout.variance, layout.sums)
 
 
 class GaussianSolution(Solution):
@@ -195,81 +296,62 @@ class GaussianSolution(Solution):
 
     solver = "gaussian"
 
-    def __init__(self, wanted, positions, mean, variance, sums, totals):
-        self._wanted, self._positions = wanted, positions
-        self._variance = variance
-        self._sums, self._totals = sums, totals
-        spread, dependent, self._inverse = _inverted(
-            variance.tobytes(), sums.shape, *(
-                a.astype(t).tobytes() for a, t in (
-                    (sums.data, float), (sums.indices, np.int64), (sums.indptr, np.int64))))
-        excess = (totals - sums @ mean) / spread
-        size = (abs(totals) + abs(sums) @ abs(mean)) / spread
-        if np.any(abs(dependent.T @ excess) > 1e-9 * (1 + size.max(initial=0))):
-            raise Contradiction
+    def __init__(self, wanted, positions, system, mean, totals):
+        self._wanted, self._positions = wanted, tuple(positions)
+        self._system = system
+        self._totals = totals
+        excess = (totals - system.sums @ mean) / system.spread
+        if system.dependent.shape[1]:
+            size = (abs(totals) + abs(system.sums) @ abs(mean)) / system.spread
+            if np.any(abs(system.dependent.T @ excess) > 1e-9 * (1 + size.max(initial=0))):
+                raise Contradiction
         self._prior_mean = mean
-        self._mean = self._corrected(mean)
-        self._factor = None
+        self._mean = self._corrected(mean)[list(self._positions)]
 
     def _corrected(self, x):
         """`x` moved to where the sums hold.  This makes independent draws into
         draws given the sums, and the independent mean into theirs."""
-        excess = (self._totals - (self._sums @ x).T).T
-        return x + (self._variance * (self._sums.T @ (self._inverse @ excess)).T).T
-
-    def _covariance(self):
-        """That of the wanted members, given the sums."""
-        reach = self._sums[:, self._positions].toarray() * self._variance[self._positions]
-        return np.diag(self._variance[self._positions]) - reach.T @ self._inverse @ reach
+        system = self._system
+        excess = (self._totals - (system.sums @ x).T).T
+        return x + (system.variance * (system.sums.T @ (system.inverse @ excess)).T).T
 
     @property
     def moments(self):
-        return float(self._mean[self._positions[0]]), float(self._covariance()[0, 0])
+        return float(self._mean[0]), float(self._system.covariance(self._positions)[0, 0])
+
+    @property
+    def pattern(self):
+        # With more members than sums it is less work to draw all of them
+        if len(self._positions) > len(self._totals):
+            return None
+        return id(self._system), self._positions
 
     def draw(self, rng, n):
-        noise = np.sqrt(self._variance)[:, None] * rng.standard_normal((len(self._variance), n))
+        if self.pattern is not None:
+            return self.draw_alike([self], rng, n)
+        variance = self._system.variance
+        noise = np.sqrt(variance)[:, None] * rng.standard_normal((len(variance), n))
         x = self._corrected(self._prior_mean[:, None] + noise)
         return {name: x[i] for name, i in zip(self._wanted, self._positions)}
 
+    @classmethod
+    def draw_alike(cls, solutions, rng, n):
+        directions = solutions[0]._directions
+        draws = directions @ rng.standard_normal((len(solutions), directions.shape[1], n))
+        draws += np.stack([s._mean for s in solutions])[:, :, None]
+        return {name: row for s, x in zip(solutions, draws) for name, row in zip(s._wanted, x)}
+
     @property
     def _directions(self):
-        """The independent directions in which the wanted members vary."""
-        if self._factor is None:
-            values, vectors = np.linalg.eigh(self._covariance())
-            free = values > 1e-12 * self._variance.max()
-            self._factor = vectors[:, free] * np.sqrt(values[free])
-        return self._factor
+        return self._system.directions(self._positions)
 
     @property
     def dims(self):
         return self._directions.shape[1]
 
     def transform(self, u):
-        x = self._mean[self._positions, None] + self._directions @ scipy.special.ndtri(u)
+        x = self._mean[:, None] + self._directions @ scipy.special.ndtri(u)
         return dict(zip(self._wanted, x))
-
-
-@functools.lru_cache(maxsize=8)
-def _inverted(variance, shape, data, indices, indptr):
-    """The work for `GaussianSolution` that does not depend on what was
-    observed.  Many groups may share it, such as the blocks of a state.
-
-    Takes the variances and the sparse matrix of the sums as bytes, and returns
-    the standard deviations of the sums, the directions in which they depend on
-    each other, and the (pseudo)inverse of their covariance.
-    """
-    variance = np.frombuffer(variance)
-    sums = scipy.sparse.csr_array(
-        (np.frombuffer(data), np.frombuffer(indices, np.int64), np.frombuffer(indptr, np.int64)),
-        shape=shape)
-    # In units of the standard deviations.  Sums that follow from others give
-    # eigenvalues of 0
-    covariance = (sums * variance @ sums.T).toarray()
-    spread = np.sqrt(np.diag(covariance))
-    values, vectors = np.linalg.eigh(covariance / spread / spread[:, None])
-    free = values > 1e-10 * max(1, len(values))
-    scaled = vectors[:, free] / spread[:, None]
-    return spread, vectors[:, ~free], scaled / values[free] @ scaled.T
 
 
 class ContinuousSolver(GaussianSolver):
@@ -328,6 +410,7 @@ class TreeSolver(Solver):
 
     @classmethod
     def solve(cls, group, wanted):
+        group = group.expanded()
         root = min(wanted, key=str)
         wanted = set(wanted)
 

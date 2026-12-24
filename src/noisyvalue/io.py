@@ -5,12 +5,14 @@ import math
 
 import numpy as np
 import pandas as pd
+import scipy.sparse
 
 from . import util
 from .contingency import NoisyContingencyTable
 from .core import NoisyFloat, NoisyInt, NoisyBool
 from .factors import Flat, Likelihood, Linear, Prior, Range, Suppressed
 from .graph import Constant, Draw, Node, Operation, Unknown, walk
+from .blocks import Block, Layout
 from .groups import Group, groups_of
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
 from .laws import Tabulated
@@ -19,8 +21,8 @@ from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 
 # Files of other versions are refused.  A file has the graph node by node, the
 # groups of unknowns with their factors, the large arrays that those refer to,
-# and the container.
-VERSION = 16
+# the layouts of groups that are blocks, and the container.
+VERSION = 17
 
 
 class Serializer:
@@ -593,15 +595,46 @@ def serializer_for_tag(accept, tag):
     result = Serializer.subclasses[tag]
     return util.require_subclass(accept, result)
 
-def group_to_dict(group, tables):
+def group_to_dict(group, tables, layouts):
+    if group.layout is not None:
+        return {
+            "layout": layouts.setdefault(group.layout, len(layouts)),
+            "base": group.base,
+            "members": {name: group.position(name) for name in group.nodes},
+            "obs": np.asarray(group.obs).tolist(),
+            "totals": np.asarray(group.totals).tolist(),
+        }
     return {
         "members": list(group.nodes),
         "factors": [factor_to_dict(factor, tables) for factor in group.factors],
     }
 
-def group_from_dict(d, built, tables):
+def group_from_dict(d, built, tables, layouts):
+    if "layout" in d:
+        block = Block(layouts[d["layout"]], np.array(d["obs"]), np.array(d["totals"], dtype=float),
+                      base=d["base"])
+        for name, position in d["members"].items():
+            block.place(built[name], position)
+        return block
     return Group([built[name] for name in d["members"]],
                  [factor_from_dict(f, built, tables) for f in d["factors"]])
+
+def layout_to_dict(layout):
+    sums = layout.sums
+    return {
+        "size": layout.size,
+        "law": serializer_for_obj(layout.law, accept=LawSerializer).tag,
+        "measured": layout.measured.tolist(),
+        "scales": layout.scales.tolist(),
+        "sums": {"signs": sums.data.tolist(), "members": sums.indices.tolist(),
+                 "ends": sums.indptr.tolist()},
+    }
+
+def layout_from_dict(d):
+    sums = d["sums"]
+    return Layout(d["size"], law_for_tag(d["law"]), d["measured"], d["scales"], scipy.sparse.csr_array(
+        (sums["signs"], sums["members"], sums["ends"]),
+        shape=(len(sums["ends"]) - 1, d["size"])))
 
 def factor_to_dict(factor, tables):
     cls = serializer_for_obj(factor, FactorSerializer)
@@ -623,10 +656,12 @@ def save(path, container):
     nodes = {_node_key(node): node for node in (*members, *nodes)}
 
     tables = Tables()
+    layouts = {}        # Layout -> its position in the file
     doc = {
         "version": VERSION,
         "nodes": {name: node_to_dict(node) for name, node in nodes.items()},
-        "groups": [group_to_dict(group, tables) for group in groups],
+        "groups": [group_to_dict(group, tables, layouts) for group in groups],
+        "layouts": [layout_to_dict(layout) for layout in layouts],
         "tables": tables.to_list(),
         "container": serializer.to_dict(container),
     }
@@ -646,8 +681,9 @@ def load(path):
         built[key] = node_from_dict(doc["nodes"][key], built)
 
     tables = Tables(doc["tables"])
+    layouts = [layout_from_dict(d) for d in doc["layouts"]]
     for group in doc["groups"]:
-        group_from_dict(group, built, tables).attach()
+        group_from_dict(group, built, tables, layouts).attach()
 
     return container_from_dict(ContainerSerializer, doc["container"], built)
 

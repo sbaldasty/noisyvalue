@@ -33,7 +33,7 @@ from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .expressions import exact, linear_form
 from .factors import Flat, Linear, Prior, Range, learn_prior
 from .graph import Draw, Name, Operation, Unknown, walk
-from .groups import Group, groups_of
+from .groups import groups_of
 from .laws import Tabulated, Weights
 from .messages import Contradiction, belief, has_table
 from .operations import number
@@ -294,7 +294,7 @@ def assume_flat(*values):
     values = util.as_nonempty_tuple(values, NoisyValue)
     unknowns = sources_of([v._root for v in values]).unknowns
     for group in groups_of(unknowns.values()):
-        new = Group(group.nodes.values(), group.factors)
+        new = group.editable()
         for name in group.nodes:
             if name in unknowns:
                 new.add(Flat(name))
@@ -344,8 +344,7 @@ def copy(*values):
         copies[id(node)] = new
 
     for group in groups:
-        Group([copies[id(n)] for n in group.nodes.values()],
-              [factor.renamed(names) for factor in group.factors]).attach()
+        group.copied({name: copies[id(n)] for name, n in group.nodes.items()}).attach()
 
     result = tuple(type(v)(v._obs, copies[id(v._root)]) for v in values)
     return result[0] if len(result) == 1 else result
@@ -576,7 +575,7 @@ class _Plan:
     def _group_of(self, node):
         """The new group of `node`, which starts as a copy of its current one."""
         if node.name not in self._groups:
-            group = Group(node.group.nodes.values(), node.group.factors)
+            group = node.group.editable()
             self._groups.update(dict.fromkeys(group.nodes, group))
         return self._groups[node.name]
 
@@ -596,7 +595,7 @@ class _Plan:
 def learn(node, make_factor):
     """Add the factor that `make_factor` gives for the name of the unknown
     `node`.  Every value built from it reflects that."""
-    group = Group(node.group.nodes.values(), node.group.factors)
+    group = node.group.editable()
     group.add(make_factor(node.name))
     if group.only_law is None:
         try:

@@ -11,13 +11,19 @@ sums overlap, and the solver for that (`solvers.ContinuousSolver`) cannot hold
 values to a range, not even to be at least 0.  In exchange, estimates of sums
 are unbiased, whereas flat priors from 0 up would make them far too high.  What
 was left out is noted.
+
+Most areas of a state are measured alike and have the same cells pinned.  How
+their numbers relate is worked out once for all of them, as a `_Plan`, and an
+area then only stores its numbers (`blocks.Block`).
 """
 
 import numpy as np
+import scipy.sparse
+import scipy.sparse.csgraph
 
-from ..factors import Likelihood, Linear
-from ..graph import Unknown, operate
-from ..groups import Group
+from ..blocks import Block, Layout
+from ..graph import Constant, operate
+from ..groups import observed
 from .evidence import BoundedHistogram, ExactHistogram, ZeroRegion
 from .solve import Resolution, _apply_bounds, _apply_zeros
 
@@ -30,13 +36,16 @@ class Reconciler:
     def __init__(self, measurements, family):
         self.measurements = list(measurements)
         self.family = family
+        self._plans = {}
         self.finest = max(self.measurements, key=lambda m: m.cells)
         if self.finest.cells > MAX_CELLS:
             raise ValueError(
                 f"{self.finest.name!r} has {self.finest.cells:,} cells per area, too many "
                 f"to reconcile (at most {MAX_CELLS:,}); name coarser measurements")
+        # The finest first, as every cell needs a measurement
+        self.ordered = [self.finest, *(m for m in self.measurements if m is not self.finest)]
         # For each measurement, where each of the finest cells belongs, or -1
-        self._places = {m.name: self._place(m) for m in self.measurements}
+        self.places = {m.name: self._place(m) for m in self.measurements}
 
     def _place(self, measurement):
         places = np.zeros((1,) * len(self.finest.shape), dtype=np.int64)
@@ -58,59 +67,27 @@ class Reconciler:
         return np.where(outside, -1, places).reshape(-1)
 
     def solve(self, rows, evidence=()):
-        """One area: `(obs, roots)` for each measurement by name, and notes on
-        unused evidence.  `rows` are the `MeasurementRow`s by name; one for the
-        finest measurement is needed, and others may be missing."""
+        """One area, as an `Area`.  `rows` are the `MeasurementRow`s by name; one
+        for the finest measurement is needed, and others may be missing."""
         resolution, ties = self._pin(evidence)
         exact = resolution.exact.reshape(-1)
-        area = _Area(self.family)
+        free = np.isnan(exact)
+        values, variances = {}, {}
+        for m in self.ordered:
+            if m.name in rows:
+                values[m.name] = np.asarray(rows[m.name].values)
+                variances[m.name] = float(rows[m.name].variance)
+                if len(values[m.name]) != m.cells:
+                    raise ValueError(f"measurement {m.name!r}: {len(values[m.name])} cells do "
+                                     "not match its shape")
 
-        free = np.flatnonzero(np.isnan(exact))
-        for cells, total in ties:
-            area.know(cells, total)
-        for name, row in self._ordered(rows):
-            values = np.asarray(row.values)
-            places = self._places[name]
-            if len(values) != self._size(name):
-                raise ValueError(f"measurement {name!r}: {len(values)} cells do not match its shape")
-            for place, cells, pinned in self._members(name, places, free, exact):
-                if len(cells):
-                    area.measure(cells, int(values[place]) - pinned, row.variance)
-        area.attach()
-
-        results = {}
-        for m in self.measurements:
-            row = rows.get(m.name)
-            obs = np.zeros(m.cells, dtype="int64")
-            roots = np.empty(m.cells, dtype=object)
-            for place, cells, pinned in self._members(m.name, self._places[m.name], free, exact):
-                root = area.sum(cells)
-                roots[place] = operate("add", root, pinned) if pinned or not len(cells) else root
-                obs[place] = pinned if row is None or not len(cells) else row.values[place]
-            results[m.name] = obs, roots
-        return results, resolution.notes
-
-    def _size(self, name):
-        return next(m.cells for m in self.measurements if m.name == name)
-
-    def _ordered(self, rows):
-        """The finest measurement first, as every cell needs one."""
-        yield self.finest.name, rows[self.finest.name]
-        for name, row in rows.items():
-            if name != self.finest.name:
-                yield name, row
-
-    def _members(self, name, places, free, exact):
-        """For each place in a measurement, its unknown cells and the sum of
-        its known ones."""
-        size = self._size(name)
-        known = ~np.isnan(exact) & (places >= 0)
-        pinned = np.bincount(places[known], weights=exact[known], minlength=size)
-        inside = free[places[free] >= 0]
-        inside = inside[np.argsort(places[inside], kind="stable")]
-        ends = np.searchsorted(places[inside], np.arange(size + 1))
-        for place in range(size):
-            yield place, inside[ends[place]:ends[place + 1]], int(pinned[place])
+        tied = [cells for cells, _ in ties]
+        key = tuple(variances.items()), free.tobytes(), tuple(c.tobytes() for c in tied)
+        plan = self._plans.get(key)
+        if plan is None:
+            plan = self._plans[key] = _Plan(self, variances, np.flatnonzero(free), tied)
+        pinned = np.where(free, 0, exact).astype(np.int64)
+        return Area(plan, values, pinned, [total for _, total in ties], resolution.notes)
 
     def _pin(self, evidence):
         """What the evidence says about the finest cells: those it leaves only
@@ -157,74 +134,163 @@ class Reconciler:
         return resolution, ties
 
 
-class _Area:
-    """The unknowns of one area: its finest cells, and measured sums of them.
-    Each is known by the set of cells it adds up."""
+class _Plan:
+    """How the numbers of an area relate, for areas in which the same cells are
+    `free` and the same measurements were released, with the same `variances`.
 
-    def __init__(self, family):
-        self._family = family
-        self._unknowns = {}     # cells as bytes -> Unknown
-        self._totals = {}       # cells as bytes -> a sum known exactly
-        self._factors = []
-        self._tied = []         # (cells, unknown or None) for each sum
+    The unknowns are the free cells, and each different sum of several of them
+    that was measured.  `tied` are the cells of each sum that is known exactly.
+    """
 
-    def know(self, cells, total):
-        if cells.tobytes() not in self._totals:
-            self._totals[cells.tobytes()] = total
-            self._tied.append((cells, None, total))
+    def __init__(self, reconciler, variances, free, tied):
+        self.reconciler = reconciler
+        self.variances = variances
+        self.tie_of = {}        # cells as bytes -> position in `tied`
+        for i, cells in enumerate(tied):
+            self.tie_of.setdefault(cells.tobytes(), i)
+        self.unknown_of = {}    # cells as bytes -> number of the unknown
+        self.cells = {}         # measurement -> {place: its free cells, if any}
+        sums = [(cells, None) for cells in tied]
+        measured, taken, scales = [], [], []    # for each number that is used
+        start = 0
+        for m in reconciler.ordered:
+            self.cells[m.name] = self._by_place(reconciler.places[m.name], free)
+            if m.name not in variances:
+                continue
+            scale = reconciler.family.scale_from_variance(variances[m.name])
+            for place, cells in self.cells[m.name].items():
+                key = cells.tobytes()
+                if key in self.tie_of:
+                    continue    # a noisy measurement of a known number
+                if key not in self.unknown_of:
+                    self.unknown_of[key] = len(self.unknown_of)
+                    if len(cells) > 1:
+                        sums.append((cells, self.unknown_of[key]))
+                measured.append(self.unknown_of[key])
+                taken.append(start + place)
+                scales.append(scale)
+            start += m.cells
+        self._split(sums, np.array(measured, int), np.array(taken, int), np.array(scales))
 
-    def measure(self, cells, obs, variance):
-        key = cells.tobytes()
-        if key in self._totals:
-            return      # a noisy measurement of a known number
-        node = self._unknowns.get(key)
-        if node is None:
-            node = self._unknowns[key] = Unknown(None)
-            if len(cells) > 1:
-                self._tied.append((cells, node, 0))
-        law = self._family.law_cls
-        scale = self._family.scale_from_variance(float(variance))
-        self._factors.append(
-            Likelihood(node.name, obs, law, law.Params(loc=0, scale=scale)))
+    @staticmethod
+    def _by_place(places, free):
+        inside = free[places[free] >= 0]
+        inside = inside[np.argsort(places[inside], kind="stable")]
+        found, starts = np.unique(places[inside], return_index=True)
+        return dict(zip(found.tolist(), np.split(inside, starts[1:])))
 
-    def sum(self, cells):
-        """The node for a sum of cells."""
-        key = cells.tobytes()
-        if key in self._unknowns:
-            return self._unknowns[key]
-        if key in self._totals or not len(cells):
-            return operate("add", self._totals.get(key, 0), 0)
-        node = self._cell(cells[0])
-        for cell in cells[1:]:
-            node = operate("add", node, self._cell(cell))
-        return node
+    def _split(self, sums, measured, taken, scales):
+        """Divide the unknowns into `parts` that are tied together."""
+        rows, columns, signs = [], [], []
+        for row, (cells, unknown) in enumerate(sums):
+            rows += [row] * len(cells)
+            columns += [self.unknown_of[cell.tobytes()] for cell in cells[:, None]]
+            signs += [1.0] * len(cells)
+            if unknown is not None:
+                rows.append(row)
+                columns.append(unknown)
+                signs.append(-1.0)
+        size = len(self.unknown_of)
+        matrix = scipy.sparse.csr_array((signs, (rows, columns)), shape=(len(sums), size))
+        _, part = scipy.sparse.csgraph.connected_components(abs(matrix).T @ abs(matrix))
+        part_of_sum = part[matrix.indices[matrix.indptr[:-1]]]
 
-    def _cell(self, cell):
-        return self._unknowns[np.asarray([cell]).tobytes()]
+        self.place_of = [None] * size       # unknown -> its part, and position there
+        self.parts = []
+        for number in range(part.max(initial=-1) + 1):
+            unknowns = np.flatnonzero(part == number)
+            local = np.full(size, -1)
+            local[unknowns] = np.arange(len(unknowns))
+            for unknown in unknowns:
+                self.place_of[unknown] = number, int(local[unknown])
+            used = np.flatnonzero(local[measured] >= 0)
+            tying = np.flatnonzero(part_of_sum == number)
+            layout = None
+            if len(tying):
+                layout = Layout(len(unknowns), self.reconciler.family.law_cls,
+                                local[measured[used]], scales[used], matrix[tying][:, unknowns])
+            self.parts.append((layout, taken[used], scales[used], tying))
 
-    def attach(self):
-        """Tell the unknowns what is known, in one `Group` for those that are
-        tied together."""
-        parent = {node.name: node.name for node in self._unknowns.values()}
 
-        def leader(name):
-            while parent[name] != name:
-                parent[name] = name = parent[parent[name]]
-            return name
+class Area:
+    """The reconciled measurements of one area.  `notes` tell what evidence was
+    not used, and `variances` are those of the measurements by name."""
 
-        for cells, node, total in self._tied:
-            terms = {self._cell(cell).name: 1 for cell in cells}
-            if node is not None:
-                terms[node.name] = -1
-            first, *others = map(leader, terms)
-            for other in others:
-                parent[leader(other)] = leader(first)
-            self._factors.append(Linear(terms, float(total), float(total)))
+    def __init__(self, plan, values, pinned, totals, notes):
+        self.variances = plan.variances
+        self.notes = notes
+        self._plan = plan
+        self._totals = totals
+        self._pinned = pinned if pinned.any() else None
+        ordered = [m for m in plan.reconciler.ordered if m.name in values]
+        self._values = np.concatenate([values[m.name] for m in ordered])
+        if abs(self._values).max(initial=0) < 2 ** 31:
+            self._values = self._values.astype(np.int32)    # there may be many areas
+        self._starts = dict(zip(
+            (m.name for m in ordered), np.cumsum([0, *(m.cells for m in ordered)]).tolist()))
 
-        nodes, factors = {}, {}
-        for node in self._unknowns.values():
-            nodes.setdefault(leader(node.name), []).append(node)
-        for factor in self._factors:
-            factors.setdefault(leader(next(iter(factor.names))), []).append(factor)
-        for key, members in nodes.items():
-            Group(members, factors.get(key, ())).attach()
+        # What is measured is the free cells only
+        known = np.concatenate([self._pinned_by_place(m) for m in ordered])
+        self._parts = []
+        for layout, taken, scales, tying in plan.parts:
+            obs = (self._values[taken] - known[taken]).astype(self._values.dtype)
+            if layout is None:
+                law = plan.reconciler.family.law_cls
+                self._parts.append(observed(
+                    *((int(o), law, dict(loc=0, scale=float(s))) for o, s in zip(obs, scales))))
+            else:
+                self._parts.append(Block(layout, obs, np.array(
+                    [totals[i] if i < len(totals) else 0 for i in tying], dtype=float)))
+
+    @property
+    def nodes(self):
+        """How many unknowns have a node so far."""
+        return sum(len(p.nodes) if isinstance(p, Block) else 1 for p in self._parts)
+
+    def _pinned_by_place(self, measurement):
+        """The sum of the known cells in each place of a measurement."""
+        if self._pinned is None:
+            return np.zeros(measurement.cells, dtype=np.int64)
+        places = self._plan.reconciler.places[measurement.name]
+        return np.bincount(places[places >= 0], self._pinned[places >= 0],
+                           measurement.cells).astype(np.int64)
+
+    def _unknown(self, cells):
+        number, position = self._plan.place_of[self._plan.unknown_of[cells.tobytes()]]
+        part = self._parts[number]
+        return part.node(position) if isinstance(part, Block) else part
+
+    def measurement(self, measurement):
+        """The observed numbers and the graphs of a measurement's cells."""
+        name = measurement.name
+        pinned = self._pinned_by_place(measurement)
+        obs = pinned.copy()
+        roots = np.empty(measurement.cells, dtype=object)
+        roots[:] = _ZERO
+        for place in np.flatnonzero(pinned):
+            roots[place] = Constant(int(pinned[place]))
+        start = self._starts.get(name)
+        for place, cells in self._plan.cells[name].items():
+            root, derived = self._sum(cells)
+            known = int(pinned[place])
+            roots[place] = operate("add", root, known) if known else root
+            obs[place] = (derived + known if start is None else self._values[start + place])
+        return obs, roots
+
+    def _sum(self, cells):
+        """The graph for the sum of some free cells, and what it is according to
+        the finest measurement, or exactly if that is known."""
+        tie = self._plan.tie_of.get(cells.tobytes())
+        if tie is not None:
+            return Constant(int(self._totals[tie])), int(self._totals[tie])
+        obs = int(self._values[cells].sum(dtype=np.int64))
+        if cells.tobytes() in self._plan.unknown_of:
+            return self._unknown(cells), obs
+        root = self._unknown(cells[:1])
+        for cell in cells[1:, None]:
+            root = operate("add", root, self._unknown(cell))
+        return root, obs
+
+
+# Most cells of most areas are pinned to this
+_ZERO = Constant(0)

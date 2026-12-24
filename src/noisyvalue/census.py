@@ -698,7 +698,10 @@ class NmfSource(Source):
         entry = self._collect(level, selection, by_native)
         checked = set()
         for frame in entry["dpq"]:
-            for row in frame.iter_rows(named=True):
+            # One array for all the values, as lists of numbers would be large
+            values = frame["value"].explode().to_numpy()
+            ends = np.cumsum(frame["value"].list.len().to_numpy(), dtype=np.int64)
+            for row, end in zip(frame.drop("value").iter_rows(named=True), ends):
                 measurement = by_native.get(row["query_name"])
                 if measurement is None:
                     continue
@@ -706,7 +709,7 @@ class NmfSource(Source):
                     self._check_binning(row, measurement)
                     checked.add(measurement.name)
                 yield MeasurementRow(row["geocode"], measurement.name,
-                                     row["value"], row["variance"])
+                                     values[end - measurement.cells:end], row["variance"])
 
     def _check_binning(self, row, measurement):
         """Validate the catalog against the file's own axis spec columns.

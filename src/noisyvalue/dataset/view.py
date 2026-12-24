@@ -60,7 +60,7 @@ class View:
                      else [reconcile] if isinstance(reconcile, str) else reconcile)
             self._reconciler = Reconciler(
                 [product.measurement(name) for name in names], self.family)
-        self._reconciled = {}     # geo key -> {measurement name: (obs, roots)}
+        self._reconciled = {}     # geo key -> reconcile.Area
 
         product.source.check_selection(self.plan.read_level, self.selection)
 
@@ -70,6 +70,7 @@ class View:
         self._frames = {}         # measurement name -> built DataFrame
         self._evidence = None
         self._notes = []
+        self._warned = False
         self._overlaps = 0
 
     def __repr__(self):
@@ -79,7 +80,8 @@ class View:
     @property
     def cells(self):
         """Latent cells this view currently holds a node for."""
-        return sum(len(cells) for cells in self._cells.values())
+        return (sum(len(cells) for cells in self._cells.values())
+                + sum(area.nodes for area in self._reconciled.values()))
 
     # ── reading ─────────────────────────────────────────────────────────────
 
@@ -130,6 +132,21 @@ class View:
                 self.plan.read_level, self.selection)
         elif self._evidence is None:
             self._evidence = {}
+        self._warn_unmeasured(wanted)
+
+    def _warn_unmeasured(self, measurements):
+        """Say so if areas are left out for having evidence but no measurement,
+        as sums over areas would miss them."""
+        for m in measurements:
+            measured = {row.geo for row in self._rows[m.name]}
+            absent = [geo for geo in self._evidence if geo not in measured]
+            if measured and absent and not self._warned:
+                self._warned = True
+                warnings.warn(
+                    f"{len(absent):,} areas at {self.plan.read_level!r}, such as "
+                    f"{absent[0]!r}, are known to the release but have no measurement of "
+                    f"{m.name!r}, so they are left out, and sums over areas miss them.",
+                    stacklevel=5)
 
     # ── resolution ──────────────────────────────────────────────────────────
 
@@ -146,12 +163,13 @@ class View:
             raise ValueError(
                 f"{finest.name!r} was not released for {len(absent)} of the areas, such "
                 f"as {absent[0]!r}, and the other measurements cannot do without it")
-        self._warn_size(len(by_geo) * finest.cells)
         for geo, rows in by_geo.items():
             evidence = self._evidence.get(geo, ()) if self.apply_constraints else ()
-            self._reconciled[geo], notes = reconciler.solve(rows, evidence)
-            for note in notes:
+            area = self._reconciled[geo] = reconciler.solve(rows, evidence)
+            for note in area.notes:
                 self._notes.append({"geo": geo, "measurement": finest.name, **note})
+        # The areas have what is needed of these
+        self._rows.clear()
 
     @staticmethod
     def _warn_size(total_cells):
@@ -162,18 +180,14 @@ class View:
                 stacklevel=5)
 
     def _resolve(self, measurement):
-        rows = self._rows[measurement.name]
         if self._reconciler is not None:
-            by_geo = {row.geo: row for row in rows}
-            rows = [by_geo.get(geo) for geo in self._reconciled]
-            blocks = [area[measurement.name] for area in self._reconciled.values()]
-            keys = self._keys.for_measurement(measurement)
-            for geo, (obs, roots) in zip(self._reconciled, blocks):
-                owned = self._cells.setdefault(geo, {})
-                for key, o, root in zip(keys, obs, roots):
-                    owned.setdefault(int(key), (o, root))
-            return self._frame(measurement, list(self._reconciled), rows,
+            self._warn_size(len(self._reconciled) * measurement.cells)
+            blocks = [area.measurement(measurement) for area in self._reconciled.values()]
+            variances = [area.variances.get(measurement.name, 0.0)
+                         for area in self._reconciled.values()]
+            return self._frame(measurement, list(self._reconciled), variances,
                                [obs for obs, _ in blocks], [roots for _, roots in blocks])
+        rows = self._rows[measurement.name]
         geos = [row.geo for row in rows]
         if not rows:
             # No released query here.  Either the product never had one (the
@@ -202,7 +216,8 @@ class View:
             obs_blocks.append(obs)
             root_blocks.append(roots)
 
-        return self._frame(measurement, geos, rows, obs_blocks, root_blocks)
+        return self._frame(measurement, geos, [0.0 if r is None else r.variance for r in rows],
+                           obs_blocks, root_blocks)
 
     def _resolve_area(self, measurement, geo, row, keys):
         owned = self._cells.setdefault(geo, {})
@@ -234,7 +249,7 @@ class View:
 
     # ── frame assembly ──────────────────────────────────────────────────────
 
-    def _frame(self, measurement, geos, rows, obs_blocks, root_blocks):
+    def _frame(self, measurement, geos, variances, obs_blocks, root_blocks):
         axes = self.product.universe.axis_names
         n_cells = measurement.cells
         labels = _label_columns(measurement)
@@ -251,10 +266,7 @@ class View:
             "measurement": measurement.name,
             **{axis: np.tile(labels[a], len(geos)) for a, axis in enumerate(axes)},
             "value": NoisyIntArray(obs, roots),
-            "variance": np.repeat(
-                np.array([0.0 if r is None else r.variance for r in rows],
-                         dtype="float64"),
-                n_cells) if rows else np.empty(0, dtype="float64"),
+            "variance": np.repeat(np.array(variances, dtype="float64"), n_cells),
         })
         if self.plan.aggregate:
             frame = self._aggregate(frame, axes, geo_column, n_cells)

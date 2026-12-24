@@ -66,6 +66,16 @@ class LawFactor(Factor):
     def tabulate(self, low, high):
         raise NotImplementedError
 
+    def in_law(self, low, high):
+        """The unknown in terms of its law: `(shift, sign, low, high)`, such
+        that it is `shift + sign * z` for a `z` drawn from the law restricted to
+        that range."""
+        raise NotImplementedError
+
+    def sample(self, rng, size, low, high):
+        shift, sign, low, high = self.in_law(low, high)
+        return shift + sign * self.law.sample(self.params, rng, size=size, low=low, high=high)
+
 
 class Prior(LawFactor):
     """The unknown is distributed as `law`."""
@@ -79,8 +89,8 @@ class Prior(LawFactor):
         support, weights = self.law.tabulate(self.params, low, high)
         return int(support[0]), weights
 
-    def sample(self, rng, size, low, high):
-        return self.law.sample(self.params, rng, size=size, low=low, high=high)
+    def in_law(self, low, high):
+        return 0, 1, low, high
 
     def quantile(self, u, low, high):
         return self.law.quantile(self.params, u, low, high)
@@ -123,9 +133,8 @@ class Likelihood(LawFactor):
         support, weights = self.law.tabulate(self.params, self.obs - high, self.obs - low)
         return self.obs - int(support[-1]), weights[::-1]
 
-    def sample(self, rng, size, low, high):
-        return self.obs - self.law.sample(
-            self.params, rng, size=size, low=self.obs - high, high=self.obs - low)
+    def in_law(self, low, high):
+        return self.obs, -1, self.obs - high, self.obs - low
 
     def quantile(self, u, low, high):
         return self.obs - self.law.quantile(self.params, u, self.obs - high, self.obs - low)

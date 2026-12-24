@@ -33,8 +33,9 @@ FAMILY = DiscreteGaussianFamily()
 
 def _solve(names, evidence=(), rows=None):
     rows = {n: MeasurementRow("x", n, VALUES[n], VARIANCE[n]) for n in rows or names}
-    results, notes = Reconciler([M[n] for n in names], FAMILY).solve(rows, evidence)
-    return {n: [NoisyInt(int(o), r) for o, r in zip(*results[n])] for n in names}, notes
+    area = Reconciler([M[n] for n in names], FAMILY).solve(rows, evidence)
+    return {n: [NoisyInt(int(o), r) for o, r in zip(*area.measurement(M[n]))]
+            for n in names}, area.notes
 
 
 def _draws(values, n=100_000):

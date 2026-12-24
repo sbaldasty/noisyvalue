@@ -29,6 +29,8 @@ class Group:
     at it.
     """
 
+    layout = None   # see `blocks.Block`, which stores a group as arrays
+
     def __init__(self, nodes, factors=()):
         self.nodes = {node.name: node for node in nodes}
         self.linears = {}       # frozenset of the terms of a Linear -> the Linear
@@ -42,6 +44,26 @@ class Group:
     def factors(self):
         return (*self.linears.values(), *self.ranges.values(), *self.priors.values(),
                 *(m for ms in self.measurements.values() for m in ms))
+
+    @property
+    def members(self):
+        """How many unknowns there are."""
+        return len(self.nodes)
+
+    def expanded(self):
+        """This group with every member and factor as an object."""
+        return self
+
+    def editable(self):
+        """A new group, not attached, that says the same."""
+        return Group(self.nodes.values(), self.factors)
+
+    def copied(self, nodes):
+        """A new group, not attached, that says the same about other nodes,
+        given as a dict by the name of the old ones."""
+        names = {name: node.name for name, node in nodes.items()}
+        return Group([nodes[name] for name in self.nodes],
+                     [factor.renamed(names) for factor in self.factors])
 
     @property
     def size(self):

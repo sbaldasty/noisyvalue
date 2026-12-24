@@ -368,8 +368,10 @@ Two deliberate behavioural differences:
 
 ### Not built
 
-- **The vectorized node type.** Still one `Node` per cell, so the memory
-  ceiling in "Open problems" stands unchanged. `_CellKeys` computes keys for a
+- **The vectorized node type.** Reconciled measurements are stored as arrays
+  (`blocks.py`), with a `Node` only for the cells that are asked for. Without
+  `reconcile` there is still one `Node` per cell, so the memory ceiling in "Open
+  problems" stands there. `_CellKeys` computes keys for a
   whole measurement as an array specifically so a block of cells can become
   one array-backed node later without touching `View`.
 - **Reconciliation with limits.** `view(..., reconcile="all")`, or a list of
