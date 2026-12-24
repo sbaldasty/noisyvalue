@@ -360,7 +360,10 @@ keep.
   precincts. 100,000 plans of 39 districts and 3,500 precincts take about a minute for
   1,000 draws. With the flat prior the uncertainty of districts is several times the
   error that Cianfarani & Cohen found in published counts, so rates probably come out too high.
-  Knowing how large blocks usually are would explain a part of that, not all.
+  In simulations, block totals of at least 0 cut the error of a district from 0.32% to
+  0.25%, with or without a learned prior for them. Tying all 252 age, Hispanic origin
+  and race cells across levels, with priors that share an unknown block size, cut it to
+  about a fifth in a prototype: see `block-cells-design.md`.
 
 ### Verified against `census.py`
 

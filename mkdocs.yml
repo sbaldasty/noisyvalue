@@ -45,5 +45,6 @@ nav:
   - Design notes:
       - Dataset framework: dataset-framework.md
       - Factors: factors.md
+      - Proposed block cells: block-cells-design.md
       - Wikimedia errata: wikimedia-errata.md
       - True pageviews: wikimedia-true-pageviews.md
