@@ -369,6 +369,79 @@ def test_tabulation_block_groups_are_recovered_by_descending_to_blocks(block_roo
     assert int(solo) == 5
 
 
+# ── areas measured as a larger one ───────────────────────────────────────────
+
+@pytest.fixture
+def spine_root(tmp_path):
+    """A county with the tracts A (block groups 01 and 02) and B (only 01).
+
+    A01 has two blocks.  A02 has one, so that is measured only as A02.  B has one
+    block group with one block, so both are measured only as B.
+    """
+    root = str(tmp_path / "nmf")
+    county, block = "050100011", "500019999001{}".format
+    tract = {"A": county + "0001", "B": county + "0002"}
+    group = {"A01": tract["A"] + "01", "A02": tract["A"] + "02", "B01": tract["B"] + "01"}
+    blocks = {name: group[name[:3]] + block(1000 + i)
+              for i, name in enumerate(["A01x", "A01y", "A02x", "B01x"])}
+    measured = {
+        "Block": {blocks["A01x"]: 10, blocks["A01y"]: 20},
+        "Block_Group": {group["A01"]: 31, group["A02"]: 40},
+        "Tract": {tract["A"]: 72, tract["B"]: 50}, "County": {county: 120}}
+    known = {"Block": blocks.values(), "Block_Group": group.values(),
+             "Tract": tract.values(), "County": [county]}
+    for level, values in measured.items():
+        axes = {axis: "*" for axis in ("hhgq", "votingage", "hispanic", "cenrace")}
+        for folder, frame in {
+                "DPQuery": pl.DataFrame({
+                    "geocode": list(values), "query_name": "total_dpq", **axes,
+                    "value": [[v] for v in values.values()],
+                    "variance": pl.Series([100.0] * len(values), dtype=pl.Float32)}),
+                "Constraint": pl.DataFrame({
+                    "geocode": list(known[level]), "query_name": "nurse_nva_0_con", "sign": "=",
+                    **axes, "value": [[0]] * len(known[level]),
+                    "variance": pl.Series([None] * len(known[level]), dtype=pl.Float32)})
+                }.items():
+            _write(f"{root}/US_Person_PL_PROD/{level}.parquet/{folder}/State=50/p.parquet", frame)
+    return root, blocks, group, tract
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("options", [
+    {}, {"nonnegative": False, "apply_constraints": False}, {"reconcile": ["total"]}])
+def test_only_children_are_measured_as_their_parent(spine_root, options):
+    root, blocks, group, tract = spine_root
+    view = _view(census.pl94_2020, root, "block", **options)
+    values = view.query("total").set_index("geocode")["value"]
+    assert {name: int(values[code]) for name, code in blocks.items()} == {
+        "A01x": 10, "A01y": 20, "A02x": 40, "B01x": 50}
+    assert list(values.index) == sorted(values.index)
+    assert view.stand_ins == {blocks["A02x"]: ("Block_Group", group["A02"]),
+                              blocks["B01x"]: ("Tract", tract["B"])}
+    draws = sample_noisy_values(values[blocks["B01x"]], n=2000, rng=0)[0].draws
+    assert draws.mean() == pytest.approx(50, abs=1) and draws.std() == pytest.approx(10, rel=0.1)
+
+
+def test_a_block_group_can_be_measured_as_its_tract(spine_root):
+    root, _, group, tract = spine_root
+    view = _view(census.pl94_2020, root, "tract")
+    view.query("total")
+    assert view.stand_ins == {}
+    with pytest.warns(UserWarning, match="optimized block groups"):
+        frame = census.get_pl94("block group", "total", "VT", root=root)
+    assert sorted(int(v) for v in frame["value"]) == [31, 40, 50]
+
+
+def test_unmeasured_areas_with_siblings_are_left_out_with_a_warning(spine_root):
+    root, blocks, _, _ = spine_root
+    path = f"{root}/US_Person_PL_PROD/Block.parquet/DPQuery/State=50/p.parquet"
+    pl.read_parquet(path).filter(pl.col("geocode") != blocks["A01y"]).write_parquet(path)
+    view = _view(census.pl94_2020, root, "block")
+    with pytest.warns(UserWarning, match="1 areas at 'Block'.*left out"):
+        frame = view.query("total")
+    assert blocks["A01y"] not in set(frame["geocode"]) and len(frame) == 3
+
+
 def test_selection_errors_are_caught_before_any_io():
     with pytest.raises(ValueError, match="requires a state"):
         census.pl94_2020.view("tract")

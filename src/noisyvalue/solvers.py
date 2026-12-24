@@ -358,7 +358,7 @@ class ContinuousSolver(GaussianSolver):
     """As `GaussianSolver`, with discrete Gaussian noise taken to be continuous.
 
     Means, variances and intervals come out nearly right, as the two kinds of
-    noise hardly differ at a scale of 1 or more.  But draws are not whole
+    noise hardly differ at a scale of `SMALLEST_SCALE` or more.  But draws are not whole
     numbers, so nothing that depends on that is right: two values are never
     equal by chance, and `x > 5` differs from `x >= 6`.  Sums still hold in
     every draw.
@@ -368,11 +368,17 @@ class ContinuousSolver(GaussianSolver):
     laws = (Gaussian, DiscreteGaussian)
     approximation = "treats whole numbers as continuous"
 
+    # Compared to enumerating small tables with all their margins measured at one
+    # scale, the worst errors of a mean and a standard deviation were 0.001 and
+    # 0.3% at scale 1, 0.02 and 4% at 0.8, and 0.06 and 13% at 0.7
+    SMALLEST_SCALE = 0.8
+
     @classmethod
     def refusal(cls, group):
-        if any(factor.law is DiscreteGaussian and factor.params.scale < 1
+        if any(factor.law is DiscreteGaussian and factor.params.scale < cls.SMALLEST_SCALE
                for name in group.nodes for factor in group.laws(name)):
-            return "it takes whole numbers with noise of scale 1 or more"
+            return ("it takes whole numbers only if everything measured about each has a "
+                    f"combined noise scale of at least {cls.SMALLEST_SCALE}")
         return super().refusal(group)
 
     @classmethod

@@ -119,7 +119,7 @@ An approximation can be permitted where values are computed, as in
 they do not mention it. If no exact solver accepts a group, the `continuous`
 solver then treats discrete Gaussian noise as continuous
 and uses the same linear algebra as `gaussian`. Means and intervals come out
-nearly right for noise of scale 1 or more, and sums hold in every draw. But draws
+nearly right for noise of scale 0.8 or more, and sums hold in every draw. But draws
 are no longer whole numbers, so `x == y` and `x > 5` should not be relied on. It
 refuses ranges such as "at least 0", rather than ignore them.
 

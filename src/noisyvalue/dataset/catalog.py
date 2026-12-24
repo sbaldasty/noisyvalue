@@ -272,6 +272,21 @@ class Source:
         """Return {geo key: tuple of Evidence} for the selected areas."""
         raise NotImplementedError
 
+    def areas(self, level, selection):
+        """Geo keys of all the selected areas that the release knows of, also
+        those without measurements."""
+        return ()
+
+    def containing(self, level, geo):
+        """The areas that contain one, as pairs of a level and a geo key, from
+        the smallest up.
+
+        A release may skip measuring an area that is the only one in the area
+        around it, as they are the same.  A view uses this to find such areas'
+        measurements (`View.stand_ins`).
+        """
+        return ()
+
     def geo_columns(self, level, selection, geo_keys):
         """Display columns (geoid, ...) for a list of geo keys, in order."""
         return {}

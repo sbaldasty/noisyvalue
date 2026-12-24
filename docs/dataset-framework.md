@@ -374,6 +374,11 @@ Two deliberate behavioural differences:
   problems" stands there. `_CellKeys` computes keys for a
   whole measurement as an array specifically so a block of cells can become
   one array-backed node later without touching `View`.
+- **Linking levels.** Views of two levels are independent, though blocks add up to
+  their block group. Take care when tying them with `assume_sums`: an area that is
+  the only one in its parent is not measured on its own, and a view gives it the
+  parent's measurement (`View.stand_ins`). Tying it to its parent would count that
+  twice.
 - **Reconciliation with limits.** `view(..., reconcile="all")`, or a list of
   measurements, takes overlapping measurements together: the cells of the finest
   are the unknowns, and every number of the others is a noisy measurement of a sum

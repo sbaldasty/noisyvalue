@@ -577,6 +577,10 @@ def dhc_person_evidence(rows, specs):
 
 # ── physical access ──────────────────────────────────────────────────────────
 
+# How long the geocodes of each level are, from the smallest areas up
+_GEOCODE_SIZES = {"Block_Group": 15, "Tract": 13, "County": 9, "State": 3}
+
+
 class NmfSource(Source):
     """Reads the Hive-partitioned parquet NMF releases.
 
@@ -675,7 +679,7 @@ class NmfSource(Source):
         if fips_list and level != "US":
             partitions = [f for fips in fips_list for f in (fips, fips + 100)]
             lf = lf.filter(pl.col("State").is_in(partitions))
-        if counties:
+        if counties and level != "State":
             # every spine geocode from the county down starts with the branch
             # and state (4 characters), then the county FIPS code (4)
             lf = lf.filter(
@@ -738,6 +742,17 @@ class NmfSource(Source):
         specs = entry["specs"]
         return {geo: self.evidence_rule(rows, specs)
                 for geo, rows in entry["constraints"].items()}
+
+    def areas(self, level, selection):
+        """Every area with anyone or any housing in it has constraint rows."""
+        return self._collect(level, selection, ())["constraints"]
+
+    def containing(self, level, geo):
+        """Spine geocodes nest by prefix, down to the block group.  Those of
+        blocks do too, with the standard 16-digit block GEOID at the end."""
+        sizes = {"Block": 31, **_GEOCODE_SIZES}
+        return [(larger, geo[:size]) for larger, size in _GEOCODE_SIZES.items()
+                if larger in self.spine_levels and size < sizes.get(level, 0)]
 
     def geo_columns(self, level, selection, geo_keys):
         unique = pd.unique(np.asarray(geo_keys, dtype=object))

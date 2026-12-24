@@ -22,15 +22,23 @@ With `reconcile`, a list of measurement names or "all", those measurements are
 taken together (`reconcile.py`): each informs the others, and they add up in
 every draw.  Such values can only be sampled with `approximate=True` if their
 sums overlap, and they have no limits, not even at 0.
+
+A release may leave out an area that is the only one within a larger area, as the
+two are the same.  Its measurements are then those of the larger area, which the
+view finds by itself.  `stand_ins` tells which.  Those numbers are the *same*
+measurement as in a view of the larger areas, so do not combine the two as if they
+were separate ones.
 """
 
 import math
 import warnings
+from collections import Counter
 
 import numpy as np
 import pandas as pd
 
 from ..pandas import NoisyFloatArray, NoisyIntArray
+from .catalog import MeasurementRow
 from .reconcile import Reconciler
 from .solve import DiscreteGaussianFamily, build_values, solve
 
@@ -70,7 +78,9 @@ class View:
         self._frames = {}         # measurement name -> built DataFrame
         self._evidence = None
         self._notes = []
-        self._warned = False
+        # Areas measured only as a larger area that is the same one:
+        # geo key -> (level, geo key) of that
+        self.stand_ins = {}
         self._overlaps = 0
 
     def __repr__(self):
@@ -132,21 +142,50 @@ class View:
                 self.plan.read_level, self.selection)
         elif self._evidence is None:
             self._evidence = {}
-        self._warn_unmeasured(wanted)
+        self._find_stand_ins(wanted)
 
-    def _warn_unmeasured(self, measurements):
-        """Say so if areas are left out for having evidence but no measurement,
-        as sums over areas would miss them."""
+    def _find_stand_ins(self, measurements):
+        """Measurements for the areas that have none of their own, from the
+        smallest measured area that contains them and no other area."""
+        source, level = self.product.source, self.plan.read_level
+        known = list(source.areas(level, self.selection))
+        # (geo key, measurement name) of what is missing
+        missing = set()
         for m in measurements:
             measured = {row.geo for row in self._rows[m.name]}
-            absent = [geo for geo in self._evidence if geo not in measured]
-            if measured and absent and not self._warned:
-                self._warned = True
-                warnings.warn(
-                    f"{len(absent):,} areas at {self.plan.read_level!r}, such as "
-                    f"{absent[0]!r}, are known to the release but have no measurement of "
-                    f"{m.name!r}, so they are left out, and sums over areas miss them.",
-                    stacklevel=5)
+            missing.update((geo, m.name) for geo in known if geo not in measured)
+        if not missing:
+            return
+
+        around = {geo: list(source.containing(level, geo)) for geo in known}
+        inside = Counter(area for areas in around.values() for area in areas)
+        # The larger areas to try, by level, with the area each may stand in for
+        candidates = {}
+        for geo in sorted({geo for geo, _ in missing}):
+            for larger, key in around[geo]:
+                if inside[larger, key] > 1:
+                    break
+                candidates.setdefault(larger, {})[key] = geo
+        for larger in sorted(candidates, key=source.levels().index, reverse=True):
+            wanted = {geo for geo, _ in missing} & set(candidates[larger].values())
+            if not wanted:
+                continue
+            for row in source.read_measurements(larger, self.selection, measurements):
+                geo = candidates[larger].get(row.geo)
+                if (geo, row.measurement) in missing:
+                    missing.remove((geo, row.measurement))
+                    self.stand_ins[geo] = larger, row.geo
+                    self._rows[row.measurement].append(MeasurementRow(
+                        geo, row.measurement, row.values, row.variance))
+        for m in measurements:
+            self._rows[m.name].sort(key=lambda row: row.geo)
+
+        left = sorted({geo for geo, name in missing if self._rows[name]})
+        if left:
+            warnings.warn(
+                f"{len(left):,} areas at {level!r}, such as {left[0]!r}, are known to the "
+                "release but have no measurement, so they are left out, and sums over "
+                "areas miss them.", stacklevel=5)
 
     # ── resolution ──────────────────────────────────────────────────────────
 

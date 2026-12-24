@@ -212,7 +212,7 @@ def _table(scale=2):
     return values
 
 
-@pytest.mark.parametrize("scale", [1, 2])
+@pytest.mark.parametrize("scale", [0.8, 1, 2])
 def test_overlapping_sums_of_whole_numbers_are_close_to_enumeration(scale):
     k = np.arange(-6, 24)
     a, b, c, d = np.meshgrid(k, k, k, k, indexing="ij", sparse=True)
@@ -224,7 +224,7 @@ def test_overlapping_sums_of_whole_numbers_are_close_to_enumeration(scale):
     values = _table(scale)
     draws = _draws(*values, approximate=True)
     np.testing.assert_allclose(draws.mean(axis=1), mean, atol=0.02)
-    np.testing.assert_allclose(draws.std(axis=1), sd, rtol=0.02)
+    np.testing.assert_allclose(draws.std(axis=1), sd, rtol=0.05 if scale < 1 else 0.02)
     np.testing.assert_allclose(draws[0] + draws[1], draws[4])
     np.testing.assert_allclose(draws[1] + draws[3], draws[7])
 
