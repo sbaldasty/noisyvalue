@@ -43,9 +43,12 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
+from ..graph import operate
 from ..nested import Unit, as_nested
-from ..pandas import NoisyFloatArray, NoisyIntArray
+from ..pandas import NoisyIntArray
+from ..sample import sample_noisy_values
 from .catalog import MeasurementRow
+from .draws import Draws
 from .reconcile import Reconciler
 from .solve import DiscreteGaussianFamily, build_values, solve
 
@@ -363,9 +366,7 @@ class View:
 
         This is the meet of two incomparable geographic partitions, computed
         the only way it can be: descend to the atoms the source does measure
-        and re-aggregate.  Summed with plain `+` rather than the extension
-        array's own reduction, since pandas' groupby machinery collapses that
-        to a constant and would silently discard every contributor's noise.
+        and re-aggregate.
 
         The summed rows no longer correspond to one source area, so `geoid`
         becomes the aggregate key, `geocode` is dropped, and any flag that
@@ -377,26 +378,15 @@ class View:
         flags = [c for c in ("aian",) if c in frame.columns]
         group_cols = ["geoid", "measurement", *axes]
 
-        records = []
-        for key, group in frame.groupby(group_cols, sort=False):
-            values = list(group["value"])
-            total = values[0]
-            for value in values[1:]:
-                total = total + value
-            record = dict(zip(group_cols, _as_tuple(key)))
-            for column in flags:
-                distinct = pd.unique(group[column].dropna())
-                record[column] = distinct[0] if len(distinct) == 1 else pd.NA
-            record["variance"] = float(group["variance"].sum())
-            record["value"] = total
-            records.append(record)
-
-        out = pd.DataFrame.from_records(records)
+        out, groups = _summed(frame, group_cols)
+        out["variance"] = [float(frame["variance"].array[rows].sum()) for rows in groups]
+        for column in flags:
+            found = [pd.unique(frame[column].array[rows].dropna()) for rows in groups]
+            out[column] = [f[0] if len(f) == 1 else pd.NA for f in found]
         out["geoid"] = out["geoid"].astype("string")
         for column in flags:
             out[column] = pd.array(out[column], dtype="boolean")
         out["geocode"] = pd.array([pd.NA] * len(out), dtype="string")
-        out["value"] = _as_float_array(out["value"])
         return out[["geoid", "geocode", *flags, "measurement", *axes,
                     "value", "variance"]]
 
@@ -433,21 +423,67 @@ class View:
 
         group_cols = [c for c in coarse.columns
                       if c not in ("value", "variance", "measurement")]
-        records = []
-        for key, group in coarse.groupby(group_cols, sort=False, dropna=False):
-            values = list(group["value"])
-            total = values[0]
-            for value in values[1:]:
-                total = total + value
-            records.append({
-                **dict(zip(group_cols, _as_tuple(key))),
-                "measurement": f"{measurement.name} rolled up",
-                "variance": float(group["variance"].sum()),
-                "value": total,
-            })
-        out = pd.DataFrame.from_records(records)
-        out["value"] = _as_float_array(out["value"])
+        out, groups = _summed(coarse, group_cols)
+        out["measurement"] = f"{measurement.name} rolled up"
+        out["variance"] = [float(coarse["variance"].array[rows].sum()) for rows in groups]
         return out[[*group_cols, "measurement", "value", "variance"]]
+
+    def aggregate(self, name, assignment, into=None):
+        """Sum a measurement over areas put together in any way, such as blocks
+        into legislative districts.
+
+        `assignment` maps the `geoid` of each area to the label of what it belongs
+        to: a dict, or a Series with the geoids as its index.  An area with a missing
+        label is left out; one that is not in `assignment` at all is an error.  It may
+        have more geoids than the view, since a release has no rows for areas it says
+        are empty, but a label that gets no area does not appear in the result.
+
+        Returns a frame with a row for each label and cell, sorted by label.  The
+        labels are in the column `into`, by default the name of the Series, or else
+        "area".  All sums use the unknowns of this view, so sums from several calls,
+        as for several plans, can be sampled together.  For precise sums over many
+        areas, open the view with `combine_levels`.
+        """
+        assignment = pd.Series(assignment)
+        if not assignment.index.is_unique:
+            twice = assignment.index[assignment.index.duplicated()][0]
+            raise ValueError(f"The assignment has more than one label for {twice!r}")
+        into = into or assignment.name or "area"
+        frame = self.query(name)
+        if into in frame.columns:
+            raise ValueError(f"The result has a column {into!r} already; choose another `into`")
+        if frame["geoid"].isna().any():
+            raise ValueError(
+                f"Areas at {self.plan.level.name!r} have no standard geoid to assign them by; "
+                "open a view of smaller areas")
+        position = assignment.index.get_indexer(frame["geoid"].astype(object))
+        if np.any(position < 0):
+            lost = frame["geoid"][position < 0].unique()
+            raise ValueError(
+                f"The assignment lacks {len(lost):,} of the view's areas, such as "
+                f"{lost[0]!r}; give them a missing label to leave them out")
+        frame[into] = assignment.array[position]
+        frame = frame[frame[into].notna()].sort_values(into, kind="stable")
+        columns = [into, "measurement", *self.product.universe.axis_names]
+        return _summed(frame, columns)[0]
+
+    def draw(self, name, n=1000, rng=None, units=None, approximate=False):
+        """Draw the areas together, to judge many plans by (see `draws.Draws`).
+
+        `name` is a measurement of a single number, such as the total.  `units` puts
+        areas together that no plan divides, such as blocks into precincts, as an
+        `assignment` for `aggregate`.  It saves much time and memory.  Without it,
+        plans are made of the view's own areas, by `geoid`.  The other arguments are
+        those of `noisyvalue.sample_noisy_values`.
+        """
+        if self.product.measurement(name).cells != 1:
+            raise ValueError(f"{name!r} has several numbers for each area; draw one that has one")
+        if units is None:
+            geoids = self.query(name)["geoid"]
+            units = dict(zip(geoids, geoids))
+        frame = self.aggregate(name, units, into="unit")
+        batches = sample_noisy_values(*frame["value"], n=n, rng=rng, approximate=approximate)
+        return Draws(frame["unit"], np.array([batch.draws for batch in batches]))
 
     # ── reporting ───────────────────────────────────────────────────────────
 
@@ -485,16 +521,26 @@ def _by_geo(rows):
     return found
 
 
-def _as_tuple(key):
-    """pandas hands back a bare scalar when grouping on one column."""
-    return key if isinstance(key, tuple) else (key,)
+def _summed(frame, columns):
+    """The noisy values of a frame summed over the rows that agree in `columns`.
 
-
-def _as_float_array(values):
-    """Pack a column of summed NoisyFloats back into an extension array."""
-    return NoisyFloatArray(
-        np.array([float(v._obs) for v in values], dtype="float64"),
-        np.array([v._root for v in values], dtype=object))
+    Returns a frame of those columns and `value`, in order of first appearance,
+    and the row numbers that went into each sum.  Not a pandas reduction, since
+    groupby would collapse the values to plain numbers.
+    """
+    number = frame.groupby(columns, sort=False, dropna=False).ngroup().to_numpy()
+    order = np.argsort(number, kind="stable")
+    groups = np.split(order, np.flatnonzero(np.diff(number[order])) + 1) if len(order) else []
+    values = frame["value"].array
+    obs = np.array([values._obs[rows].sum() for rows in groups], dtype="int64")
+    roots = np.empty(len(groups), dtype=object)
+    for i, rows in enumerate(groups):
+        # One operation, however many terms
+        roots[i] = (values._roots[rows[0]] if len(rows) == 1
+                    else operate("add", *values._roots[rows]))
+    out = frame.iloc[[rows[0] for rows in groups]][columns].reset_index(drop=True)
+    out["value"] = NoisyIntArray(obs, roots)
+    return out, groups
 
 
 def _label_columns(measurement):

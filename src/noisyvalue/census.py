@@ -1103,8 +1103,7 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
     code, or <NA> when `real_block_groups=True` since a summed row no longer
     corresponds to one spine geography), `aian` (True/False for AIAN-branch
     spine geographies, or <NA> when a summed row straddles both branches),
-    `query`, one label column per histogram axis, `value` (`NoisyInt`, or
-    `NoisyFloat` when `real_block_groups=True` since summing promotes it),
+    `query`, one label column per histogram axis, `value` (`NoisyInt`),
     and `variance` (the NMF measurement variance).
     """
     product = pl94_2020 if _normalize_table(table) == "person" else pl94_2020_units

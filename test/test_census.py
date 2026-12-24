@@ -439,6 +439,50 @@ def test_levels_combined_use_each_measurement_once(spine_root):
     np.testing.assert_allclose(np.cov(draws), covariance, atol=1.5)
 
 
+def test_blocks_add_up_to_any_areas(spine_root):
+    root, blocks, _, _ = spine_root
+    view = _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels=True)
+    frame = view.query("total").set_index("geocode")
+    geoid = {name: frame["geoid"][code] for name, code in blocks.items()}
+    plan = pd.Series({geoid["A01y"]: "2", geoid["B01x"]: "1", geoid["A01x"]: "1",
+                      geoid["A02x"]: None, "an empty block": "3"}, name="district")
+    result = view.aggregate("total", plan)
+    assert list(result["district"]) == ["1", "2"]
+    assert [int(v) for v in result["value"]] == [60, 20]
+    other = view.aggregate("total", dict.fromkeys(geoid.values(), "all"))
+    assert list(other.columns)[0] == "area"
+    # Sums from separate calls are about the same unknowns
+    one, two, whole, left_out = [b.draws for b in sample_noisy_values(
+        *result["value"], other["value"][0], frame["value"][blocks["A02x"]],
+        n=500, rng=0, approximate=True)]
+    np.testing.assert_allclose(one + two + left_out, whole)
+
+
+def test_an_assignment_must_cover_the_view_once(spine_root):
+    root, _, _, _ = spine_root
+    view = _view(census.pl94_2020, root, "block")
+    geoids = list(view.query("total")["geoid"])
+    with pytest.raises(ValueError, match="lacks 1 of the view's areas"):
+        view.aggregate("total", dict.fromkeys(geoids[1:], "a"))
+    with pytest.raises(ValueError, match="more than one label"):
+        view.aggregate("total", pd.Series("a", index=geoids + geoids[:1]))
+    with pytest.raises(ValueError, match="already"):
+        view.aggregate("total", dict.fromkeys(geoids, "a"), into="hhgq")
+    groups = _view(census.pl94_2020, root, "block group")
+    with pytest.raises(ValueError, match="no standard geoid"):
+        groups.aggregate("total", {})
+
+
+def test_aggregating_keeps_the_cells_apart(pl94_root):
+    view = _view(census.pl94_2020, pl94_root, "county")
+    frame = view.query("hhgq")
+    result = view.aggregate("hhgq", dict.fromkeys(frame["geoid"], "all"))
+    expected = {}
+    for label, value in zip(frame["hhgq"], frame["value"]):
+        expected[label] = expected.get(label, 0) + int(value)
+    assert {k: int(v) for k, v in zip(result["hhgq"], result["value"])} == expected
+
+
 def test_combining_levels_needs_all_blocks_and_the_total(spine_root):
     root, blocks, _, _ = spine_root
     with pytest.raises(ValueError, match="total of each area"):

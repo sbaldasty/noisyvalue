@@ -21,6 +21,7 @@ The layers, and where each lives:
 - `solve` -- the noise family, the block ladder, and the node constructions.
 - `view` -- a set of areas whose latent cells are resolved once and shared, so
   two reads of one unknown stop disagreeing.
+- `draws` -- draws of many areas as an array, for judging many plans at once.
 
 A dataset extension supplies: the schema (data, not code), a `Source` that
 locates and normalizes files, a translation of its native constraint rows into
@@ -31,6 +32,7 @@ incomparable with the spine, and the name of its noise family.  See
 
 from .catalog import Axis, Binning, GeoLevel, GeographyUnavailable
 from .catalog import Measurement, MeasurementRow, Product, Source, Universe
+from .draws import Draws
 from .evidence import BoundedHistogram, Evidence, ExactHistogram, Region
 from .evidence import ZeroRegion, marginal_coarsening
 from .partition import JoinBlock, Partition
@@ -52,4 +54,4 @@ __all__ = [x.__name__ for x in [
     NoiseFamily, DiscreteGaussianFamily, DiscreteLaplaceFamily,
     BlockStrategy, BoundOnly, ExactTotal, solve, exact_count,
     # views
-    View]]
+    View, Draws]]

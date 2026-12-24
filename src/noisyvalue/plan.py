@@ -13,6 +13,8 @@ never lead back to the first, as nothing is observed about a draw.
 
 from collections import Counter
 
+import numpy as np
+
 from . import util
 from .core import NoisyValue
 from .expressions import Evaluation
@@ -21,6 +23,9 @@ from .rewrites import merge_gaussians
 from .priors import require_priors
 from .solvers import draw, solve
 from .sources import sources_of
+
+# About how many numbers to hold at once for the unknowns while drawing
+_AT_ONCE = 50_000_000
 
 
 class Plan:
@@ -57,7 +62,15 @@ class Plan:
 
     def sample(self, rng, n):
         """`n` joint draws of each value, as arrays or single numbers."""
-        return self._evaluation.run(draw(self.solutions, rng, n), rng, n)
+        step = max(1, _AT_ONCE // max(1, len(self.unknowns)))
+        if n <= step:
+            return self._evaluation.run(draw(self.solutions, rng, n), rng, n)
+        parts = []
+        for start in range(0, n, step):
+            some = min(step, n - start)
+            results = self._evaluation.run(draw(self.solutions, rng, some), rng, some)
+            parts.append([np.broadcast_to(x, (some,)) for x in results])
+        return tuple(np.concatenate(x) for x in zip(*parts))
 
     def at(self, u):
         """The values at uniforms `u` of shape `(dims, n)`.  It cannot be used

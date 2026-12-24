@@ -3,7 +3,7 @@ import pytest
 import conftest as noise
 
 from conftest import value_of
-from noisyvalue.core import NoisyInt
+from noisyvalue.core import NoisyFloat, NoisyInt
 from noisyvalue.sample import noisy_value_sampler
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.graph import Constant
@@ -143,3 +143,14 @@ def test_a_seed_gives_the_same_draws_in_every_process():
             capture_output=True, text=True, check=True).stdout
         for n in (0, 1001, 50_003)}
     assert len(outputs) == 1
+
+
+def test_drawing_in_pieces_keeps_values_joint(monkeypatch):
+    monkeypatch.setattr("noisyvalue.plan._AT_ONCE", 1500)
+    x, y = (NoisyFloat.observe(obs, Gaussian, scale=1.0) for obs in (0.0, 5.0))
+    a, b, c, d = [batch.draws for batch in sample_noisy_values(
+        x, y, x * 2, NoisyFloat.lift(3.0), n=10_000, rng=0)]
+    assert len(a) == len(b) == len(c) == len(d) == 10_000
+    np.testing.assert_allclose(c, 2 * a)
+    assert a.mean() == pytest.approx(0, abs=0.05) and a.std() == pytest.approx(1, abs=0.05)
+    assert len(np.unique(a)) == 10_000 and np.all(d == 3)

@@ -311,6 +311,7 @@ keep.
 | `dataset/partition.py` | `Partition`, `join`, `meet`, refinement, cover vs. sub-selection |
 | `dataset/catalog.py` | `Axis`, `Binning`, `Universe`, `Measurement`, `GeoLevel`, `Product`, `Source` |
 | `dataset/evidence.py` | `ZeroRegion`, `ExactHistogram`, `BoundedHistogram`, `Region` |
+| `dataset/draws.py` | `Draws` of many areas as an array, judging many plans at once |
 | `dataset/solve.py` | `NoiseFamily`, the block ladder, `BlockStrategy`, node constructions |
 | `dataset/view.py` | `View`: the memo table, query resolution, rollups, `unused_evidence()` |
 | `census.py` | the Census schema, `NmfSource`, the constraint translation, `fetch_dhc`, and the `get_pl94`/`get_dhc` convenience wrappers |
@@ -347,6 +348,19 @@ keep.
   the source measures and re-aggregate. `Product.plan` reports the three
   outcomes — direct, aggregated, unavailable — and `geography_table()`
   tabulates them.
+- **Areas other than the source's.** `view.aggregate(name, assignment)` sums the areas
+  of a view into any others, such as blocks into districts, given a label for each
+  geoid. The sums are of the view's own unknowns, so several plans can be sampled
+  together. `example/data_access/la_senate_districts.ipynb` does this for a state.
+  Splitting one area between two is not supported.
+- **Many plans.** `view.draw(name, n=..., units=...)` draws the areas as one array
+  (`draws.Draws`), and `max_deviation(plans)` judges each plan by the same draws. That is
+  what makes a statement about all plans, such as the fraction out of balance, have a
+  distribution of its own. `units` adds blocks up to what no plan divides, such as
+  precincts. 100,000 plans of 39 districts and 3,500 precincts take about a minute for
+  1,000 draws. With the flat prior the uncertainty of districts is several times the
+  error that Cianfarani & Cohen found in published counts, so rates probably come out too high.
+  Knowing how large blocks usually are would explain a part of that, not all.
 
 ### Verified against `census.py`
 
