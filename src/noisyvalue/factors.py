@@ -12,7 +12,11 @@ rescaled to total 1.  Nothing else is known, so nothing else needs saying:
 - `Linear`: a signed sum of unknowns lies in a range (`assume_sum`,
   `assume_equal`, and `assume_between` of a sum)
 
-A flat prior is no factor at all.  A `Group` (`groups.py`) holds unknowns and
+- `Flat`: every value of an unknown is equally likely, on purpose
+  (`assume_flat`)
+
+Without a prior an unknown is treated as if it were `Flat`, except that some
+computations then ask for a decision (`priors.py`).  A `Group` (`groups.py`) holds unknowns and
 their factors, and `solvers.py` solves for them.  The first three involve a law
 (`laws.py`), at parameters that are plain numbers.
 """
@@ -90,6 +94,19 @@ class Prior(LawFactor):
 
     def __repr__(self):
         return f"Prior({self.name} ~ {self.law.describe(self.params)})"
+
+
+class Flat(Factor):
+    """The unknown has a flat prior by choice, rather than for lack of one.
+
+    Being constant it changes no distribution.  It records the decision.
+    """
+
+    def __init__(self, name):
+        self.name = name
+
+    def __repr__(self):
+        return f"Flat({self.name})"
 
 
 class Likelihood(LawFactor):

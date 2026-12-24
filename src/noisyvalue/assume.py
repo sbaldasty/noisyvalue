@@ -31,7 +31,7 @@ import numpy as np
 from . import util
 from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .expressions import exact, linear_form
-from .factors import Linear, Prior, Range, learn_prior
+from .factors import Flat, Linear, Prior, Range, learn_prior
 from .graph import Draw, Name, Operation, Unknown, walk
 from .groups import Group, groups_of
 from .laws import Tabulated, Weights
@@ -88,7 +88,7 @@ def assume_between(value, low=-math.inf, high=math.inf):
     plan.carry_out()
 
 
-def assume_sum(total, parts, *, approximate=False):
+def assume_sum(total, parts):
     """Assume that the true value of `total` is the sum of those of `parts`.
 
     Everything involved is updated: the parts inform the total, the total
@@ -102,11 +102,11 @@ def assume_sum(total, parts, *, approximate=False):
     two, and other continuous noise, are not supported (see `solvers.py`).
     Repeating an assumption is harmless.
 
-    With `approximate=True`, sums of whole numbers with discrete Gaussian noise
-    may overlap too, if no value has a range.  They are then treated as continuous,
-    so draws are not whole numbers, and `x == y` or `x > 5` should not be relied
-    on.  That permission stays with the values tied together here, but is only
-    used if no exact solver can handle them; `noisyvalue.explain` tells.
+    Sums of whole numbers with discrete Gaussian noise may overlap too, if no
+    value has a range, but such values can only be computed approximately.  That
+    takes permission where it is done, as in `sample_noisy_values(...,
+    approximate=True)`.  They are then treated as continuous, so draws are not
+    whole numbers, and `x == y` or `x > 5` should not be relied on.
 
     To assume many sums, `assume_sums` is much faster than a loop.
 
@@ -125,10 +125,10 @@ def assume_sum(total, parts, *, approximate=False):
     >>> [round(float(d.mean())) for d in draws]
     [12, 22, 34]
     """
-    _assume_zero([_sum_difference(total, parts)], approximate=approximate)
+    _assume_zero([_sum_difference(total, parts)])
 
 
-def assume_sums(totals, parts, *, approximate=False):
+def assume_sums(totals, parts):
     """Assume many sums at once: each of `totals` is the sum of its `parts`.
 
     `totals` gives one value for each key, and `parts` several values for each
@@ -167,10 +167,10 @@ def assume_sums(totals, parts, *, approximate=False):
     for key in totals:
         with _about(key):
             differences.append(_sum_difference(totals[key], parts[key]))
-    _assume_zero(differences, keys=list(totals), approximate=approximate)
+    _assume_zero(differences, keys=list(totals))
 
 
-def assume_equal(a, b, *, approximate=False):
+def assume_equal(a, b):
     """Assume that the true values of `a` and `b` are the same.
 
     Use this for two independent measurements of one thing: afterwards both
@@ -189,7 +189,7 @@ def assume_equal(a, b, *, approximate=False):
     >>> bool((a_draws == b_draws).all())
     True
     """
-    _assume_zero([[(1, _as_number(a)), (-1, _as_number(b))]], approximate=approximate)
+    _assume_zero([[(1, _as_number(a)), (-1, _as_number(b))]])
 
 
 def assume_prior(value, prior):
@@ -269,6 +269,38 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     plan.carry_out()
 
 
+def assume_flat(*values):
+    """Choose a flat prior: every true value is equally likely beforehand.
+
+    That is also what happens without a prior, but where several values have
+    limits, combining them asks for a decision (`priors.py`), and this is one.
+    It suits limits that matter little, or few values.  For many values that are
+    small compared to their noise, `assume_alike` is usually better: flat
+    priors from 0 up make the sum of such values far too high.
+
+    It applies to every unknown the values are made from that has no other
+    prior.  Whole columns may be given: `assume_flat(*frame["value"])`.
+
+    Examples
+    --------
+    >>> import noisyvalue as nv
+    >>> a, b = (nv.NoisyInt.observe(n, nv.DiscreteGaussian, scale=3) for n in (2, 4))
+    >>> nv.assume_between(a, 0)
+    >>> nv.assume_between(b, 0)
+    >>> nv.assume_flat(a, b)
+    >>> int(nv.sample_noisy_values(a + b, n=20000, rng=0)[0].draws.min())
+    0
+    """
+    values = util.as_nonempty_tuple(values, NoisyValue)
+    unknowns = sources_of([v._root for v in values]).unknowns
+    for group in groups_of(unknowns.values()):
+        new = Group(group.nodes.values(), group.factors)
+        for name in group.nodes:
+            if name in unknowns:
+                new.add(Flat(name))
+        new.attach()
+
+
 def copy(*values):
     """Independent copies of noisy values, as currently known.
 
@@ -313,8 +345,7 @@ def copy(*values):
 
     for group in groups:
         Group([copies[id(n)] for n in group.nodes.values()],
-              [factor.renamed(names) for factor in group.factors],
-              group.approximate).attach()
+              [factor.renamed(names) for factor in group.factors]).attach()
 
     result = tuple(type(v)(v._obs, copies[id(v._root)]) for v in values)
     return result[0] if len(result) == 1 else result
@@ -443,8 +474,8 @@ def _linear_forms(differences, keys=None):
     return forms
 
 
-def _assume_zero(differences, keys=None, approximate=False):
-    plan = _Plan(approximate)
+def _assume_zero(differences, keys=None):
+    plan = _Plan()
     keys = keys or [_NO_KEY] * len(differences)
     for key, form in zip(keys, _linear_forms(differences, keys)):
         with _about(key):
@@ -463,8 +494,7 @@ class _Plan:
     at the end.
     """
 
-    def __init__(self, approximate=False):
-        self._approximate = approximate
+    def __init__(self):
         self._groups = {}   # name -> new Group, for the unknowns involved
         self._keys = {}     # terms of a sum -> the key it was added for
         self._loops = set()  # terms of the sums that closed a loop
@@ -481,7 +511,7 @@ class _Plan:
         an integer plus or minus one integer-valued unknown."""
         node, slope, offset = _prior_target(form)
         group = self._group_of(node)
-        if node.name in group.priors:
+        if group.prior(node.name) is not None:
             raise ValueError(_SECOND_PRIOR)
         # The form is slope * x + offset, and so x is slope * (form - offset)
         start, weights = _mapped(int(values[0]), weights, slope, -slope * offset)
@@ -538,7 +568,6 @@ class _Plan:
             if group is not merged:
                 merged.absorb(group)
                 self._groups.update(dict.fromkeys(group.nodes, merged))
-        merged.approximate |= self._approximate
         merged.add(Linear(terms, low, high))
         if merged.linears[same].low > merged.linears[same].high:
             raise ValueError(_CONTRADICTION)
@@ -547,13 +576,13 @@ class _Plan:
     def _group_of(self, node):
         """The new group of `node`, which starts as a copy of its current one."""
         if node.name not in self._groups:
-            group = Group(node.group.nodes.values(), node.group.factors, node.group.approximate)
+            group = Group(node.group.nodes.values(), node.group.factors)
             self._groups.update(dict.fromkeys(group.nodes, group))
         return self._groups[node.name]
 
     def _solve(self, group):
         try:
-            solve(group)
+            solve(group, approximate=True)
         except NotImplementedError as error:
             closing = [terms for terms in group.linears if terms in self._loops]
             with _about(self._keys[closing[0]] if closing else _NO_KEY):
@@ -567,11 +596,11 @@ class _Plan:
 def learn(node, make_factor):
     """Add the factor that `make_factor` gives for the name of the unknown
     `node`.  Every value built from it reflects that."""
-    group = Group(node.group.nodes.values(), node.group.factors, node.group.approximate)
+    group = Group(node.group.nodes.values(), node.group.factors)
     group.add(make_factor(node.name))
     if group.only_law is None:
         try:
-            solve(group)
+            solve(group, approximate=True)
         except Contradiction:
             raise ValueError(_CONTRADICTION) from None
     group.attach()
@@ -592,7 +621,7 @@ def _prior_target(form):
         raise NotImplementedError(
             "Cannot assume a prior for a value with continuous noise: only "
             "integer-valued noise is supported")
-    if name in node.group.priors:
+    if node.group.prior(name) is not None:
         raise ValueError(_SECOND_PRIOR)
     return node, int(slope), int(form.offset)
 

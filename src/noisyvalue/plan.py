@@ -18,6 +18,7 @@ from .core import NoisyValue
 from .expressions import Evaluation
 from .groups import groups_of
 from .rewrites import merge_gaussians
+from .priors import require_priors
 from .solvers import solve
 from .sources import sources_of
 
@@ -27,12 +28,16 @@ class Plan:
 
     `solutions` are the solved groups.  It is a snapshot: assumptions made
     later do not affect it.  With `merge`, Gaussian unknowns are merged where
-    possible (`rewrites.merge_gaussians`).
+    possible (`rewrites.merge_gaussians`).  `approximate` permits approximate
+    solvers for groups that no exact one accepts.
+
+    Raises `ValueError` if the values need a prior first (`priors.py`).
     """
 
-    def __init__(self, values, merge=True):
+    def __init__(self, values, merge=True, approximate=False):
         roots = [v._root for v in values]
         original = sources_of(roots)
+        require_priors(roots, groups_of(original.unknowns.values()))
         if merge:
             roots = merge_gaussians(roots)
         sources = sources_of(roots) if merge else original
@@ -40,7 +45,8 @@ class Plan:
         self._removed = len(original.unknowns) - len(self.unknowns)
         self._groups = groups_of(sources.unknowns.values())
         self.solutions = tuple(
-            solve(group, [name for name in group.nodes if name in sources.unknowns])
+            solve(group, [name for name in group.nodes if name in sources.unknowns],
+                  approximate)
             for group in self._groups)
         self._evaluation = Evaluation(roots)
 
@@ -86,12 +92,12 @@ def _count(n, noun):
     return f"{n} {noun}" + ("" if n == 1 else "s")
 
 
-def explain(*values):
+def explain(*values, approximate=False):
     """How noisy values would be computed together: a `Plan`, to be printed.
 
     It names the solver for each group of tied unknowns, and what comes after.
     Unknowns count even if they only matter to the values through others that
-    they are tied to.
+    they are tied to.  `approximate` is as in `noisyvalue.sample_noisy_values`.
 
     Examples
     --------
@@ -103,4 +109,4 @@ def explain(*values):
     direct solver, exact: 1 unknown in 1 independent group
     then, given the unknowns: 1 draw
     """
-    return Plan(util.as_nonempty_tuple(values, NoisyValue))
+    return Plan(util.as_nonempty_tuple(values, NoisyValue), approximate=approximate)

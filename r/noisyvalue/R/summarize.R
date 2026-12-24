@@ -22,8 +22,9 @@
 }
 
 # Jointly sample a single scalar noisy value, returning its SampleBatch.
-.sample_one <- function(py, n, rng) {
-  batches <- .nv("sample")$sample_noisy_values(py, n = as.integer(n), rng = rng)
+.sample_one <- function(py, n, rng, approximate) {
+  batches <- .nv("sample")$sample_noisy_values(py, n = as.integer(n), rng = rng,
+                                               approximate = approximate)
   reticulate::py_get_item(batches, 0L)
 }
 
@@ -41,12 +42,15 @@
 #' @param p Central probability mass to cover (default 0.95).
 #' @param n Number of joint posterior draws.
 #' @param rng Optional integer seed, for reproducibility.
+#' @param approximate Allow an approximation where no exact solution is
+#'   available, as for counts in overlapping sums.
 #' @return A length-2 numeric vector `c(lower, upper)`.
 #' @export
-noisy_credible_interval <- function(x, p = 0.95, n = 1000, rng = NULL) {
+noisy_credible_interval <- function(x, p = 0.95, n = 1000, rng = NULL,
+                                    approximate = FALSE) {
   py <- .scalar_py(x, "noisy_credible_interval")
   rng <- if (is.null(rng)) NULL else as.integer(rng)
-  batch <- .sample_one(py, n, rng)
+  batch <- .sample_one(py, n, rng, approximate)
   raw <- batch$credible_interval(p = p)
   as.vector(reticulate::py_to_r(raw))
 }
@@ -62,14 +66,16 @@ noisy_credible_interval <- function(x, p = 0.95, n = 1000, rng = NULL) {
 #' @param x A single noisy value wrapping a `NoisyBool`.
 #' @param n Number of joint posterior draws.
 #' @param rng Optional integer seed, for reproducibility.
+#' @param approximate Allow an approximation where no exact solution is
+#'   available, as for counts in overlapping sums.
 #' @return A single number between 0 and 1.
 #' @export
-noisy_prob <- function(x, n = 1000, rng = NULL) {
+noisy_prob <- function(x, n = 1000, rng = NULL, approximate = FALSE) {
   if (inherits(x, "noisy_vec") && .dtype(x) != "noisybool") {
     stop("noisy_prob() expects a noisybool value, got: ", .dtype(x), call. = FALSE)
   }
   py <- .scalar_py(x, "noisy_prob")
   rng <- if (is.null(rng)) NULL else as.integer(rng)
-  batch <- .sample_one(py, n, rng)
+  batch <- .sample_one(py, n, rng, approximate)
   as.vector(reticulate::py_to_r(batch$mean()))
 }

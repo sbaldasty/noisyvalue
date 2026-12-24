@@ -27,7 +27,7 @@ import math
 
 import numpy as np
 
-from ..assume import assume_sum
+from ..assume import assume_flat, assume_sum
 from ..core import NoisyInt
 from ..graph import Constant, operate
 from ..groups import observed, suppressed
@@ -292,6 +292,8 @@ class ExactTotal(BlockStrategy):
             for o, l, h in zip(obs, lo, hi)]
         try:
             assume_sum(total, cells)
+            # `max_pull` is what makes that choice safe
+            assume_flat(*cells)
         except (ValueError, NotImplementedError):
             # A total too unlikely to compute, or a law that cannot be tied
             return None

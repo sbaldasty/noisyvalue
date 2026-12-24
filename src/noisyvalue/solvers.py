@@ -14,7 +14,8 @@ leave out (6 standard deviations for discrete Gaussian noise, and 30 scales for
 discrete Laplace noise).  If none accepts, that is an error which gives their
 reasons: nothing falls back on an approximation by itself.
 
-With permission (`Group.approximate`) there is one more to try:
+If the user permits it (`approximate=True`, wherever something is computed)
+there is one more to try:
 
 - `ContinuousSolver`: treats whole numbers with discrete Gaussian noise as
   continuous, so that `GaussianSolver` can solve for them
@@ -22,6 +23,7 @@ With permission (`Group.approximate`) there is one more to try:
 To support more cases, add a solver to `SOLVERS` or `APPROXIMATE_SOLVERS`.
 """
 
+import functools
 import math
 from typing import NamedTuple
 
@@ -73,24 +75,24 @@ class Solution:
         raise NotImplementedError
 
 
-def solve(group, wanted=None):
+def solve(group, wanted=None, approximate=False):
     """The posterior of the members `wanted`, by name (default all), from the
-    first solver that accepts the group; approximate ones only if it permits.
+    first solver that accepts the group; approximate ones only with `approximate`.
 
     Raises `NotImplementedError` if none does, and `Contradiction` if the
     factors cannot all hold.
     """
     wanted = list(group.nodes if wanted is None else wanted)
     reasons = []
-    for solver in SOLVERS + (APPROXIMATE_SOLVERS if group.approximate else ()):
+    for solver in SOLVERS + (APPROXIMATE_SOLVERS if approximate else ()):
         reason = solver.refusal(group)
         if reason is None:
             return solver.solve(group, wanted)
         reasons.append(f"\n- {solver.name}: {reason}")
-    if not group.approximate:
+    if not approximate:
         reasons += [
             f"\nThe {solver.name} solver could, approximately: it {solver.approximation}. "
-            "Pass approximate=True to allow that."
+            "Pass approximate=True where you sample or plot to allow that."
             for solver in APPROXIMATE_SOLVERS if solver.refusal(group) is None]
     raise NotImplementedError(
         "No solver can combine what is known about these values." + "".join(reasons))
@@ -197,18 +199,14 @@ class GaussianSolution(Solution):
         self._wanted, self._positions = wanted, positions
         self._variance = variance
         self._sums, self._totals = sums, totals
-        # The covariance of the sums, in units of their standard deviations.
-        # Sums that follow from others give it eigenvalues of 0
-        covariance = (sums * variance @ sums.T).toarray()
-        spread = np.sqrt(np.diag(covariance))
-        values, vectors = np.linalg.eigh(covariance / spread / spread[:, None])
-        free = values > 1e-10 * max(1, len(values))
+        spread, dependent, self._inverse = _inverted(
+            variance.tobytes(), sums.shape, *(
+                a.astype(t).tobytes() for a, t in (
+                    (sums.data, float), (sums.indices, np.int64), (sums.indptr, np.int64))))
         excess = (totals - sums @ mean) / spread
         size = (abs(totals) + abs(sums) @ abs(mean)) / spread
-        if np.any(abs(vectors[:, ~free].T @ excess) > 1e-9 * (1 + size.max(initial=0))):
+        if np.any(abs(dependent.T @ excess) > 1e-9 * (1 + size.max(initial=0))):
             raise Contradiction
-        scaled = vectors[:, free] / spread[:, None]
-        self._inverse = scaled / values[free] @ scaled.T
         self._prior_mean = mean
         self._mean = self._corrected(mean)
         self._factor = None
@@ -249,6 +247,29 @@ class GaussianSolution(Solution):
     def transform(self, u):
         x = self._mean[self._positions, None] + self._directions @ scipy.special.ndtri(u)
         return dict(zip(self._wanted, x))
+
+
+@functools.lru_cache(maxsize=8)
+def _inverted(variance, shape, data, indices, indptr):
+    """The work for `GaussianSolution` that does not depend on what was
+    observed.  Many groups may share it, such as the blocks of a state.
+
+    Takes the variances and the sparse matrix of the sums as bytes, and returns
+    the standard deviations of the sums, the directions in which they depend on
+    each other, and the (pseudo)inverse of their covariance.
+    """
+    variance = np.frombuffer(variance)
+    sums = scipy.sparse.csr_array(
+        (np.frombuffer(data), np.frombuffer(indices, np.int64), np.frombuffer(indptr, np.int64)),
+        shape=shape)
+    # In units of the standard deviations.  Sums that follow from others give
+    # eigenvalues of 0
+    covariance = (sums * variance @ sums.T).toarray()
+    spread = np.sqrt(np.diag(covariance))
+    values, vectors = np.linalg.eigh(covariance / spread / spread[:, None])
+    free = values > 1e-10 * max(1, len(values))
+    scaled = vectors[:, free] / spread[:, None]
+    return spread, vectors[:, ~free], scaled / values[free] @ scaled.T
 
 
 class ContinuousSolver(GaussianSolver):

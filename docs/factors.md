@@ -11,9 +11,11 @@ together, rescaled to total 1.
 | `Suppressed` | a noisy measurement was withheld for being small | absent Wikimedia rows |
 | `Range` | a true value lies in a range | `assume_between` |
 | `Prior` | how common each true value is | `assume_prior`, `assume_alike`, and constructors such as `NoisyInt.binomial(10, 0.5)` |
+| `Flat` | every value is equally likely, by choice | `assume_flat` |
 | `Linear` | a signed sum of true values lies in a range | `assume_sum`, `assume_sums`, `assume_equal` |
 
-A flat prior is no factor at all. Computations such as `a - b` or
+`Flat` is constant and changes no distribution; it records a decision (see below).
+Computations such as `a - b` or
 `noisy_max(a, b)` are not factors either: they are evaluated on draws of the
 unknowns, and may be negative or anything else.
 
@@ -74,6 +76,7 @@ and known to be at least 0, imply a block group far larger than 18 × 35:
 blocks = [NoisyInt.observe(35, DiscreteGaussian, scale=89) for _ in range(18)]
 for block in blocks:
     nv.assume_between(block, 0)
+nv.assume_flat(*blocks)
 float(nv.sample_noisy_values(sum(blocks), n=4000, rng=0)[0].mean())   # about 1,530
 ```
 
@@ -81,7 +84,15 @@ Each block's posterior leans above its measurement, because of the limit at 0,
 and eighteen such leans add up. With a precise measurement of the block group
 (`assume_sum`), the total comes out right, but the flat prior still makes large
 blocks look nearly impossible. A prior learned from many blocks
-(`assume_alike`) fixes both. On real Vermont PL94 blocks linked to their
+(`assume_alike`) fixes both.
+
+So a flat prior is never assumed silently where this can happen: computing
+something from several values that have limits but no prior is an error until you
+choose one, with `assume_alike`, `assume_prior`, or as here `assume_flat`. Limits
+more than five noise scales from the measurement do not count, and nor does a
+single value by itself (`priors.py`).
+
+On real Vermont PL94 blocks linked to their
 tracts, 95% intervals for held-out block groups covered the measured value 84%
 of the time with flat priors and 92% with a learned prior.
 
@@ -97,15 +108,16 @@ solver that accepts it:
 | `gaussian` | `Gaussian` unknowns tied by exact sums, which may overlap | linear algebra |
 | `tree` | whole numbers tied by sums or ranges of sums that nest like a tree | tables of probabilities, combined along the sums |
 
-All three are exact, up to rounding and the far tails that tables leave out. If
-none accepts a group, the assumption that led there is refused, with the reason
-of each solver. Nothing falls back on an approximation by itself. Tying the
-counts of one table to both its row *and* its column totals is refused, for
-example: only the tree solver takes whole numbers, and those sums do not nest.
+All three are exact, up to rounding and the far tails that tables leave out.
+Nothing falls back on an approximation by itself. If the counts of one table are
+tied to both its row *and* its column totals, for example, sampling them is an
+error that gives the reason of each solver: only the tree solver takes whole
+numbers, and those sums do not nest.
 
-Such overlapping sums can be allowed with
-`assume_sums(totals, parts, approximate=True)`. If no exact solver accepts the
-group, the `continuous` solver then treats discrete Gaussian noise as continuous
+An approximation can be permitted where values are computed, as in
+`sample_noisy_values(x, approximate=True)`. Assumptions only say what is known, so
+they do not mention it. If no exact solver accepts a group, the `continuous`
+solver then treats discrete Gaussian noise as continuous
 and uses the same linear algebra as `gaussian`. Means and intervals come out
 nearly right for noise of scale 1 or more, and sums hold in every draw. But draws
 are no longer whole numbers, so `x == y` and `x > 5` should not be relied on. It
@@ -125,7 +137,7 @@ operations are computed on all of them. What travels is draws, not
 distributions, and nothing travels back, because nothing is observed about a
 draw.
 
-Every assumption is checked before it is made: one that no solver can handle, or
+Every assumption is checked before it is made: one that no solver can handle, not even approximately, or
 that contradicts what is known, raises an error and changes nothing. A value
 takes one prior; a second is refused, since priors multiply and repeating one
 would count it twice.

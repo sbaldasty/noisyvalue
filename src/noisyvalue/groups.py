@@ -14,7 +14,7 @@ only records what is known: `solvers.py` works out what follows from it, and
 
 import math
 
-from .factors import Likelihood, Linear, Prior, Range, Suppressed
+from .factors import Flat, Likelihood, Linear, Prior, Range, Suppressed
 from .graph import Draw, Unknown, nodes_among, plain_params
 
 
@@ -27,17 +27,13 @@ class Group:
     group is built up with `add` and `absorb`, and never modified once
     attached: a new factor makes a new group and points the members' `group`
     at it.
-
-    `approximate` is not knowledge but a permission, given by the user: these
-    unknowns may be solved for approximately if no exact solver accepts them.
     """
 
-    def __init__(self, nodes, factors=(), approximate=False):
-        self.approximate = approximate
+    def __init__(self, nodes, factors=()):
         self.nodes = {node.name: node for node in nodes}
         self.linears = {}       # frozenset of the terms of a Linear -> the Linear
         self.ranges = {}        # name -> Range
-        self.priors = {}        # name -> Prior
+        self.priors = {}        # name -> Prior or Flat
         self.measurements = {}  # name -> tuple of Likelihood and Suppressed
         for factor in factors:
             self.add(factor)
@@ -70,9 +66,12 @@ class Group:
                                min(known.high, factor.high))
             self.ranges[factor.name] = factor
         elif isinstance(factor, Prior):
-            if factor.name in self.priors:
+            if self.prior(factor.name) is not None:
                 raise ValueError(f"{factor.name} already has a prior")
             self.priors[factor.name] = factor
+        elif isinstance(factor, Flat):
+            # Being constant, it changes no other prior
+            self.priors.setdefault(factor.name, factor)
         elif isinstance(factor, (Likelihood, Suppressed)):
             others = []
             for known in self.measurements.get(factor.name, ()):
@@ -87,7 +86,6 @@ class Group:
 
     def absorb(self, other):
         """Add the members and factors of `other`, which shares none."""
-        self.approximate |= other.approximate
         self.nodes.update(other.nodes)
         self.linears.update(other.linears)
         self.ranges.update(other.ranges)
@@ -99,9 +97,14 @@ class Group:
         r = self.ranges.get(name)
         return (-math.inf, math.inf) if r is None else (r.low, r.high)
 
+    def prior(self, name):
+        """The `Prior` of a member, or None if that is flat."""
+        prior = self.priors.get(name)
+        return None if isinstance(prior, Flat) else prior
+
     def laws(self, name):
         """The `LawFactor`s of a member."""
-        prior = self.priors.get(name)
+        prior = self.prior(name)
         return (*(() if prior is None else (prior,)), *self.measurements.get(name, ()))
 
     def integer_valued(self, name):

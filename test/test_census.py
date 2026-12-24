@@ -16,7 +16,7 @@ import pandas as pd
 import polars as pl
 import pytest
 
-from noisyvalue import census
+from noisyvalue import assume_flat, census
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
 from noisyvalue.dataset import BoundOnly, GeographyUnavailable
@@ -291,6 +291,9 @@ def test_a_rollup_stays_consistent_with_the_cells_it_came_from(pl94_root):
 
     detailed = view.query("detailed")
     parts = list(detailed[detailed["hhgq"] == "household"]["value"])
+    with pytest.raises(ValueError, match="no prior"):
+        sample_noisy_values(household)
+    assume_flat(household)
     batches = sample_noisy_values(household, *parts, n=50, rng=6)
     assert np.array_equal(batches[0].draws,
                           sum(b.draws for b in batches[1:]))
@@ -359,6 +362,7 @@ def test_tabulation_block_groups_are_recovered_by_descending_to_blocks(block_roo
     assert int(combined) == 30
     assert bool(df[df["geoid"] == "500010001001"]["aian"].iloc[0]) is False
     # noise from both summed blocks survives; it is not collapsed to a constant
+    assume_flat(combined)
     assert sample_noisy_values(combined, n=3000, rng=1)[0].draws.std() > 5
 
     solo = df[df["geoid"] == "500010001002"]["value"].array[0]

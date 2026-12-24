@@ -372,12 +372,16 @@ Two deliberate behavioural differences:
   ceiling in "Open problems" stands unchanged. `_CellKeys` computes keys for a
   whole measurement as an array specifically so a block of cells can become
   one array-backed node later without touching `View`.
-- **Reconciliation of overlapping measurements.** As recommended: each cell is
-  resolved from the exact evidence plus one chosen measurement, and
-  `View.unused_evidence()` reports the rest. Worth noting that no two
-  measurements in the three Census products name identical cells, so within
-  these datasets the policy never actually has to choose; it is tested
-  directly in `test_dataset.py`.
+- **Reconciliation with limits.** `view(..., reconcile="all")`, or a list of
+  measurements, takes overlapping measurements together: the cells of the finest
+  are the unknowns, and every number of the others is a noisy measurement of a sum
+  of them (`reconcile.py`). Without it, each cell is resolved from the exact
+  evidence plus one chosen measurement, and `View.unused_evidence()` reports the
+  rest. Reconciled cells cannot be held to be at least 0, and values need
+  `approximate=True` to sample. For Vermont's blocks, summed to block groups and
+  compared with the block groups' own measurements, which were not used, intervals
+  stayed calibrated and became about 2.7 times narrower for the total and 10
+  times for race. It is meant for PL94: the finest DHC queries have too many cells.
 - **Sparse blocks.** `ExactTotal` ties the cells of a block with `assume_sum`,
   which gives their exact joint posterior, but it declines most blocks of the
   detailed queries. Those have hundreds of cells sharing a total that may be

@@ -37,12 +37,13 @@ def _unit_interval_nodes(quadrature_points, eps=1e-8):
     return np.clip(u, eps, 1.0 - eps), 0.5 * weights
 
 
-def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_grid_points=300000):
+def _compute_posterior_quadrature_points(noisy_value, quadrature_points=17, max_grid_points=300000,
+                                         approximate=False):
     if quadrature_points < 2:
         raise ValueError("quadrature_points must be at least 2")
 
     # Unmerged, as a density estimate gets better with more grid points
-    plan = Plan([noisy_value], merge=False)
+    plan = Plan([noisy_value], merge=False, approximate=approximate)
     if plan.draws:
         raise ValueError(
             "Deterministic quadrature does not support dependent (hierarchical) noise; "
@@ -130,6 +131,7 @@ def plot(
     bandwidth=None,
     tail_quantile=0.002,
     ax=None,
+    approximate=False,
 ):
     """
     Plot posterior densities of each noisy value.
@@ -137,6 +139,7 @@ def plot(
     This is deterministic (no Monte Carlo): it approximates integration over all
     unknowns using tensor-product Gauss-Legendre quadrature in quantile
     space, then uses weighted KDE to render a smooth density curve.
+    `approximate` is as in `sample_noisy_values`.
     """
     if not noisy_values:
         raise ValueError("plot requires at least one NoisyFloat")
@@ -157,6 +160,7 @@ def plot(
             noisy_value,
             quadrature_points=quadrature_points,
             max_grid_points=max_grid_points,
+            approximate=approximate,
         )
         x_grid, density = _estimate_weighted_density(
             z_values,

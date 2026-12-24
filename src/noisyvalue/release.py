@@ -17,6 +17,7 @@ from .core import NoisyFloat, NoisyInt
 from .factors import Likelihood
 from .groups import Group, observed
 from .laws import DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
+from .priors import require_priors
 from .solvers import solve
 
 
@@ -154,7 +155,7 @@ class SharedLatentRegistry:
         self.add_estimate(total, *map(sum, zip(*moments)))
         self._folded.add((total, frozenset(parts)))
 
-    def assume_sums(self, parts, *, approximate=False):
+    def assume_sums(self, parts):
         """Assume that statistics are sums of others, given as a dict from the
         key of each total to the keys of its parts.
 
@@ -164,9 +165,9 @@ class SharedLatentRegistry:
         harmless.
 
         Take care with many small counts known to be at least 0.  Their flat
-        priors make their sum lean high, and with it the total, by far more
-        than its interval admits unless it is measured much more precisely.
-        `add_sum_estimate` avoids that.
+        priors would make their sum lean high, and with it the total, by far
+        more than its interval admits, so computing them asks for a prior
+        first (`noisyvalue.assume_alike`).  `add_sum_estimate` avoids that.
         """
         parts = {total: list(keys) for total, keys in parts.items()}
         for total, keys in parts.items():
@@ -176,8 +177,7 @@ class SharedLatentRegistry:
             return _issue(0, self._require(key), self._discrete[key])
 
         assume_sums({total: value(total) for total in parts},
-                    {total: list(map(value, keys)) for total, keys in parts.items()},
-                    approximate=approximate)
+                    {total: list(map(value, keys)) for total, keys in parts.items()})
 
         self._assumed.update((total, frozenset(keys)) for total, keys in parts.items())
 
@@ -188,18 +188,20 @@ class SharedLatentRegistry:
                 f"The sum of {parts} already informs {total!r}; adding the same "
                 "evidence another time would double-count it")
 
-    def posterior(self, key):
-        """(mean, variance) of the statistic's current posterior."""
+    def posterior(self, key, *, approximate=False):
+        """(mean, variance) of the statistic's current posterior.
+        `approximate` is as in `noisyvalue.sample_noisy_values`."""
         node = self._require(key)
-        return solve(node.group, [node.name]).moments
+        require_priors([node], [node.group])
+        return solve(node.group, [node.name], approximate).moments
 
-    def current(self, key):
+    def current(self, key, *, approximate=False):
         """A fresh value viewing `key`'s current posterior.
 
         Its observation is the posterior mean (rounded for discrete
         statistics), which is generally *not* any single released number.
         """
-        mean, _ = self.posterior(key)
+        mean, _ = self.posterior(key, approximate=approximate)
         discrete = self._discrete[key]
         return _issue(round(mean) if discrete else mean, self._nodes[key], discrete)
 

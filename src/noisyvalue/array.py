@@ -3,27 +3,29 @@ import numpy as np
 from .sample import noisy_value_sampler
 
 
-def float_array_sampler(vals):
+def float_array_sampler(vals, approximate=False):
     """Prepare a reusable sampler for tensor-like value collections.
 
     The prepared sampler returns arrays with the same base shape as `values`
-    plus one sample axis.
+    plus one sample axis.  `approximate` is as in `sample_noisy_values`.
     """
     values_array = np.asarray(vals, dtype=object)
     if values_array.size == 0:
         raise ValueError("At least one value is required")
 
-    prepared = noisy_value_sampler(*values_array.reshape(-1).tolist())
+    prepared = noisy_value_sampler(
+        *values_array.reshape(-1).tolist(), approximate=approximate)
     return FloatArraySampler(prepared, values_array.shape)
 
 
-def sample_float_array(vals, n=1000, rng=None, axis=-1):
+def sample_float_array(vals, n=1000, rng=None, axis=-1, approximate=False):
     """Jointly sample a tensor-like collection of values.
 
     Returns a float numpy array with shape `values.shape + (n,)` by default.
-    Use `axis` to move the sample dimension.
+    Use `axis` to move the sample dimension.  `approximate` is as in
+    `sample_noisy_values`.
     """
-    sampler = float_array_sampler(vals)
+    sampler = float_array_sampler(vals, approximate)
     return sampler.sample(n, rng, axis)
 
 

@@ -9,7 +9,7 @@ import pandas as pd
 from . import util
 from .contingency import NoisyContingencyTable
 from .core import NoisyFloat, NoisyInt, NoisyBool
-from .factors import Likelihood, Linear, Prior, Range, Suppressed
+from .factors import Flat, Likelihood, Linear, Prior, Range, Suppressed
 from .graph import Constant, Draw, Node, Operation, Unknown, walk
 from .groups import Group, groups_of
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
@@ -20,7 +20,7 @@ from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 # Files of other versions are refused.  A file has the graph node by node, the
 # groups of unknowns with their factors, the large arrays that those refer to,
 # and the container.
-VERSION = 15
+VERSION = 16
 
 
 class Serializer:
@@ -297,6 +297,19 @@ class PriorSerializer(FactorSerializer):
     @classmethod
     def from_dict(cls, d, built, tables):
         return Prior(built[d["unknown"]].name, *_law_from_dict(d, tables))
+
+
+class FlatSerializer(FactorSerializer):
+    tag = "flat"
+    factor_type = Flat
+
+    @classmethod
+    def to_dict(cls, factor, tables):
+        return {"unknown": factor.name}
+
+    @classmethod
+    def from_dict(cls, d, built, tables):
+        return Flat(built[d["unknown"]].name)
 
 
 class LikelihoodSerializer(FactorSerializer):
@@ -583,13 +596,12 @@ def serializer_for_tag(accept, tag):
 def group_to_dict(group, tables):
     return {
         "members": list(group.nodes),
-        "approximate": group.approximate,
         "factors": [factor_to_dict(factor, tables) for factor in group.factors],
     }
 
 def group_from_dict(d, built, tables):
     return Group([built[name] for name in d["members"]],
-                 [factor_from_dict(f, built, tables) for f in d["factors"]], d["approximate"])
+                 [factor_from_dict(f, built, tables) for f in d["factors"]])
 
 def factor_to_dict(factor, tables):
     cls = serializer_for_obj(factor, FactorSerializer)

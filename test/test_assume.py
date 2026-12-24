@@ -7,7 +7,7 @@ import pytest
 import noisyvalue as nv
 from noisyvalue import (
     DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace, NoisyFloat, NoisyInt,
-    assume_between, assume_equal, assume_sum, assume_sums, sample_noisy_values)
+    assume_between, assume_equal, assume_flat, assume_sum, assume_sums, sample_noisy_values)
 from noisyvalue.dataset import DiscreteGaussianFamily, DiscreteLaplaceFamily
 from conftest import random_nodes
 from noisyvalue.pandas import NoisyIntArray
@@ -261,6 +261,7 @@ def test_nested_sums_and_ranges_match_enumeration(law):
     earlier = 2 * v["t11"]
     for fact in _TREE_FACTS:
         fact(v)
+    assume_flat(*v.values())
     draws = np.array(_draws(*v.values(), earlier, n=200_000))
     state, c1, c2, t11, t12, t21, t22, twice = draws
     np.testing.assert_array_equal(state, c1 + c2)
@@ -293,6 +294,7 @@ def test_sampling_some_members_gives_the_same_posterior_as_sampling_all():
     v = {k: _observe(*_TREE[k]) for k in _TREE}
     for fact in _TREE_FACTS:
         fact(v)
+    assume_flat(*v.values())
     mean, cov = _enumerated_moments(DiscreteGaussian)
     names = list(_TREE)
     for pair in itertools.combinations(range(len(names)), 2):
@@ -306,6 +308,7 @@ def test_exact_total_over_nonnegative_parts():
     for part in parts:
         assume_between(part, 0)
     assume_sum(4, parts)
+    assume_flat(*parts)
     draws = np.array(_draws(*parts))
     assert np.all(draws.sum(axis=0) == 4) and draws.min() == 0
 
@@ -419,6 +422,7 @@ def test_sums_already_true_by_construction_are_accepted():
 
 def test_linked_values_refuse_facts_that_close_a_loop():
     table = [[_observe(5) for _ in range(2)] for _ in range(2)]
+    assume_between(table[1][1], 0)      # else it could be solved approximately
     for row in table:
         assume_sum(10, row)
     assume_sum(10, [table[0][0], table[1][0]])
@@ -434,7 +438,7 @@ def test_linked_values_refuse_facts_that_close_a_loop():
     (lambda a, b, t: assume_between(t, 100), ValueError, "contradicts"),
     (lambda a, b, t: assume_sum(a, [b, b]), NotImplementedError, "more than others"),
     (lambda a, b, t: assume_sum(a, [b * b]), NotImplementedError, "nonlinear"),
-    (lambda a, b, t: assume_sum(a, [NoisyFloat.observe(1.0, Gaussian, scale=1)]),
+    (lambda a, b, t: assume_sum(a, [NoisyFloat.observe(1.0, Laplace, scale=1)]),
      NotImplementedError, "integer-valued"),
     (lambda a, b, t: assume_sum(a, [_noisy_scale()]), NotImplementedError, "other noisy values"),
     (lambda a, b, t: assume_sum(a, []), ValueError, "at least one"),
@@ -606,6 +610,7 @@ def test_a_total_at_the_very_end_of_what_is_possible(total):
     for part in parts:
         assume_between(part, 0, 8)
     assume_sum(total, parts)
+    assume_flat(*parts)
 
     points = np.array([p for p in itertools.product(range(9), repeat=3) if sum(p) == total])
     weights = np.exp(-0.5 * ((points - (3, -4, 9)) ** 2).sum(axis=1))
@@ -746,6 +751,7 @@ def test_assume_sums_wants_the_same_keys_once_each():
 def test_a_loop_within_one_call_is_refused():
     # Row and column totals of one table
     a, b, c, d, r1, r2, c1, c2 = _observed(1, 2, 3, 4, 3, 7, 4, 6)
+    assume_between(a, 0)
     with pytest.raises(NotImplementedError, match="already linked"):
         assume_sums({"r1": r1, "r2": r2, "c1": c1, "c2": c2},
                     {"r1": [a, b], "r2": [c, d], "c1": [a, c], "c2": [b, d]})

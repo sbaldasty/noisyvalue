@@ -281,7 +281,7 @@ def release_query(query, *, registry=None, namespace=None,
                         cell_keys)
 
 
-def link_sum(fine, coarse, column=None, *, joint=False, approximate=False):
+def link_sum(fine, coarse, column=None, *, joint=False):
     """Inform a coarser release's cells by the sums of a finer one's.
 
     `fine` and `coarse` are `QueryRelease`s of the same additive aggregate
@@ -296,9 +296,10 @@ def link_sum(fine, coarse, column=None, *, joint=False, approximate=False):
     With `joint=True` the fine cells learn from the coarse ones too, and they
     add up in every draw (`SharedLatentRegistry.assume_sums`).  Prefer that for
     counts well above their noise.  If many fine counts are small compared to
-    their noise, their flat priors from 0 up make the coarse cells far too high:
+    their noise, flat priors from 0 up make the coarse cells far too high:
     with 50 counts around 2 and noise of standard deviation 5 everywhere, 95%
-    intervals for the total covered it 55% of the time, against 97% by default.
+    intervals for the total covered it 55% of the time, against 97% by default.  So where limits matter,
+    computing joint cells asks for a prior first (`noisyvalue.assume_alike`).
 
     Assumes the fine release covers each coarse group completely (group by
     a margin with `invariant="keys"`; a DP-thresholded key set silently
@@ -307,8 +308,8 @@ def link_sum(fine, coarse, column=None, *, joint=False, approximate=False):
 
     Joint links between counts must nest like a tree: regions into states and
     states into the nation, but not one table into both its row and its column
-    totals, which is refused unless `approximate=True` allows treating counts
-    as continuous (see `noisyvalue.assume_sum`).
+    totals.  Those can only be sampled with `approximate=True`, and not if the
+    counts have limits (see `noisyvalue.assume_sum`).
     """
     if fine._registry is None or fine._registry is not coarse._registry:
         raise ValueError(
@@ -346,7 +347,7 @@ def link_sum(fine, coarse, column=None, *, joint=False, approximate=False):
         sums[cell_key] = parts
     registry = coarse._registry
     if joint:
-        registry.assume_sums(sums, approximate=approximate)
+        registry.assume_sums(sums)
     else:
         for cell_key, parts in sums.items():
             registry.add_sum_estimate(cell_key, parts)

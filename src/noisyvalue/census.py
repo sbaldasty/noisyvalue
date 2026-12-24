@@ -615,8 +615,8 @@ class NmfSource(Source):
             raise ValueError('geography "us" does not take a state')
         if level != "US" and level in self.needs_state and not states:
             raise ValueError(f"geography {level!r} requires a state")
-        if counties and level != "County":
-            raise ValueError('county only applies to geography="county"')
+        if counties and level in ("US", "State"):
+            raise ValueError("county only applies to counties and smaller areas")
 
     def _root(self, selection):
         return selection.get("root") or self.default_root
@@ -676,11 +676,10 @@ class NmfSource(Source):
             partitions = [f for fips in fips_list for f in (fips, fips + 100)]
             lf = lf.filter(pl.col("State").is_in(partitions))
         if counties:
-            # the County partition value is the spine geocode, whose last four
-            # digits are the county FIPS code; it is read as an integer
+            # every spine geocode from the county down starts with the branch
+            # and state (4 characters), then the county FIPS code (4)
             lf = lf.filter(
-                pl.col("County").cast(pl.Utf8).str.slice(-4).cast(pl.Int64)
-                .is_in(list(counties)))
+                pl.col("geocode").str.slice(4, 4).cast(pl.Int64).is_in(list(counties)))
         # `sign` marks a constraint row.  A release that ships no constraint
         # partition at all lacks the column outright, which is not the same as
         # the column being null, and polars will not filter on what is absent.
@@ -1018,7 +1017,7 @@ def read(product, geography, queries, **kwargs):
     independent.  Open a view when that matters, which is most of the time.
     """
     options = {k: kwargs.pop(k) for k in
-               ("nonnegative", "apply_constraints", "family", "strategy")
+               ("nonnegative", "apply_constraints", "family", "strategy", "reconcile")
                if k in kwargs}
     view = product.view(geography, **options, **kwargs)
     return view.query(queries) if isinstance(queries, str) else view.queries(queries)
@@ -1031,8 +1030,9 @@ def _normalize_table(table):
     return t
 
 
-def get_pl94(geography, queries, state=None, *, table="person", root=None,
-             nonnegative=True, apply_constraints=True, real_block_groups=False):
+def get_pl94(geography, queries, state=None, county=None, *, table="person", root=None,
+             nonnegative=None, apply_constraints=True, real_block_groups=False,
+             reconcile=None):
     """Read PL94 NMF measurements through a throwaway view, tidily.
 
     A thin wrapper over `pl94_2020.view(...)` / `pl94_2020_units.view(...)`:
@@ -1050,13 +1050,20 @@ def get_pl94(geography, queries, state=None, *, table="person", root=None,
     state : state FIPS code (int or str), postal abbreviation, or full name;
         may be a list.  Puerto Rico is a separate NMF product and is routed
         automatically when requested.
+    county : county FIPS code or list of codes, to read only those counties'
+        rows; for geographies from county down.
     table : "person" or "unit".
     root : directory containing the `*_PL_PROD` parquet datasets; defaults to
         `DEFAULT_PL94_ROOT`.
     nonnegative : truncate every posterior at zero (true counts cannot be
-        negative).
+        negative).  The default is True, but False with `reconcile`.
     apply_constraints : condition posteriors on the NMF constraint rows
         (exact totals, structural zeros, hhgq bounds).
+    reconcile : "all", or a list of measurements that includes `queries`.  All of
+        them then inform each other, which tightens especially the coarse
+        ones, and they add up in every draw.  Sample the values with
+        `approximate=True`.  Of the constraint rows, only exact totals and
+        limits of 0 are used.
     real_block_groups : only valid with `geography="block group"`.  Reads at
         the block level and sums block measurements up to real tabulation
         block groups instead of the DAS spine's "optimized" ones -- far more
@@ -1090,10 +1097,13 @@ def get_pl94(geography, queries, state=None, *, table="person", root=None,
     selection = {}
     if state is not None:
         selection["state"] = state
+    if county is not None:
+        selection["county"] = county
     if root is not None:
         selection["root"] = root
     view = product.view(geography, nonnegative=nonnegative,
-                        apply_constraints=apply_constraints, **selection)
+                        apply_constraints=apply_constraints, reconcile=reconcile,
+                        **selection)
     return view.queries(queries).rename(columns={"measurement": "query"})
 
 

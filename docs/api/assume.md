@@ -32,7 +32,9 @@ them are huge. Measurements outweigh that opinion when their noise is small
 compared to the values, but not when it is large, as for census blocks holding
 35 people on average, measured with a noise standard deviation of 89.
 
-`assume_alike` replaces the flat prior with one learned from the values
+Computing something from several values that have limits but no prior is therefore
+an error until you choose one. `assume_flat(*values)` keeps flat priors on purpose.
+`assume_alike` replaces them with one learned from the values
 themselves, which suits many values of one kind, such as the blocks of a state:
 
 ```python

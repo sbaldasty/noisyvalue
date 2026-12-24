@@ -22,33 +22,38 @@ def _cast_draws(arr, dtype):
     return arr.astype(dtype)
 
 
-def noisy_value_sampler(*vals):
+def noisy_value_sampler(*vals, approximate=False):
     """Prepare a reusable joint sampler for one or more noisy values.
 
     The returned object caches the setup work and can be reused for
     repeated `sample` calls with different sample sizes or RNG seeds. It is a
     snapshot: assumptions made about the values afterwards (see
-    `noisyvalue.assume`) do not affect it, so prepare a new one to see them.
+    `noisyvalue.assume`) do not affect it, so prepare a new one to see them.  `approximate` is as in `sample_noisy_values`.
     """
-    return NoisyValueSampler(util.as_nonempty_tuple(vals, NoisyValue))
+    return NoisyValueSampler(util.as_nonempty_tuple(vals, NoisyValue), approximate)
 
 
-def sample_noisy_values(*vals, n=1000, rng=None):
+def sample_noisy_values(*vals, n=1000, rng=None, approximate=False):
     """Jointly sample one or more noisy values.
 
     Unknowns and draws that values share are sampled once per draw and reused,
     which preserves the dependence between the values.
+
+    Some values have no exact solver, such as whole numbers in overlapping sums.
+    They raise `NotImplementedError` unless `approximate=True` permits an
+    approximation (see `solvers.py`).  Where an exact solver exists it is used
+    regardless; `noisyvalue.explain` tells which.
     """
-    sampler = noisy_value_sampler(*vals)
+    sampler = noisy_value_sampler(*vals, approximate=approximate)
     return sampler.sample(n=n, rng=rng)
 
 
 class NoisyValueSampler:
     """Draws from the `plan` made for some values (see `plan.py`)."""
 
-    def __init__(self, vals):
+    def __init__(self, vals, approximate=False):
         self._dtypes = tuple(type(v._obs) for v in vals)
-        self.plan = Plan(vals)
+        self.plan = Plan(vals, approximate=approximate)
 
     def sample(self, n=1000, rng=None):
         rng = util.generator(rng)

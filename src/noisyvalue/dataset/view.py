@@ -12,13 +12,16 @@ together cannot disagree.  Without a view, `Name.fresh()` hands out a new
 name every time and two reads of one physical unknown are two independent
 posteriors.
 
-What a view deliberately does *not* promise in this version: reconciling
-overlapping measurements of the same cells.  `sex*hispanic` and `detailed`
-measure the same latent histogram, and combining them properly is the DAS
-post-processing problem, a large constrained optimization.  Instead each cell
-is resolved from the declared exact evidence plus one chosen measurement --
-the first that names it -- and everything that implies was discarded is
-reported by `unused_evidence()` rather than dropped quietly.
+What a view does *not* do unless asked is to reconcile overlapping measurements
+of the same cells.  `sex*hispanic` and `detailed` measure the same latent
+histogram, but each cell is resolved from the declared exact evidence plus one
+chosen measurement -- the first that names it -- and everything that implies
+was discarded is reported by `unused_evidence()` rather than dropped quietly.
+
+With `reconcile`, a list of measurement names or "all", those measurements are
+taken together (`reconcile.py`): each informs the others, and they add up in
+every draw.  Such values can only be sampled with `approximate=True` if their
+sums overlap, and they have no limits, not even at 0.
 """
 
 import math
@@ -28,22 +31,36 @@ import numpy as np
 import pandas as pd
 
 from ..pandas import NoisyFloatArray, NoisyIntArray
+from .reconcile import Reconciler
 from .solve import DiscreteGaussianFamily, build_values, solve
 
 MATERIALIZE_WARN_CELLS = 2_000_000
 
 
 class View:
-    def __init__(self, product, geography, *, nonnegative=True,
+    def __init__(self, product, geography, *, nonnegative=None,
                  apply_constraints=True, family=None, strategy=None,
+                 reconcile=None,
                  **selection):
         self.product = product
         self.plan = product.plan(geography)
         self.selection = dict(selection)
-        self.nonnegative = nonnegative
+        if reconcile is not None and nonnegative:
+            raise ValueError(
+                "Reconciled measurements cannot be held to be nonnegative; "
+                "leave out `nonnegative` or `reconcile`")
+        self.nonnegative = reconcile is None if nonnegative is None else nonnegative
         self.apply_constraints = apply_constraints
         self.family = family or DiscreteGaussianFamily()
         self.strategy = strategy
+        self._reconciler = None
+        if reconcile is not None:
+            names = (list(product.measurements()["measurement"])
+                     if isinstance(reconcile, str) and reconcile == "all"
+                     else [reconcile] if isinstance(reconcile, str) else reconcile)
+            self._reconciler = Reconciler(
+                [product.measurement(name) for name in names], self.family)
+        self._reconciled = {}     # geo key -> {measurement name: (obs, roots)}
 
         product.source.check_selection(self.plan.read_level, self.selection)
 
@@ -77,8 +94,19 @@ class View:
         measurements = [self.product.measurement(n) for n in names]
 
         missing = [m for m in measurements if m.name not in self._frames]
-        if missing:
+        if missing and self._reconciler is not None:
+            together = self._reconciler.measurements
+            others = {m.name for m in missing} - {m.name for m in together}
+            if others:
+                raise ValueError(
+                    f"This view reconciles {[m.name for m in together]} only; add "
+                    f"{sorted(others)} to `reconcile`, or open another view")
+            self._fetch(together)
+            if not self._reconciled:
+                self._reconcile()
+        elif missing:
             self._fetch(missing)
+        if missing:
             for m in missing:
                 self._frames[m.name] = self._resolve(m)
 
@@ -105,8 +133,47 @@ class View:
 
     # ── resolution ──────────────────────────────────────────────────────────
 
+    def _reconcile(self):
+        """Resolve every area for all reconciled measurements together."""
+        reconciler = self._reconciler
+        by_geo = {}
+        for m in reconciler.measurements:
+            for row in self._rows[m.name]:
+                by_geo.setdefault(row.geo, {})[m.name] = row
+        finest = reconciler.finest
+        absent = [geo for geo, rows in by_geo.items() if finest.name not in rows]
+        if absent:
+            raise ValueError(
+                f"{finest.name!r} was not released for {len(absent)} of the areas, such "
+                f"as {absent[0]!r}, and the other measurements cannot do without it")
+        self._warn_size(len(by_geo) * finest.cells)
+        for geo, rows in by_geo.items():
+            evidence = self._evidence.get(geo, ()) if self.apply_constraints else ()
+            self._reconciled[geo], notes = reconciler.solve(rows, evidence)
+            for note in notes:
+                self._notes.append({"geo": geo, "measurement": finest.name, **note})
+
+    @staticmethod
+    def _warn_size(total_cells):
+        if total_cells > MATERIALIZE_WARN_CELLS:
+            warnings.warn(
+                f"materializing {total_cells:,} noisy values; consider "
+                "narrowing the geography, selection, or measurement list.",
+                stacklevel=5)
+
     def _resolve(self, measurement):
         rows = self._rows[measurement.name]
+        if self._reconciler is not None:
+            by_geo = {row.geo: row for row in rows}
+            rows = [by_geo.get(geo) for geo in self._reconciled]
+            blocks = [area[measurement.name] for area in self._reconciled.values()]
+            keys = self._keys.for_measurement(measurement)
+            for geo, (obs, roots) in zip(self._reconciled, blocks):
+                owned = self._cells.setdefault(geo, {})
+                for key, o, root in zip(keys, obs, roots):
+                    owned.setdefault(int(key), (o, root))
+            return self._frame(measurement, list(self._reconciled), rows,
+                               [obs for obs, _ in blocks], [roots for _, roots in blocks])
         geos = [row.geo for row in rows]
         if not rows:
             # No released query here.  Either the product never had one (the
@@ -126,12 +193,7 @@ class View:
                        " Evidence is off (apply_constraints=False)."),
                     stacklevel=4)
 
-        total_cells = len(geos) * measurement.cells
-        if total_cells > MATERIALIZE_WARN_CELLS:
-            warnings.warn(
-                f"materializing {total_cells:,} noisy values; consider "
-                "narrowing the geography, selection, or measurement list.",
-                stacklevel=4)
+        self._warn_size(len(geos) * measurement.cells)
 
         keys = self._keys.for_measurement(measurement)
         obs_blocks, root_blocks = [], []
