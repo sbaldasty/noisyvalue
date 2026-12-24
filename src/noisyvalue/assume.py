@@ -294,6 +294,8 @@ def assume_flat(*values):
     values = util.as_nonempty_tuple(values, NoisyValue)
     unknowns = sources_of([v._root for v in values]).unknowns
     for group in groups_of(unknowns.values()):
+        if group.placeholder is not None:
+            continue    # it has no limits, and cannot get any
         new = group.editable()
         for name in group.nodes:
             if name in unknowns:

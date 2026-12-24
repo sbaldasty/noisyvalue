@@ -287,6 +287,11 @@ class Source:
         """
         return ()
 
+    def whole_levels(self, level, selection):
+        """The levels above `level`, from the smallest areas up, of which every area
+        lies wholly within the selection, so that all parts of it are read."""
+        return ()
+
     def geo_columns(self, level, selection, geo_keys):
         """Display columns (geoid, ...) for a list of geo keys, in order."""
         return {}

@@ -174,7 +174,7 @@ def test_saved_file_is_valid_json_with_expected_keys(tmp_path):
     p = tmp_path / "data.json"
     save(p, v)
     doc = json.loads(p.read_text())
-    assert doc["version"] == 17
+    assert doc["version"] == 18
     assert "nodes" in doc
     assert "container" in doc
     assert doc["container"]["tag"] == "noisy_float"
@@ -284,7 +284,7 @@ def test_infinite_and_nan_constants_are_saved_as_strict_json(tmp_path):
 
 def test_load_rejects_unknown_version(tmp_path):
     p = tmp_path / "bad.json"
-    p.write_text(json.dumps({"version": 16, "nodes": {}, "container": {}}))
+    p.write_text(json.dumps({"version": 17, "nodes": {}, "container": {}}))
     with pytest.raises(ValueError, match="version"):
         load(p)
 

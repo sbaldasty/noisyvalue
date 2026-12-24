@@ -19,6 +19,8 @@ there is one more to try:
 
 - `ContinuousSolver`: treats whole numbers with discrete Gaussian noise as
   continuous, so that `GaussianSolver` can solve for them
+- `NestedSolver`: the same for areas within areas (`nested.py`), one at a time and
+  then all of them through their totals
 
 To support more cases, add a solver to `SOLVERS` or `APPROXIMATE_SOLVERS`.
 """
@@ -33,6 +35,7 @@ import scipy.special
 
 from .factors import Linear
 from .laws import DiscreteGaussian, Gaussian
+from .nested import Nested
 from .messages import Contradiction, Table, belief, has_table
 
 
@@ -110,6 +113,10 @@ def solve(group, wanted=None, approximate=False):
 
 def _refusal(solver, group):
     """`solver.refusal(group)`, found once for all blocks of one layout."""
+    if (solver is NestedSolver) != isinstance(group, Nested):
+        return "it does not take " + (
+            "areas tied together level by level" if solver is not NestedSolver else
+            "values other than areas tied together level by level")
     if group.layout is None:
         return solver.refusal(group)
     known = group.layout.refusals
@@ -268,25 +275,38 @@ class _System:
         self.inverse = scaled / values[free] @ scaled.T
         self._directions = {}
 
-    def covariance(self, positions):
-        """That of some of the unknowns, given the sums."""
+    def check(self, mean, totals):
+        """Raise `Contradiction` if the sums cannot have these `totals`."""
+        if self.dependent.shape[1]:
+            excess = (totals - self.sums @ mean) / self.spread
+            size = (abs(totals) + abs(self.sums) @ abs(mean)) / self.spread
+            if np.any(abs(self.dependent.T @ excess) > 1e-9 * (1 + size.max(initial=0))):
+                raise Contradiction
+
+    def gain(self, positions):
+        """By how much each sum being too low raises some of the unknowns."""
         positions = list(positions)
+        return self.inverse @ (self.sums[:, positions].toarray() * self.variance[positions])
+
+    def covariance(self, positions):
+        """That of some of the unknowns, given the sums.  A position may repeat."""
+        positions = np.asarray(positions, dtype=np.int64)
         reach = self.sums[:, positions].toarray() * self.variance[positions]
-        return np.diag(self.variance[positions]) - reach.T @ self.inverse @ reach
+        alone = np.where(positions[:, None] == positions, self.variance[positions], 0)
+        return alone - reach.T @ self.inverse @ reach
 
     def directions(self, positions):
         """The independent directions in which some of the unknowns vary, as a
         matrix that turns standard Gaussians into their deviations."""
         if positions not in self._directions:
-            values, vectors = np.linalg.eigh(self.covariance(positions))
-            free = values > 1e-12 * self.variance.max()
             if len(self._directions) >= 8:
                 self._directions.clear()
-            self._directions[positions] = vectors[:, free] * np.sqrt(values[free])
+            self._directions[positions] = _directions(
+                self.covariance(positions), self.variance.max())
         return self._directions[positions]
 
 
-@functools.lru_cache(maxsize=64)
+@functools.lru_cache(maxsize=256)
 def _layout_system(layout):
     return _System(layout.variance, layout.sums)
 
@@ -300,11 +320,7 @@ class GaussianSolution(Solution):
         self._wanted, self._positions = wanted, tuple(positions)
         self._system = system
         self._totals = totals
-        excess = (totals - system.sums @ mean) / system.spread
-        if system.dependent.shape[1]:
-            size = (abs(totals) + abs(system.sums) @ abs(mean)) / system.spread
-            if np.any(abs(system.dependent.T @ excess) > 1e-9 * (1 + size.max(initial=0))):
-                raise Contradiction
+        system.check(mean, totals)
         self._prior_mean = mean
         self._mean = self._corrected(mean)[list(self._positions)]
 
@@ -386,6 +402,247 @@ class ContinuousSolver(GaussianSolver):
         solution = super().solve(group, wanted)
         solution.solver, solution.approximation = cls.name, cls.approximation
         return solution
+
+
+# ── areas within areas ───────────────────────────────────────────────────────
+
+class NestedSolver(Solver):
+    """For `Nested` groups.  Each unit is solved by itself as `ContinuousSolver`
+    does, which gives an estimate of its total.  One pass up the tree combines that
+    with what the units inside say, and one pass down conditions each on the unit
+    around it.  The rest of a unit then follows its total.
+    """
+
+    name = "nested"
+    approximation = ContinuousSolver.approximation
+
+    @classmethod
+    def refusal(cls, group):
+        kinds = {id(unit.group.layout): unit.group for unit in group.units
+                 if unit.group.layout is not None}
+        singles = (unit.group for unit in group.units if unit.group.layout is None)
+        for part in (*kinds.values(), *singles):
+            reason = _refusal(ContinuousSolver, part)
+            if reason is not None:
+                return reason
+        return None
+
+    @classmethod
+    def solve(cls, group, wanted):
+        return NestedSolution(group, wanted)
+
+
+class NestedSolution(Solution):
+    """`_shift + _load * total + residual` for each wanted member, where `total` is
+    that of its unit, and the residuals of each unit are independent of it."""
+
+    solver = "nested"
+    approximation = ContinuousSolver.approximation
+
+    # Up to this many numbers, work out the covariance of the units' totals
+    # rather than draw all of them
+    _DENSE = 20_000_000
+
+    def __init__(self, group, wanted):
+        self._wanted = list(wanted)
+        n = len(group.units)
+        mean, variance = np.empty(n), np.empty(n)
+        located = {}        # unit -> (indices into wanted, positions)
+        for i, name in enumerate(self._wanted):
+            number, position = group.locate(name)
+            rows, positions = located.setdefault(number, ([], []))
+            rows.append(i)
+            positions.append(position)
+
+        k = len(self._wanted)
+        self._unit = np.empty(k, dtype=np.int64)
+        self._shift, self._load = np.empty(k), np.empty(k)
+        self._residuals = []    # (directions, rows of `wanted`, by unit) for alike units
+        alike = {}
+        for number, unit in enumerate(group.units):
+            rows, positions = located.get(number, ((), ()))
+            self._unit[list(rows)] = number
+            alike.setdefault((unit.group.layout, unit.position, tuple(positions)), []).append(
+                (number, rows))
+        for (layout, link, positions), found in alike.items():
+            for start in range(0, len(found), 5000):
+                numbers, rows = zip(*found[start:start + 5000])
+                units = [group.units[i] for i in numbers]
+                self._add_alike(layout, link, positions, units, np.array(numbers),
+                                np.array(rows, dtype=np.int64), mean, variance)
+        self._totals = _TreeTotals(group.tree, mean, variance, group.extra)
+
+    def _add_alike(self, layout, link, positions, units, numbers, rows, mean, variance):
+        """Solve units that are measured alike and wanted alike, each by itself."""
+        offset = np.array([unit.offset for unit in units], dtype=float)
+        if layout is None:
+            alone = [_single(unit.group) for unit in units]
+            mean[numbers] = [m for m, _ in alone] + offset
+            variance[numbers] = [v for _, v in alone]
+            for column in rows.T:
+                self._shift[column], self._load[column] = -offset, 1
+            return
+        system = _layout_system(layout)
+        obs = np.stack([unit.group.obs for unit in units])
+        centers = layout.centers_of(obs)
+        totals = np.stack([unit.group.totals for unit in units])
+        if system.dependent.shape[1]:
+            for center, total in zip(centers, totals):
+                system.check(center, total)
+        members = [link, *positions]
+        # Of each of `members`, given the sums
+        excess = totals - (system.sums @ centers.T).T
+        means = centers[:, members] + excess @ system.gain(tuple(members))
+        covariance = system.covariance(members)
+        mean[numbers], variance[numbers] = means[:, 0] + offset, covariance[0, 0]
+        if not positions:
+            return
+        load = covariance[0, 1:] / covariance[0, 0]
+        for column, m, l in zip(rows.T, means.T[1:], load):
+            self._load[column] = l
+            self._shift[column] = m - l * mean[numbers]
+        left = covariance[1:, 1:] - np.outer(load, load) * covariance[0, 0]
+        directions = _directions(left, system.variance.max())
+        if directions.shape[1]:
+            self._residuals.append((directions, rows))
+
+    def draw(self, rng, n):
+        units, at = np.unique(self._unit, return_inverse=True)
+        if len(units) * self._totals.size <= self._DENSE and len(units) <= 1000:
+            mean, covariance = self._totals.moments(units)
+            directions = _directions(covariance, np.diag(covariance).max())
+            totals = mean[:, None] + directions @ rng.standard_normal((directions.shape[1], n))
+        else:
+            totals = np.empty((len(units), n))
+            step = max(1, self._DENSE // self._totals.size)
+            for start in range(0, n, step):
+                some = min(step, n - start)
+                totals[:, start:start + some] = self._totals.draw(rng, some)[units]
+        x = totals[at]
+        x *= self._load[:, None]
+        x += self._shift[:, None]
+        for directions, rows in self._residuals:
+            for some in np.array_split(rows, max(1, rows.size * n // _AT_ONCE)):
+                x[some] += directions @ rng.standard_normal((len(some), directions.shape[1], n))
+        return dict(zip(self._wanted, x))
+
+    def _joint(self):
+        """The mean and covariance of the wanted members."""
+        units, at = np.unique(self._unit, return_inverse=True)
+        mean, covariance = self._totals.moments(units)
+        joint = covariance[np.ix_(at, at)] * np.outer(self._load, self._load)
+        for directions, rows in self._residuals:
+            for row in rows:
+                joint[np.ix_(row, row)] += directions @ directions.T
+        return self._shift + self._load * mean[at], joint
+
+    @property
+    def moments(self):
+        mean, covariance = self._joint()
+        return float(mean[0]), float(covariance[0, 0])
+
+    @functools.cached_property
+    def _spread(self):
+        mean, covariance = self._joint()
+        return mean, _directions(covariance, np.diag(covariance).max())
+
+    @property
+    def dims(self):
+        return self._spread[1].shape[1]
+
+    def transform(self, u):
+        mean, directions = self._spread
+        return dict(zip(self._wanted, mean[:, None] + directions @ scipy.special.ndtri(u)))
+
+
+def _single(group):
+    """The mean and variance of a lone unknown with Gaussian measurements."""
+    (name,) = group.nodes
+    laws = group.laws(name)
+    weights = [1 / factor.params.scale ** 2 for factor in laws]
+    variance = 1 / sum(weights)
+    return variance * sum(w * f.center for w, f in zip(weights, laws)), variance
+
+
+def _directions(covariance, scale):
+    """A matrix that turns standard Gaussians into ones with this covariance,
+    without the directions that hardly vary compared to the variance `scale`."""
+    values, vectors = np.linalg.eigh(covariance)
+    free = values > 1e-12 * scale
+    return vectors[:, free] * np.sqrt(values[free])
+
+
+class _TreeTotals:
+    """The totals of the units of a `nested.Tree`: given an independent estimate of
+    each with its variance, that each is the sum of those inside it and `extra`.
+
+    For a unit, `s` and `mu` are the variance and mean of its total as far as it and
+    the units inside tell.  `inside_s` and `inside_mu` are those of the sum of the
+    units directly inside it, without its own estimate.
+    """
+
+    def __init__(self, tree, mean, variance, extra):
+        self.tree, self.size = tree, tree.size
+        self.s, self.mu = variance.copy(), mean.copy()
+        self.inside_s, self.inside_mu = np.zeros(tree.size), extra.copy()
+        self._extra = extra
+        for units in (*reversed(tree.levels), np.array([tree.root])):
+            inner = units[self.inside_s[units] > 0]
+            own, other = 1 / self.s[inner], 1 / self.inside_s[inner]
+            self.mu[inner] = (own * self.mu[inner] + other * self.inside_mu[inner]) / (own + other)
+            self.s[inner] = 1 / (own + other)
+            above = tree.parents[units]
+            if above[0] >= 0:
+                np.add.at(self.inside_s, above, self.s[units])
+                np.add.at(self.inside_mu, above, self.mu[units])
+
+    def draw(self, rng, n):
+        """`n` joint draws of every total, one row for each."""
+        tree = self.tree
+        x = self.mu[:, None] + np.sqrt(self.s)[:, None] * rng.standard_normal((self.size, n))
+        # Independent so far, given the units inside.  From the top down, spread
+        # what a unit's total differs from the sum inside it
+        for units in tree.levels:
+            above, position = np.unique(tree.parents[units], return_inverse=True)
+            sums = scipy.sparse.csr_array(
+                (np.ones(len(units)), (position, np.arange(len(units)))),
+                shape=(len(above), len(units))) @ x[units]
+            excess = x[above] - self._extra[above, None] - sums
+            x[units] += (self.s[units] / self.inside_s[tree.parents[units]])[:, None] * (
+                excess[position])
+        return x
+
+    def means(self):
+        x = self.mu.copy()
+        for units in self.tree.levels:
+            above = self.tree.parents[units]
+            x[units] += self.s[units] / self.inside_s[above] * (x[above] - self.inside_mu[above])
+        return x
+
+    def moments(self, units):
+        """The mean and covariance of the totals of some units.
+
+        `g[u, j]` is how much total `j` goes up with that of `u`, as far as the units
+        directly inside tell.  Given the unit around them, units `c` have covariance
+        `diag(s) - s s' / sum(s)`, independently for each unit around.
+        """
+        tree, s = self.tree, self.s
+        columns = np.arange(len(units))
+        g = np.zeros((self.size, len(units)))
+        covariance = np.zeros((len(units), len(units)))
+        g[units, columns] = 1
+        for level in reversed(tree.levels):
+            some = level[np.any(g[level] != 0, axis=1)]
+            above = tree.parents[some]
+            covariance += (g[some] * s[some, None]).T @ g[some]
+            parents, position = np.unique(above, return_inverse=True)
+            up = np.zeros((len(parents), len(units)))
+            np.add.at(up, position, g[some] * (s[some] / self.inside_s[above])[:, None])
+            covariance -= (up * self.inside_s[parents, None]).T @ up
+            g[parents] += up
+        top = g[tree.root]
+        covariance += s[tree.root] * np.outer(top, top)
+        return self.means()[units], covariance
 
 
 # ── tables along a tree ──────────────────────────────────────────────────────
@@ -578,4 +835,4 @@ class TreeSolution(Solution):
 SOLVERS = (DirectSolver, GaussianSolver, TreeSolver)
 
 # Tried after those, for groups that permit it.
-APPROXIMATE_SOLVERS = (ContinuousSolver,)
+APPROXIMATE_SOLVERS = (ContinuousSolver, NestedSolver)

@@ -387,9 +387,10 @@ def spine_root(tmp_path):
     measured = {
         "Block": {blocks["A01x"]: 10, blocks["A01y"]: 20},
         "Block_Group": {group["A01"]: 31, group["A02"]: 40},
-        "Tract": {tract["A"]: 72, tract["B"]: 50}, "County": {county: 120}}
+        "Tract": {tract["A"]: 72, tract["B"]: 50}, "County": {county: 120},
+        "State": {county[:3]: 123}}
     known = {"Block": blocks.values(), "Block_Group": group.values(),
-             "Tract": tract.values(), "County": [county]}
+             "Tract": tract.values(), "County": [county], "State": [county[:3]]}
     for level, values in measured.items():
         axes = {axis: "*" for axis in ("hhgq", "votingage", "hispanic", "cenrace")}
         for folder, frame in {
@@ -420,6 +421,34 @@ def test_only_children_are_measured_as_their_parent(spine_root, options):
                               blocks["B01x"]: ("Tract", tract["B"])}
     draws = sample_noisy_values(values[blocks["B01x"]], n=2000, rng=0)[0].draws
     assert draws.mean() == pytest.approx(50, abs=1) and draws.std() == pytest.approx(10, rel=0.1)
+
+
+def test_levels_combined_use_each_measurement_once(spine_root):
+    root, blocks, _, _ = spine_root
+    view = _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels=True)
+    values = view.query("total").set_index("geocode")["value"]
+    names = ["A01x", "A01y", "A02x", "B01x"]
+    # A01x, A01y, A01, A02, A, B, the county and the state, all with variance 100
+    rows = np.array([[1, 0, 0, 0], [0, 1, 0, 0], [1, 1, 0, 0], [0, 0, 1, 0], [1, 1, 1, 0],
+                     [0, 0, 0, 1], [1, 1, 1, 1], [1, 1, 1, 1]])
+    covariance = np.linalg.inv(rows.T @ rows) * 100
+    mean = covariance @ rows.T @ [10, 20, 31, 40, 72, 50, 120, 123] / 100
+    draws = np.array([b.draws for b in sample_noisy_values(
+        *(values[blocks[name]] for name in names), n=50_000, rng=0, approximate=True)])
+    np.testing.assert_allclose(draws.mean(1), mean, atol=0.2)
+    np.testing.assert_allclose(np.cov(draws), covariance, atol=1.5)
+
+
+def test_combining_levels_needs_all_blocks_and_the_total(spine_root):
+    root, blocks, _, _ = spine_root
+    with pytest.raises(ValueError, match="total of each area"):
+        _view(census.pl94_2020, root, "block", combine_levels=True)
+    path = f"{root}/US_Person_PL_PROD/Block.parquet/DPQuery/State=50/p.parquet"
+    pl.read_parquet(path).filter(pl.col("geocode") != blocks["A01y"]).write_parquet(path)
+    view = _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels=True)
+    with pytest.warns(UserWarning, match="left out"), pytest.raises(
+            ValueError, match="cannot be combined"):
+        view.query("total")
 
 
 def test_a_block_group_can_be_measured_as_its_tract(spine_root):

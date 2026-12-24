@@ -30,6 +30,9 @@ class Group:
     """
 
     layout = None   # see `blocks.Block`, which stores a group as arrays
+    # An `Unknown` that stands for those without a node, in the kinds of group that
+    # create nodes only when asked
+    placeholder = None
 
     def __init__(self, nodes, factors=()):
         self.nodes = {node.name: node for node in nodes}

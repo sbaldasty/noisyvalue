@@ -754,6 +754,13 @@ class NmfSource(Source):
         return [(larger, geo[:size]) for larger, size in _GEOCODE_SIZES.items()
                 if larger in self.spine_levels and size < sizes.get(level, 0)]
 
+    def whole_levels(self, level, selection):
+        levels = list(_GEOCODE_SIZES)
+        if resolve_counties(selection.get("county")):
+            levels.remove("State")
+        above = levels.index(level) + 1 if level in levels else 0
+        return [name for name in levels[above:] if name in self.spine_levels]
+
     def geo_columns(self, level, selection, geo_keys):
         unique = pd.unique(np.asarray(geo_keys, dtype=object))
         xwalk = self._tracts(level, selection)
@@ -1035,7 +1042,8 @@ def read(product, geography, queries, **kwargs):
     independent.  Open a view when that matters, which is most of the time.
     """
     options = {k: kwargs.pop(k) for k in
-               ("nonnegative", "apply_constraints", "family", "strategy", "reconcile")
+               ("nonnegative", "apply_constraints", "family", "strategy", "reconcile",
+                "combine_levels")
                if k in kwargs}
     view = product.view(geography, **options, **kwargs)
     return view.query(queries) if isinstance(queries, str) else view.queries(queries)
@@ -1050,7 +1058,7 @@ def _normalize_table(table):
 
 def get_pl94(geography, queries, state=None, county=None, *, table="person", root=None,
              nonnegative=None, apply_constraints=True, real_block_groups=False,
-             reconcile=None):
+             reconcile=None, combine_levels=False):
     """Read PL94 NMF measurements through a throwaway view, tidily.
 
     A thin wrapper over `pl94_2020.view(...)` / `pl94_2020_units.view(...)`:
@@ -1082,6 +1090,8 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
         ones, and they add up in every draw.  Sample the values with
         `approximate=True`.  Of the constraint rows, only exact totals and
         limits of 0 are used.
+    combine_levels : with `reconcile`, also use the measurements of all larger
+        areas within the selection, as areas add up to the one around them.
     real_block_groups : only valid with `geography="block group"`.  Reads at
         the block level and sums block measurements up to real tabulation
         block groups instead of the DAS spine's "optimized" ones -- far more
@@ -1121,7 +1131,7 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
         selection["root"] = root
     view = product.view(geography, nonnegative=nonnegative,
                         apply_constraints=apply_constraints, reconcile=reconcile,
-                        **selection)
+                        combine_levels=combine_levels, **selection)
     return view.queries(queries).rename(columns={"measurement": "query"})
 
 

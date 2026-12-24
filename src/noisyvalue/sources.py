@@ -47,7 +47,6 @@ def sources_of(roots):
     for group in groups_of(unknowns.values()):
         for node in group.nodes.values():
             _register(node, everything)
-        if group.layout is not None:
-            # On behalf of the members without a node
+        if group.placeholder is not None:
             _register(group.placeholder, everything)
     return Sources(unknowns, draws)

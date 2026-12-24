@@ -14,6 +14,7 @@ from .factors import Flat, Likelihood, Linear, Prior, Range, Suppressed
 from .graph import Constant, Draw, Node, Operation, Unknown, walk
 from .blocks import Block, Layout
 from .groups import Group, groups_of
+from .nested import Nested, Unit
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
 from .laws import Tabulated
 from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
@@ -22,7 +23,7 @@ from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 # Files of other versions are refused.  A file has the graph node by node, the
 # groups of unknowns with their factors, the large arrays that those refer to,
 # the layouts of groups that are blocks, and the container.
-VERSION = 17
+VERSION = 18
 
 
 class Serializer:
@@ -596,6 +597,15 @@ def serializer_for_tag(accept, tag):
     return util.require_subclass(accept, result)
 
 def group_to_dict(group, tables, layouts):
+    if isinstance(group, Nested):
+        return {
+            "units": [{**group_to_dict(unit.group, tables, layouts),
+                       "position": unit.position, "offset": number_to_json(unit.offset)}
+                      for unit in group.units],
+            "parents": group.parents.tolist(),
+            "extra": group.extra.tolist(),
+            "base": group.placeholder.name,
+        }
     if group.layout is not None:
         return {
             "layout": layouts.setdefault(group.layout, len(layouts)),
@@ -610,6 +620,10 @@ def group_to_dict(group, tables, layouts):
     }
 
 def group_from_dict(d, built, tables, layouts):
+    if "units" in d:
+        return Nested(
+            [Unit(group_from_dict(unit, built, tables, layouts), unit["position"], unit["offset"])
+             for unit in d["units"]], d["parents"], d["extra"], d["base"])
     if "layout" in d:
         block = Block(layouts[d["layout"]], np.array(d["obs"]), np.array(d["totals"], dtype=float),
                       base=d["base"])

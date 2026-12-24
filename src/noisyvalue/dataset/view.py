@@ -28,6 +28,12 @@ two are the same.  Its measurements are then those of the larger area, which the
 view finds by itself.  `stand_ins` tells which.  Those numbers are the *same*
 measurement as in a view of the larger areas, so do not combine the two as if they
 were separate ones.
+
+`combine_levels` adds the measurements of every larger area within the selection:
+the blocks of a tract add up to it, and so on.  Larger areas are measured about as
+precisely as single blocks or more so, which makes sums of many blocks far more
+precise.  Only the totals of areas are tied together, not for example their Hispanic
+populations; those still gain from knowing the total better.
 """
 
 import math
@@ -37,6 +43,7 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
+from ..nested import Unit, as_nested
 from ..pandas import NoisyFloatArray, NoisyIntArray
 from .catalog import MeasurementRow
 from .reconcile import Reconciler
@@ -48,7 +55,7 @@ MATERIALIZE_WARN_CELLS = 2_000_000
 class View:
     def __init__(self, product, geography, *, nonnegative=None,
                  apply_constraints=True, family=None, strategy=None,
-                 reconcile=None,
+                 reconcile=None, combine_levels=False,
                  **selection):
         self.product = product
         self.plan = product.plan(geography)
@@ -69,6 +76,16 @@ class View:
             self._reconciler = Reconciler(
                 [product.measurement(name) for name in names], self.family)
         self._reconciled = {}     # geo key -> reconcile.Area
+        self._left_out = []       # areas without any measurement
+        self._total = None        # the measurement that ties levels together
+        if combine_levels:
+            whole = [m for m in getattr(self._reconciler, "measurements", ())
+                     if m.cells == 1 and np.all(self._reconciler.places[m.name] == 0)]
+            if not whole:
+                raise ValueError(
+                    "Levels are combined through the total of each area, so `combine_levels` "
+                    "needs a `reconcile` that includes the measurement of it")
+            self._total = whole[0]
 
         product.source.check_selection(self.plan.read_level, self.selection)
 
@@ -180,7 +197,7 @@ class View:
         for m in measurements:
             self._rows[m.name].sort(key=lambda row: row.geo)
 
-        left = sorted({geo for geo, name in missing if self._rows[name]})
+        left = self._left_out = sorted({geo for geo, name in missing if self._rows[name]})
         if left:
             warnings.warn(
                 f"{len(left):,} areas at {level!r}, such as {left[0]!r}, are known to the "
@@ -192,10 +209,7 @@ class View:
     def _reconcile(self):
         """Resolve every area for all reconciled measurements together."""
         reconciler = self._reconciler
-        by_geo = {}
-        for m in reconciler.measurements:
-            for row in self._rows[m.name]:
-                by_geo.setdefault(row.geo, {})[m.name] = row
+        by_geo = _by_geo(row for m in reconciler.measurements for row in self._rows[m.name])
         finest = reconciler.finest
         absent = [geo for geo, rows in by_geo.items() if finest.name not in rows]
         if absent:
@@ -209,6 +223,39 @@ class View:
                 self._notes.append({"geo": geo, "measurement": finest.name, **note})
         # The areas have what is needed of these
         self._rows.clear()
+        if self._total is not None:
+            self._combine_levels()
+
+    def _combine_levels(self):
+        """Tie the areas to all larger ones, through their totals."""
+        if self._left_out:
+            raise ValueError(
+                f"Areas such as {self._left_out[0]!r} have no measurement, so the others do not "
+                "add up to the larger areas, and levels cannot be combined")
+        source, selection = self.product.source, self.selection
+        # A stand-in is one area with two names
+        areas = {self.stand_ins.get(geo, (self.plan.read_level, geo)): area
+                 for geo, area in self._reconciled.items()}
+        for level in source.whole_levels(self.plan.read_level, selection):
+            evidence = source.read_evidence(level, selection) if self.apply_constraints else {}
+            rows = _by_geo(source.read_measurements(
+                level, selection, self._reconciler.measurements))
+            for geo, own in rows.items():
+                if (level, geo) not in areas:
+                    areas[level, geo] = self._reconciler.solve(own, evidence.get(geo, ()))
+
+        totals = {place: area.total(self._total) for place, area in areas.items()}
+        number = {place: i for i, place in enumerate(
+            place for place, total in totals.items() if isinstance(total, Unit))}
+        extra = np.zeros(len(number))
+        parents = np.full(len(number), -1)
+        for place, total in totals.items():
+            around = next((p for p in source.containing(*place) if p in number), None)
+            if place in number:
+                parents[number[place]] = -1 if around is None else number[around]
+            elif around is not None:
+                extra[number[around]] += total
+        as_nested([totals[place] for place in number], parents, extra)
 
     @staticmethod
     def _warn_size(total_cells):
@@ -429,6 +476,13 @@ class View:
         out = grouped.agg(areas=("geo", "nunique"), cells=("cells", "sum"))
         out = out.reset_index()
         return out[["measurement", "kind", "source", "areas", "cells", "detail"]]
+
+
+def _by_geo(rows):
+    found = {}
+    for row in rows:
+        found.setdefault(row.geo, {})[row.measurement] = row
+    return found
 
 
 def _as_tuple(key):

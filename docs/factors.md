@@ -146,6 +146,21 @@ share the rest. That is only a way to store and compute: the unknowns are the sa
 scalars with the same factors, and an assumption about one of them turns its
 block into an ordinary group.
 
+## Areas within areas
+
+Blocks add up to their block group, those to a tract, and so on, and each area is
+measured by itself. All of a state is then one group, too large to solve at once. A
+`Nested` group keeps the areas apart as *units*, tied only through their totals, and
+`NestedSolver` goes through them in three steps:
+
+1. Solve each unit by itself, which gives an estimate of its total.
+2. Go up the tree: combine the estimate of each total with the sum of those inside it.
+3. Go down: given the total of the area around them, share out what the units inside
+   differ from it, more to those known less precisely.
+
+The rest of a unit then follows its total. For Gaussian noise this gives exactly what
+solving for everything at once would, in time proportional to the number of units.
+
 ## What is checked
 
 Every assumption is checked before it is made: one that no solver can handle, not even approximately, or

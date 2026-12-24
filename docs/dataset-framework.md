@@ -374,11 +374,14 @@ Two deliberate behavioural differences:
   problems" stands there. `_CellKeys` computes keys for a
   whole measurement as an array specifically so a block of cells can become
   one array-backed node later without touching `View`.
-- **Linking levels.** Views of two levels are independent, though blocks add up to
-  their block group. Take care when tying them with `assume_sums`: an area that is
-  the only one in its parent is not measured on its own, and a view gives it the
-  parent's measurement (`View.stand_ins`). Tying it to its parent would count that
-  twice.
+- **Linking more than totals across levels.** `view(..., reconcile="all",
+  combine_levels=True)` adds the measurements of all larger areas within the
+  selection, each used once, and ties areas together by their totals (`nested.py`;
+  a `Source` says what contains what with `containing`, and which levels are read
+  completely with `whole_levels`). Other numbers, such as the Hispanic population,
+  are not tied across levels, so sums of those over many areas stay wide. Each view
+  is still independent of others: do not tie a view of blocks to one of block groups
+  with `assume_sums`, since they contain the same measurements.
 - **Reconciliation with limits.** `view(..., reconcile="all")`, or a list of
   measurements, takes overlapping measurements together: the cells of the finest
   are the unknowns, and every number of the others is a noisy measurement of a sum

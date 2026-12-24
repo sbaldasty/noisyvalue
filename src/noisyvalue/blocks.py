@@ -41,6 +41,13 @@ class Layout:
         self._weights = weights * self.variance[self.measured]
         self.refusals = {}      # solver -> why it cannot handle such blocks, or None
 
+    def centers_of(self, obs):
+        """`centers` for many blocks, one per row."""
+        combine = scipy.sparse.csr_array(
+            (self._weights, (self.measured, np.arange(len(self.measured)))),
+            shape=(self.size, len(self.measured)))
+        return (combine @ obs.T.astype(float)).T
+
     def centers(self, obs):
         """The best estimate of each unknown from its own measurements."""
         return np.bincount(self.measured, self._weights * obs, self.size)
@@ -62,7 +69,8 @@ class Block(Group):
         self._positions = {}    # name -> position, for the same
         self._names = {}        # and the other way around
         self._expanded = None
-        self.placeholder = Unknown(self.base)   # stands for all of it, in `sources.py`
+        self.owner = None       # the `nested.Nested` this is a unit of, and its number there
+        self.placeholder = Unknown(self.base)
         self.placeholder.group = self
 
     def node(self, position):
@@ -72,6 +80,9 @@ class Block(Group):
             node = Unknown(f"{self.base}[{position}]")
             node.group = self
             self.place(node, position)
+            if self.owner is not None:
+                node.group, number = self.owner
+                node.group.created(node, number)
             return node
         return self.nodes[name]
 
