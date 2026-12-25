@@ -1092,6 +1092,9 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
         limits of 0 are used.
     combine_levels : with `reconcile`, also use the measurements of all larger
         areas within the selection, as areas add up to the one around them.
+        True ties them by their totals.  The name of a reconciled measurement,
+        such as "hispanic * cenrace", ties them by each of its numbers, which
+        makes sums over areas precise for those too, but takes longer.
     real_block_groups : only valid with `geography="block group"`.  Reads at
         the block level and sums block measurements up to real tabulation
         block groups instead of the DAS spine's "optimized" ones -- far more

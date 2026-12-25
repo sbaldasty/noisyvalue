@@ -59,6 +59,7 @@ class Block(Group):
 
     ranges = {}
     priors = {}
+    conditionals = {}
 
     def __init__(self, layout, obs, totals, base=None):
         self.layout = layout

@@ -1,28 +1,32 @@
 # Design: cells tied across levels, with block sizes
 
-Status: proposal. Nothing here is in the library yet; `example/prototypes/` has the experiment.
+Status: steps 1 to 3 below are in the library. The rest is a proposal, and
+`example/prototypes/` has the experiment.
 
 ## Why
 
-Today a block and its block group are tied only through their total populations, and nothing
-says that a count is at least 0. A block has 252 cells of age, Hispanic origin and race, of
+Today `combine_levels=True` ties a block and its block group only through their total
+populations. It also leaves out that counts are at least 0. The factor for that exists
+(`Range`), and views that do not reconcile use it, but the solver for overlapping sums
+cannot handle it. A block has 252 cells of age, Hispanic origin and race, of
 which about 5 contain anyone, but noise in the empty ones still blurs its total.
 
 ## The model
 
 For a block `b` in block group `g`, and a cell `c` such as "adult, not Hispanic, white":
 
-| Quantity | Is |
-|---|---|
-| `x[b,c]` | unknown: people of cell `c` in block `b`, 0 or more |
-| `s[b]` | unknown: size of block `b` compared with the average block of `g` |
-| `r[g,c]` | rate: average of `x[b,c]` over the blocks of `g` |
+| Quantity | Is | In the library |
+|---|---|---|
+| `x[b,c]` | unknown: people of cell `c` in block `b`, 0 or more | yes, an unknown of the block's `Block` |
+| `x[g,c]` | unknown: the same for the block group | yes, likewise |
+| `s[b]` | unknown: size of block `b` compared with the average block of `g` | new, one for each block |
+| `r[g,c]` | a plain number, not an unknown: estimated average of `x[b,c]` over the blocks of `g` | new |
 
 The factors are
 
 1. **Measurements** of cells and of sums of cells, at every level (exist: `Likelihood`).
 2. **Sums, cell by cell**: `x[g,c] = sum of x[b,c]` over the blocks in `g`, for each of the
-   252 cells, and likewise up to tract and county (`Linear` can say it; no solver takes it).
+   252 cells, and likewise up to tract and county (exist: `Linear`, stored by `Nested`).
 3. **A prior of sizes** `p(s[b])` (exists: `Prior`).
 4. **A prior of each cell given the size** `p(x[b,c] | s[b])`, the learned distribution of cells
    whose expected count is `r[g,c] * s[b]` (new).
@@ -39,12 +43,40 @@ has to be a factor, solved together with the rest.
 
 ## Additions
 
-- **`Conditional(name, given, tables, rate)`** in `factors.py`: the prior of one unknown given
-  another. `given` is a scalar unknown, so unknowns stay scalar.
-- **Cell links in `Nested`**: a unit is tied to its parent by each of a list of sums, not just one.
-  Today's total is the special case of one sum.
-- **`CellSolver`**, approximate, so only used with `approximate=True`.
-- **`view(..., combine_levels="cells")`** for the Census. `True` keeps its present meaning.
+- **`Conditional(name, given, first, table)`** (done) in `factors.py`: the prior of one unknown given
+  another, with a row of probabilities for each value of that. `given` is a scalar unknown, so
+  unknowns stay scalar. The rate of a cell only decides which rows it gets.
+- **`assume_shared_size`** (done): the assumption, with sizes and distributions given.
+- **Cell links in `Nested`** (done): a unit is tied to its parent by each of a list of numbers,
+  not just one. The total is the special case of one.
+- **`MixtureSolver`** (done), exact: tries every size. It takes sums that nest, and few sizes. One block
+  of 252 cells with its total takes 0.1 seconds.
+- **`PropagationSolver`** (done), approximate: for overlapping sums or many sizes, in ordinary groups. The one
+  for `Nested` groups is not built.
+- **`view(..., combine_levels=name)`** (done): the measurement whose numbers add up across levels,
+  for example `"votingage * hispanic * cenrace"`. `True` still means the total.
+
+## What is fixed, and what is a choice
+
+The framework should serve other data than the Census, so each decision belongs in one of these:
+
+| Kind | Where it is said | Examples |
+|---|---|---|
+| Right for any data, so never an option | nowhere | each measurement is used once; what is known exactly holds; everything read is tied together, up to the largest area; how memory is saved |
+| A fact about the data | the `Product` and its `Source` | which areas contain which; what was measured, with what noise; which cells must be empty; that numbers are counts, so at least 0 |
+| A modelling choice, which changes the answer | arguments of the view, or `assume_...` | which numbers tie levels; flat, given or learned priors; what a prior is learned from; which cells share a size; what the rate of a cell is taken from |
+| Accuracy against time | where something is computed, as with `approximate=True` | how many sizes to average over; when to stop repeating |
+
+Modelling choices for the Census, and what other data may want instead:
+
+| Choice | Census | Others |
+|---|---|---|
+| Which numbers tie levels | age × Hispanic origin × race | any measurement, or only the total |
+| Priors learned from | all blocks read, such as a state | parts that differ, such as urban and rural; or priors given by hand |
+| Cells that share a size | all cells of a block | none, if cells do not grow together |
+| Rate of a cell | its average in the block group | the average of everything, where there are no levels |
+
+None of the learned priors is to be applied silently: as elsewhere, a prior is chosen by the user.
 
 ## Solving
 
@@ -89,18 +121,28 @@ cuts through the parish along precinct lines.
 
 The truth in all of these is the published counts, which were themselves cleaned up.
 
-## Open questions
+## Decided
 
-1. Learn the priors for a whole state at once instead of parish by parish? It should reduce the
-   overconfidence, as each is then learned from far more blocks.
-2. Tie parishes to the state's total? It would limit the lean.
-3. Memory: over 0.5 MB per block is about 50 GB for Louisiana. Go parish by parish, or leave out
-   cells that are almost certainly empty?
+1. By default, priors are learned from everything the view reads, such as a state. That should reduce
+   the overconfidence. It is a choice, as above.
+2. Parishes are tied to the state, as everything read is. That may limit the lean.
+3. Memory: over 0.5 MB per block would be about 50 GB for Louisiana, so each round goes through it
+   parish by parish. No cells are left out for looking empty, which would be one more approximation.
 
 ## Steps
 
-1. Cell links in `Nested`, still Gaussian. Check: equal to brute force on small trees, and to today's
-   method for totals.
-2. `Conditional` and `CellSolver`. Check: against exact enumeration on tiny examples, then the
-   simulations above.
-3. `combine_levels="cells"`, and the Louisiana notebook again.
+1. Done: cell links in `Nested`, still Gaussian. They equal solving for everything at once on small
+   trees. On the real St. Bernard Parish, linking by age, Hispanic origin and race leaves totals as
+   they were, but the parish's non-Hispanic Black population, summed from blocks, is known to a
+   standard deviation of 6 instead of 130, and its voting-age population to 19 instead of 664. All of Louisiana takes about 2.5
+   minutes and 16 GB for 1,000 draws of block totals.
+2. Done: `combine_levels` takes the name of a measurement.
+3. Done: `Conditional`, and both solvers for ordinary groups. The exact one equals enumeration. The
+   approximate one was checked against it on about 700 random cases (`factors.md`). It treats the cells
+   of a block as related in what the measurements say, given each size; the prototype did not, which made single cells
+   up to 40% too certain when there were few of them with a sharp total.
+4. The approximate solver for `Nested` groups, fast enough for a state. Check: against step 3 on small trees,
+   then the simulations above.
+5. Learned priors: `p(s)` and `p(x | expected count)` from everything a view reads, and rates from the
+   area around. Then the option in views.
+6. The Louisiana notebook again.

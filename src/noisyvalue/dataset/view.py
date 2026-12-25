@@ -32,8 +32,11 @@ were separate ones.
 `combine_levels` adds the measurements of every larger area within the selection:
 the blocks of a tract add up to it, and so on.  Larger areas are measured about as
 precisely as single blocks or more so, which makes sums of many blocks far more
-precise.  Only the totals of areas are tied together, not for example their Hispanic
-populations; those still gain from knowing the total better.
+precise.  `combine_levels=True` ties areas together by their totals only, and other
+numbers just gain from knowing the total better.  The name of a measurement, such as
+"hispanic * cenrace", ties areas by each of its numbers, which makes sums of any of
+them precise.  It must be one of the reconciled measurements.  The more numbers it has,
+the longer this takes: work grows with their cube, and memory with their square.
 """
 
 import math
@@ -80,15 +83,9 @@ class View:
                 [product.measurement(name) for name in names], self.family)
         self._reconciled = {}     # geo key -> reconcile.Area
         self._left_out = []       # areas without any measurement
-        self._total = None        # the measurement that ties levels together
+        self._link = None         # the measurement that ties levels together
         if combine_levels:
-            whole = [m for m in getattr(self._reconciler, "measurements", ())
-                     if m.cells == 1 and np.all(self._reconciler.places[m.name] == 0)]
-            if not whole:
-                raise ValueError(
-                    "Levels are combined through the total of each area, so `combine_levels` "
-                    "needs a `reconcile` that includes the measurement of it")
-            self._total = whole[0]
+            self._link = self._linking(combine_levels)
 
         product.source.check_selection(self.plan.read_level, self.selection)
 
@@ -102,6 +99,27 @@ class View:
         # geo key -> (level, geo key) of that
         self.stand_ins = {}
         self._overlaps = 0
+
+    def _linking(self, combine_levels):
+        """The measurement whose numbers are to add up across levels."""
+        # Those that count everyone, so that the total adds up too
+        whole = [m for m in getattr(self._reconciler, "measurements", ())
+                 if np.all(self._reconciler.places[m.name] >= 0)]
+        if isinstance(combine_levels, str):
+            link = self.product.measurement(combine_levels)
+            if any(m.name == link.name for m in whole):
+                return link
+            raise ValueError(
+                f"Levels can only be combined through a measurement that `reconcile` includes "
+                f"and that leaves nobody out, and {link.name!r} is not one. Possible are: "
+                f"{', '.join(repr(m.name) for m in whole) or 'none'}")
+        for m in whole:
+            if m.cells == 1:
+                return m
+        raise ValueError(
+            "`combine_levels=True` ties areas by the total of each area, so it needs a "
+            "`reconcile` that includes the measurement of it. To tie them by the numbers of "
+            "another measurement, give its name")
 
     def __repr__(self):
         return (f"<View of {self.product.name} at {self.plan.level.name!r}: "
@@ -226,11 +244,11 @@ class View:
                 self._notes.append({"geo": geo, "measurement": finest.name, **note})
         # The areas have what is needed of these
         self._rows.clear()
-        if self._total is not None:
+        if self._link is not None:
             self._combine_levels()
 
     def _combine_levels(self):
-        """Tie the areas to all larger ones, through their totals."""
+        """Tie the areas to all larger ones, through the numbers of `_link`."""
         if self._left_out:
             raise ValueError(
                 f"Areas such as {self._left_out[0]!r} have no measurement, so the others do not "
@@ -247,18 +265,18 @@ class View:
                 if (level, geo) not in areas:
                     areas[level, geo] = self._reconciler.solve(own, evidence.get(geo, ()))
 
-        totals = {place: area.total(self._total) for place, area in areas.items()}
+        units = {place: area.unit(self._link) for place, area in areas.items()}
         number = {place: i for i, place in enumerate(
-            place for place, total in totals.items() if isinstance(total, Unit))}
-        extra = np.zeros(len(number))
+            place for place, unit in units.items() if isinstance(unit, Unit))}
+        extra = np.zeros((len(number), self._link.cells))
         parents = np.full(len(number), -1)
-        for place, total in totals.items():
+        for place, unit in units.items():
             around = next((p for p in source.containing(*place) if p in number), None)
             if place in number:
                 parents[number[place]] = -1 if around is None else number[around]
             elif around is not None:
-                extra[number[around]] += total
-        as_nested([totals[place] for place in number], parents, extra)
+                extra[number[around]] += unit
+        as_nested([units[place] for place in number], parents, extra)
 
     @staticmethod
     def _warn_size(total_cells):

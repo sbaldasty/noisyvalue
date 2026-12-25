@@ -31,9 +31,9 @@ import numpy as np
 from . import util
 from .core import NoisyFloat, NoisyInt, NoisyNumber, NoisyValue, is_int_like
 from .expressions import exact, linear_form
-from .factors import Flat, Linear, Prior, Range, learn_prior
+from .factors import Conditional, Flat, Linear, Prior, Range, learn_prior
 from .graph import Draw, Name, Operation, Unknown, walk
-from .groups import groups_of
+from .groups import Group, groups_of
 from .laws import Tabulated, Weights
 from .messages import Contradiction, belief, has_table
 from .operations import number
@@ -266,6 +266,72 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     pmf = learn_prior(likelihoods, low=low, high=high, bins=bins)
     for form in forms:
         plan.add_prior(form, pmf.values, pmf.weights)
+    plan.carry_out()
+
+
+def assume_shared_size(values, expected, sizes, counts):
+    """Assume that some counts grow together, in proportion to an unknown size.
+
+    An example is the people of each age and race in a city block: whoever
+    knows that there are many adults expects more children too.  Beforehand,
+    the block is of each of `sizes` with the given weights.  Given its size, the counts
+    are independent, and the mean of each is its `expected` value times the size.
+
+    Parameters
+    ----------
+    values : noisy whole numbers, with the same requirements as in `assume_prior`.
+        This becomes the prior of each.
+    expected : for each value, a positive number: its mean at size 1.
+    sizes : a pair of possible sizes, as positive numbers, and their weights.
+    counts : a function that takes a mean and returns the distribution of a count with
+        that mean, as a pair of consecutive integers and their weights.
+
+    With few sizes, and sums that nest, this is solved exactly by trying each.
+    Otherwise, sample with `approximate=True`.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import noisyvalue as nv
+    >>> from scipy.stats import poisson
+    >>> adults = nv.NoisyInt.observe(38, nv.DiscreteGaussian, scale=3)
+    >>> children = nv.NoisyInt.observe(9, nv.DiscreteGaussian, scale=20)    # hardly known
+    >>> k = np.arange(200)
+    >>> nv.assume_shared_size([adults, children], expected=[10, 10], sizes=([1, 2, 4], [1, 1, 1]),
+    ...                       counts=lambda mean: (k, poisson.pmf(k, mean)))
+    >>> round(float(nv.sample_noisy_values(children, n=20000, rng=0)[0].mean()))
+    37
+    """
+    values, expected = list(values), [float(e) for e in expected]
+    if not values:
+        raise ValueError("Requires at least one value")
+    if len(values) != len(expected):
+        raise ValueError(f"There are {len(values)} values but {len(expected)} expected counts")
+    for value in values:
+        util.require_instance(NoisyNumber, value)
+    try:
+        sizes, weights = (np.asarray(part, dtype=float) for part in sizes)
+    except (TypeError, ValueError):
+        raise TypeError("`sizes` is a pair of possible sizes and their weights") from None
+    if sizes.ndim != 1 or len(sizes) == 0 or sizes.shape != weights.shape:
+        raise ValueError("`sizes` needs one weight for each size")
+    if not (np.all(np.isfinite(sizes) & (sizes > 0)) and
+            all(math.isfinite(e) and e > 0 for e in expected)):
+        raise ValueError("Sizes and expected counts must be positive numbers")
+    _, weights = _prior_table((np.arange(len(sizes)), weights))
+
+    tables = {}     # expected count -> first value, and a row of probabilities for each size
+    for mean in set(expected):
+        rows = [_prior_table(counts(mean * size)) for size in sizes]
+        first = min(int(x[0]) for x, _ in rows)
+        table = np.zeros((len(rows), max(int(x[-1]) for x, _ in rows) - first + 1))
+        for row, (x, w) in zip(table, rows):
+            row[int(x[0]) - first:int(x[-1]) - first + 1] = w / w.sum()
+        tables[mean] = first, table
+
+    plan = _Plan()
+    plan.add_shared(_linear_forms([[(1, value)] for value in values]), weights,
+                    [tables[mean] for mean in expected])
     plan.carry_out()
 
 
@@ -512,11 +578,26 @@ class _Plan:
         an integer plus or minus one integer-valued unknown."""
         node, slope, offset = _prior_target(form)
         group = self._group_of(node)
-        if group.prior(node.name) is not None:
+        if group.has_prior(node.name):
             raise ValueError(_SECOND_PRIOR)
         # The form is slope * x + offset, and so x is slope * (form - offset)
         start, weights = _mapped(int(values[0]), weights, slope, -slope * offset)
         group.add(Prior(node.name, Tabulated, Weights(start, weights)))
+
+    def add_shared(self, forms, weights, tables):
+        """Plan for a new unknown from 0 up with the prior `weights`, on which the
+        priors of the values `forms` depend.  `tables` has for each a first value and
+        the probabilities from there on, in a row for each value of the unknown."""
+        shared = Unknown()
+        group = Group([shared], [Prior(shared.name, Tabulated, Weights(0, weights))])
+        self._groups[shared.name] = group
+        targets = [_prior_target(form) for form in forms]
+        if len({node.name for node, _, _ in targets}) < len(targets):
+            raise ValueError(_SECOND_PRIOR)
+        merged = self._merge([group, *(self._group_of(node) for node, _, _ in targets)])
+        for (node, slope, offset), (first, table) in zip(targets, tables):
+            first, turned = _mapped(first, table.T, slope, -slope * offset)
+            merged.add(Conditional(node.name, shared.name, first, turned.T))
 
     def carry_out(self):
         groups = list({id(g): g for g in self._groups.values()}.values())
@@ -563,16 +644,22 @@ class _Plan:
         if same not in groups[0].linears and len(groups) < len(terms):
             self._loops.add(same)
 
+        merged = self._merge(groups)
+        merged.add(Linear(terms, low, high))
+        if merged.linears[same].low > merged.linears[same].high:
+            raise ValueError(_CONTRADICTION)
+        self._keys[same] = key
+
+    def _merge(self, groups):
+        """Make one of some of the new groups."""
+        groups = list({id(g): g for g in groups}.values())
         # Into the largest, so that building up a big group stays cheap
         merged = max(groups, key=lambda g: g.size)
         for group in groups:
             if group is not merged:
                 merged.absorb(group)
                 self._groups.update(dict.fromkeys(group.nodes, merged))
-        merged.add(Linear(terms, low, high))
-        if merged.linears[same].low > merged.linears[same].high:
-            raise ValueError(_CONTRADICTION)
-        self._keys[same] = key
+        return merged
 
     def _group_of(self, node):
         """The new group of `node`, which starts as a copy of its current one."""
@@ -583,7 +670,7 @@ class _Plan:
 
     def _solve(self, group):
         try:
-            solve(group, approximate=True)
+            solve(group, group.askable, approximate=True)
         except NotImplementedError as error:
             closing = [terms for terms in group.linears if terms in self._loops]
             with _about(self._keys[closing[0]] if closing else _NO_KEY):
@@ -601,7 +688,7 @@ def learn(node, make_factor):
     group.add(make_factor(node.name))
     if group.only_law is None:
         try:
-            solve(group, approximate=True)
+            solve(group, group.askable, approximate=True)
         except Contradiction:
             raise ValueError(_CONTRADICTION) from None
     group.attach()
@@ -622,7 +709,7 @@ def _prior_target(form):
         raise NotImplementedError(
             "Cannot assume a prior for a value with continuous noise: only "
             "integer-valued noise is supported")
-    if node.group.prior(name) is not None:
+    if node.group.has_prior(name):
         raise ValueError(_SECOND_PRIOR)
     return node, int(slope), int(form.offset)
 

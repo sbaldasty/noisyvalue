@@ -51,7 +51,7 @@ def require_priors(roots, groups):
 
 def _undecided(group, name):
     """Whether a member has no prior, and limits that make a difference."""
-    if name in group.priors:
+    if name in group.priors or name in group.conditionals:
         return False
     low, high = group.range(name)
     for factor in group.measurements.get(name, ()):
@@ -76,5 +76,6 @@ def _refuse(examples):
         "limit, and the leans add up. Choose a prior for these values first:\n"
         "- assume_alike(values) learns one from all of them, for many values of one kind\n"
         "- assume_prior(value, prior) sets one\n"
+        "- assume_shared_size(values, ...) sets one for counts that grow together\n"
         "- assume_flat(*values) keeps flat priors, on purpose\n"
         "Or leave the limits out, for example with nonnegative=False.")

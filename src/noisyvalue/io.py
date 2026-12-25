@@ -10,7 +10,7 @@ import scipy.sparse
 from . import util
 from .contingency import NoisyContingencyTable
 from .core import NoisyFloat, NoisyInt, NoisyBool
-from .factors import Flat, Likelihood, Linear, Prior, Range, Suppressed
+from .factors import Conditional, Flat, Likelihood, Linear, Prior, Range, Suppressed
 from .graph import Constant, Draw, Node, Operation, Unknown, walk
 from .blocks import Block, Layout
 from .groups import Group, groups_of
@@ -23,7 +23,7 @@ from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 # Files of other versions are refused.  A file has the graph node by node, the
 # groups of unknowns with their factors, the large arrays that those refer to,
 # the layouts of groups that are blocks, and the container.
-VERSION = 18
+VERSION = 19
 
 
 class Serializer:
@@ -300,6 +300,21 @@ class PriorSerializer(FactorSerializer):
     @classmethod
     def from_dict(cls, d, built, tables):
         return Prior(built[d["unknown"]].name, *_law_from_dict(d, tables))
+
+
+class ConditionalSerializer(FactorSerializer):
+    tag = "conditional"
+    factor_type = Conditional
+
+    @classmethod
+    def to_dict(cls, factor, tables):
+        return {"unknown": factor.name, "given": factor.given, "first": factor.first,
+                "table": tables.add(factor.table)}
+
+    @classmethod
+    def from_dict(cls, d, built, tables):
+        return Conditional(built[d["unknown"]].name, built[d["given"]].name, d["first"],
+                           tables[d["table"]])
 
 
 class FlatSerializer(FactorSerializer):
@@ -600,7 +615,8 @@ def group_to_dict(group, tables, layouts):
     if isinstance(group, Nested):
         return {
             "units": [{**group_to_dict(unit.group, tables, layouts),
-                       "position": unit.position, "offset": number_to_json(unit.offset)}
+                       "positions": list(unit.positions),
+                       "offsets": [number_to_json(o) for o in unit.offsets]}
                       for unit in group.units],
             "parents": group.parents.tolist(),
             "extra": group.extra.tolist(),
@@ -622,7 +638,8 @@ def group_to_dict(group, tables, layouts):
 def group_from_dict(d, built, tables, layouts):
     if "units" in d:
         return Nested(
-            [Unit(group_from_dict(unit, built, tables, layouts), unit["position"], unit["offset"])
+            [Unit(group_from_dict(unit, built, tables, layouts),
+                  tuple(unit["positions"]), tuple(unit["offsets"]))
              for unit in d["units"]], d["parents"], d["extra"], d["base"])
     if "layout" in d:
         block = Block(layouts[d["layout"]], np.array(d["obs"]), np.array(d["totals"], dtype=float),

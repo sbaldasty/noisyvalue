@@ -353,6 +353,15 @@ keep.
   geoid. The sums are of the view's own unknowns, so several plans can be sampled
   together. `example/data_access/la_senate_districts.ipynb` does this for a state.
   Splitting one area between two is not supported.
+- **Combining levels.** `view(..., reconcile="all", combine_levels=...)` adds the
+  measurements of all larger areas within the selection, each used once (`nested.py`; a
+  `Source` says what contains what with `containing`, and which levels are read
+  completely with `whole_levels`). `True` ties areas by their totals. The name of a
+  reconciled measurement ties them by each of its numbers, so that sums of those over many
+  areas are precise too. In St. Bernard Parish, `"votingage * hispanic * cenrace"` takes the
+  standard deviation of the voting-age population, summed from blocks, from 664 to 19. Each view
+  is still independent of others: do not tie a view of blocks to one of block groups
+  with `assume_sums`, since they contain the same measurements.
 - **Many plans.** `view.draw(name, n=..., units=...)` draws the areas as one array
   (`draws.Draws`), and `max_deviation(plans)` judges each plan by the same draws. That is
   what makes a statement about all plans, such as the fraction out of balance, have a
@@ -391,14 +400,6 @@ Two deliberate behavioural differences:
   problems" stands there. `_CellKeys` computes keys for a
   whole measurement as an array specifically so a block of cells can become
   one array-backed node later without touching `View`.
-- **Linking more than totals across levels.** `view(..., reconcile="all",
-  combine_levels=True)` adds the measurements of all larger areas within the
-  selection, each used once, and ties areas together by their totals (`nested.py`;
-  a `Source` says what contains what with `containing`, and which levels are read
-  completely with `whole_levels`). Other numbers, such as the Hispanic population,
-  are not tied across levels, so sums of those over many areas stay wide. Each view
-  is still independent of others: do not tie a view of blocks to one of block groups
-  with `assume_sums`, since they contain the same measurements.
 - **Reconciliation with limits.** `view(..., reconcile="all")`, or a list of
   measurements, takes overlapping measurements together: the cells of the finest
   are the unknowns, and every number of the others is a noisy measurement of a sum

@@ -7,6 +7,8 @@ whether it can handle a group (`refusal`), and turns one into a `Solution`:
 - `GaussianSolver`: Gaussian unknowns tied by exact sums, by linear algebra
 - `TreeSolver`: whole numbers tied by sums that nest like a tree, by adding up
   tables of probabilities
+- `MixtureSolver`: the same, where priors depend on a few other unknowns, by
+  trying every value of those
 
 They are tried in that order, and the first that accepts is used.  All of them
 are exact, up to rounding and to the far tails that tables of probabilities
@@ -19,23 +21,29 @@ there is one more to try:
 
 - `ContinuousSolver`: treats whole numbers with discrete Gaussian noise as
   continuous, so that `GaussianSolver` can solve for them
-- `NestedSolver`: the same for areas within areas (`nested.py`), one at a time and
-  then all of them through their totals
+- `PropagationSolver`: priors that depend on other unknowns, by finding Gaussians to put in
+  their place
+- `NestedSolver`: as `ContinuousSolver` for areas within areas (`nested.py`), one at a time and
+  then all of them through their links
 
 To support more cases, add a solver to `SOLVERS` or `APPROXIMATE_SOLVERS`.
 """
 
 import functools
+import itertools
 import math
+import warnings
 from typing import NamedTuple
 
 import numpy as np
+import scipy.linalg
 import scipy.sparse
+import scipy.sparse.csgraph
 import scipy.special
 
 from .factors import Linear
 from .laws import DiscreteGaussian, Gaussian
-from .nested import Nested
+from .nested import KNOWN, Nested
 from .messages import Contradiction, Table, belief, has_table
 
 
@@ -43,6 +51,7 @@ class Solver:
     """A way to solve for some groups.  Never instantiated."""
 
     name = None
+    conditional = False     # whether it is for groups with `Conditional`s, or for others
 
     @classmethod
     def refusal(cls, group):
@@ -117,6 +126,10 @@ def _refusal(solver, group):
         return "it does not take " + (
             "areas tied together level by level" if solver is not NestedSolver else
             "values other than areas tied together level by level")
+    if bool(group.conditionals) != solver.conditional:
+        return "it " + (
+            "takes only values whose priors depend on another value" if solver.conditional else
+            "does not take priors that depend on another value")
     if group.layout is None:
         return solver.refusal(group)
     known = group.layout.refusals
@@ -408,9 +421,9 @@ class ContinuousSolver(GaussianSolver):
 
 class NestedSolver(Solver):
     """For `Nested` groups.  Each unit is solved by itself as `ContinuousSolver`
-    does, which gives an estimate of its total.  One pass up the tree combines that
+    does, which gives an estimate of its links.  One pass up the tree combines that
     with what the units inside say, and one pass down conditions each on the unit
-    around it.  The rest of a unit then follows its total.
+    around it.  The rest of a unit then follows its links.
     """
 
     name = "nested"
@@ -432,21 +445,24 @@ class NestedSolver(Solver):
         return NestedSolution(group, wanted)
 
 
+class _Readers(NamedTuple):
+    """How wanted members follow the links of the units they are in, for units
+    that are alike.  Member `rows[i, j]` of `wanted` is `load[j] @ links` of unit
+    `units[i]`, plus its shift and its residual."""
+    units: np.ndarray
+    rows: np.ndarray
+    load: np.ndarray
+
+
 class NestedSolution(Solution):
-    """`_shift + _load * total + residual` for each wanted member, where `total` is
-    that of its unit, and the residuals of each unit are independent of it."""
+    """`shift + load @ links + residual` for each wanted member, where `links` are
+    those of its unit, and the residuals of each unit are independent of them."""
 
     solver = "nested"
     approximation = ContinuousSolver.approximation
 
-    # Up to this many numbers, work out the covariance of the units' totals
-    # rather than draw all of them
-    _DENSE = 20_000_000
-
     def __init__(self, group, wanted):
         self._wanted = list(wanted)
-        n = len(group.units)
-        mean, variance = np.empty(n), np.empty(n)
         located = {}        # unit -> (indices into wanted, positions)
         for i, name in enumerate(self._wanted):
             number, position = group.locate(name)
@@ -454,34 +470,57 @@ class NestedSolution(Solution):
             rows.append(i)
             positions.append(position)
 
-        k = len(self._wanted)
-        self._unit = np.empty(k, dtype=np.int64)
-        self._shift, self._load = np.empty(k), np.empty(k)
+        self._shift = np.empty(len(self._wanted))
+        self._readers = []
         self._residuals = []    # (directions, rows of `wanted`, by unit) for alike units
+        mean = np.empty((len(group.units), group.links))
+        kind = np.empty(len(group.units), dtype=np.int64)
+        kinds, covariances = {}, []     # units whose links are measured alike
         alike = {}
         for number, unit in enumerate(group.units):
             rows, positions = located.get(number, ((), ()))
-            self._unit[list(rows)] = number
-            alike.setdefault((unit.group.layout, unit.position, tuple(positions)), []).append(
+            alike.setdefault((unit.group.layout, unit.positions, tuple(positions)), []).append(
                 (number, rows))
-        for (layout, link, positions), found in alike.items():
+        for (layout, links, positions), found in alike.items():
             for start in range(0, len(found), 5000):
                 numbers, rows = zip(*found[start:start + 5000])
                 units = [group.units[i] for i in numbers]
-                self._add_alike(layout, link, positions, units, np.array(numbers),
-                                np.array(rows, dtype=np.int64), mean, variance)
-        self._totals = _TreeTotals(group.tree, mean, variance, group.extra)
+                numbers, rows = np.array(numbers), np.array(rows, dtype=np.int64)
+                offsets = np.array([unit.offsets for unit in units], dtype=float)
+                if layout is None:
+                    self._add_single(links, units, offsets, numbers, rows,
+                                     mean, kind, kinds, covariances)
+                    continue
+                key = layout, links
+                if key not in kinds:
+                    kinds[key] = len(covariances)
+                    covariances.append(_link_covariance(layout, links))
+                kind[numbers] = kinds[key]
+                self._add_alike(layout, links, positions, units, offsets, numbers, rows,
+                                mean, covariances[kinds[key]])
+        if group.links == 1:
+            self._links = _TreeTotals(
+                group.tree, mean[:, 0], np.array(covariances)[kind, 0, 0], group.extra[:, 0])
+        else:
+            self._links = _TreeCells(group.tree, mean, kind, covariances, group.extra)
 
-    def _add_alike(self, layout, link, positions, units, numbers, rows, mean, variance):
+    def _add_single(self, links, units, offsets, numbers, rows, mean, kind, kinds, covariances):
+        """Units of a single unknown."""
+        free = np.array(links) != KNOWN
+        mean[numbers] = offsets
+        for number, unit in zip(numbers, units):
+            center, variance = _single(unit.group)
+            mean[number, free] += center
+            if (links, variance) not in kinds:
+                kinds[links, variance] = len(covariances)
+                covariances.append(np.diag(np.where(free, variance, 0.0)))
+            kind[number] = kinds[links, variance]
+        if rows.size:
+            self._shift[rows[:, 0]] = -offsets[:, free][:, 0]
+            self._readers.append(_Readers(numbers, rows, free[None].astype(float)))
+
+    def _add_alike(self, layout, links, positions, units, offsets, numbers, rows, mean, own):
         """Solve units that are measured alike and wanted alike, each by itself."""
-        offset = np.array([unit.offset for unit in units], dtype=float)
-        if layout is None:
-            alone = [_single(unit.group) for unit in units]
-            mean[numbers] = [m for m, _ in alone] + offset
-            variance[numbers] = [v for _, v in alone]
-            for column in rows.T:
-                self._shift[column], self._load[column] = -offset, 1
-            return
         system = _layout_system(layout)
         obs = np.stack([unit.group.obs for unit in units])
         centers = layout.centers_of(obs)
@@ -489,37 +528,33 @@ class NestedSolution(Solution):
         if system.dependent.shape[1]:
             for center, total in zip(centers, totals):
                 system.check(center, total)
-        members = [link, *positions]
+        links = np.array(links)
+        free = np.flatnonzero(links != KNOWN)
+        members = [*links[free].tolist(), *positions]
         # Of each of `members`, given the sums
         excess = totals - (system.sums @ centers.T).T
         means = centers[:, members] + excess @ system.gain(tuple(members))
-        covariance = system.covariance(members)
-        mean[numbers], variance[numbers] = means[:, 0] + offset, covariance[0, 0]
+        mean[numbers] = offsets
+        mean[np.ix_(numbers, free)] += means[:, :len(free)]
         if not positions:
             return
-        load = covariance[0, 1:] / covariance[0, 0]
-        for column, m, l in zip(rows.T, means.T[1:], load):
-            self._load[column] = l
-            self._shift[column] = m - l * mean[numbers]
-        left = covariance[1:, 1:] - np.outer(load, load) * covariance[0, 0]
+        joint = system.covariance(members)
+        across, left = joint[len(free):, :len(free)], joint[len(free):, len(free):]
+        load = np.zeros((len(positions), len(links)))
+        load[:, free] = across @ _inverse(own[np.ix_(free, free)])
+        left = left - load[:, free] @ across.T
+        for j, position in enumerate(positions):    # a link follows itself exactly
+            if position in links:
+                load[j] = links == position
+                left[j] = left[:, j] = 0
+        self._shift[rows] = means[:, len(free):] - mean[numbers] @ load.T
+        self._readers.append(_Readers(numbers, rows, load))
         directions = _directions(left, system.variance.max())
         if directions.shape[1]:
             self._residuals.append((directions, rows))
 
     def draw(self, rng, n):
-        units, at = np.unique(self._unit, return_inverse=True)
-        if len(units) * self._totals.size <= self._DENSE and len(units) <= 1000:
-            mean, covariance = self._totals.moments(units)
-            directions = _directions(covariance, np.diag(covariance).max())
-            totals = mean[:, None] + directions @ rng.standard_normal((directions.shape[1], n))
-        else:
-            totals = np.empty((len(units), n))
-            step = max(1, self._DENSE // self._totals.size)
-            for start in range(0, n, step):
-                some = min(step, n - start)
-                totals[:, start:start + some] = self._totals.draw(rng, some)[units]
-        x = totals[at]
-        x *= self._load[:, None]
+        x = self._links.draw(rng, n, self._readers, len(self._wanted))
         x += self._shift[:, None]
         for directions, rows in self._residuals:
             for some in np.array_split(rows, max(1, rows.size * n // _AT_ONCE)):
@@ -528,13 +563,11 @@ class NestedSolution(Solution):
 
     def _joint(self):
         """The mean and covariance of the wanted members."""
-        units, at = np.unique(self._unit, return_inverse=True)
-        mean, covariance = self._totals.moments(units)
-        joint = covariance[np.ix_(at, at)] * np.outer(self._load, self._load)
+        mean, joint = self._links.moments(self._readers, len(self._wanted))
         for directions, rows in self._residuals:
             for row in rows:
                 joint[np.ix_(row, row)] += directions @ directions.T
-        return self._shift + self._load * mean[at], joint
+        return self._shift + mean, joint
 
     @property
     def moments(self):
@@ -555,13 +588,20 @@ class NestedSolution(Solution):
         return dict(zip(self._wanted, mean[:, None] + directions @ scipy.special.ndtri(u)))
 
 
+@functools.lru_cache(maxsize=256)
+def _link_covariance(layout, links):
+    """The covariance of the links of a block, from its own measurements."""
+    links = np.array(links)
+    free = np.flatnonzero(links != KNOWN)
+    covariance = np.zeros((len(links), len(links)))
+    covariance[np.ix_(free, free)] = _layout_system(layout).covariance(links[free])
+    return covariance
+
+
 def _single(group):
     """The mean and variance of a lone unknown with Gaussian measurements."""
     (name,) = group.nodes
-    laws = group.laws(name)
-    weights = [1 / factor.params.scale ** 2 for factor in laws]
-    variance = 1 / sum(weights)
-    return variance * sum(w * f.center for w, f in zip(weights, laws)), variance
+    return _single_member(group, name)
 
 
 def _directions(covariance, scale):
@@ -572,8 +612,29 @@ def _directions(covariance, scale):
     return vectors[:, free] * np.sqrt(values[free])
 
 
+def _inverse(covariance):
+    """The inverse of a covariance, or where some directions do not vary, the
+    pseudoinverse, which leaves those out."""
+    result = np.zeros_like(covariance)
+    free = np.flatnonzero(np.diag(covariance) > 0)
+    spread = np.sqrt(np.diag(covariance)[free])
+    scaled = covariance[np.ix_(free, free)] / spread / spread[:, None]
+    try:
+        singular = np.diag(np.linalg.cholesky(scaled)).min(initial=1) < 1e-4
+    except np.linalg.LinAlgError:
+        singular = True
+    if singular:
+        values, vectors = np.linalg.eigh(scaled)
+        varies = values > 1e-10 * max(1, len(values))
+        inverse = vectors[:, varies] / values[varies] @ vectors[:, varies].T
+    else:
+        inverse = np.linalg.inv(scaled)
+    result[np.ix_(free, free)] = (inverse + inverse.T) / 2 / spread / spread[:, None]
+    return result
+
+
 class _TreeTotals:
-    """The totals of the units of a `nested.Tree`: given an independent estimate of
+    """The totals of the units of a `nested.Tree`, for units with a single link: given an independent estimate of
     each with its variance, that each is the sum of those inside it and `extra`.
 
     For a unit, `s` and `mu` are the variance and mean of its total as far as it and
@@ -596,7 +657,42 @@ class _TreeTotals:
                 np.add.at(self.inside_s, above, self.s[units])
                 np.add.at(self.inside_mu, above, self.mu[units])
 
-    def draw(self, rng, n):
+    # Up to this many numbers, work out the covariance of the units' totals
+    # rather than draw all of them
+    _DENSE = 20_000_000
+
+    def draw(self, rng, n, readers, size):
+        """`n` joint draws of what `readers` make of the totals, `size` rows."""
+        x = np.empty((size, n))
+        if not readers:
+            return x
+        units = np.unique(np.concatenate([r.units for r in readers]))
+        if len(units) * self.size <= self._DENSE and len(units) <= 1000:
+            mean, covariance = self._moments(units)
+            directions = _directions(covariance, np.diag(covariance).max())
+            totals = mean[:, None] + directions @ rng.standard_normal((directions.shape[1], n))
+        else:
+            totals = np.empty((len(units), n))
+            step = max(1, self._DENSE // self.size)
+            for start in range(0, n, step):
+                some = min(step, n - start)
+                totals[:, start:start + some] = self._draw_all(rng, some)[units]
+        for r in readers:
+            at = np.searchsorted(units, r.units)
+            for column, load in zip(r.rows.T, r.load[:, 0]):
+                x[column] = load * totals[at]
+        return x
+
+    def moments(self, readers, size):
+        """The mean and covariance of what `readers` make of the totals."""
+        unit, load = np.empty(size, dtype=np.int64), np.empty(size)
+        for r in readers:
+            unit[r.rows], load[r.rows] = r.units[:, None], r.load[:, 0]
+        units, at = np.unique(unit, return_inverse=True)
+        mean, covariance = self._moments(units)
+        return load * mean[at], covariance[np.ix_(at, at)] * np.outer(load, load)
+
+    def _draw_all(self, rng, n):
         """`n` joint draws of every total, one row for each."""
         tree = self.tree
         x = self.mu[:, None] + np.sqrt(self.s)[:, None] * rng.standard_normal((self.size, n))
@@ -619,7 +715,7 @@ class _TreeTotals:
             x[units] += self.s[units] / self.inside_s[above] * (x[above] - self.inside_mu[above])
         return x
 
-    def moments(self, units):
+    def _moments(self, units):
         """The mean and covariance of the totals of some units.
 
         `g[u, j]` is how much total `j` goes up with that of `u`, as far as the units
@@ -643,6 +739,235 @@ class _TreeTotals:
         top = g[tree.root]
         covariance += s[tree.root] * np.outer(top, top)
         return self.means()[units], covariance
+
+
+class _Kind(NamedTuple):
+    """What units have in common that are measured alike all the way down.
+    `covariance` is that of their links as far as they and the units inside tell.
+    For units that contain others, `gain` is by how much their own estimate
+    being higher than the sum inside raises the links, and `inside` and `inverse` are
+    the covariance of the sum of the links inside, and its inverse."""
+    covariance: np.ndarray
+    gain: np.ndarray = None
+    inside: np.ndarray = None
+    inverse: np.ndarray = None
+
+
+class _TreeCells:
+    """As `_TreeTotals`, for units with several links.
+
+    Variances are now matrices.  They do not depend on what was observed, so units
+    share them if they are measured alike, and contain equally many units of each
+    kind (`_Kind`).
+    """
+
+    def __init__(self, tree, mean, own, covariances, extra):
+        self.tree, self._extra = tree, extra
+        self.mu, self.inside_mu = mean.copy(), extra.copy()
+        self.kind = np.empty(tree.size, dtype=np.int64)
+        self.kinds, numbers = [], {}
+        self._spreads = {}      # kinds of units and how many -> directions of their sum
+        self._inverses = {}     # the same -> inverse of the covariance of their sum
+        self.children = [()] * tree.size
+        order = np.argsort(tree.parents, kind="stable")
+        order = order[tree.parents[order] >= 0]
+        above, starts = np.unique(tree.parents[order], return_index=True)
+        for unit, children in zip(above, np.split(order, starts[1:])):
+            self.children[unit] = children
+        for units in (*reversed(tree.levels), np.array([tree.root])):
+            for unit in units:
+                inside = self._count(self.children[unit])
+                key = int(own[unit]), inside
+                if key not in numbers:
+                    numbers[key] = len(self.kinds)
+                    self.kinds.append(self._combine(covariances[own[unit]], inside))
+                self.kind[unit] = numbers[key]
+                if inside:
+                    kind = self.kinds[numbers[key]]
+                    self.inside_mu[unit] += self.mu[self.children[unit]].sum(0)
+                    excess = self.mu[unit] - self.inside_mu[unit]
+                    self.mu[unit] = self.inside_mu[unit] + kind.gain @ excess
+
+    def _count(self, units):
+        """How many there are of each kind of unit."""
+        kinds, counts = np.unique(self.kind[list(units)], return_counts=True)
+        return tuple(zip(kinds.tolist(), counts.tolist()))
+
+    def _covariance_of(self, counts):
+        return sum(count * self.kinds[kind].covariance for kind, count in counts)
+
+    def _combine(self, own, inside):
+        if not inside:
+            return _Kind(own)
+        total = self._covariance_of(inside)
+        gain = total @ _inverse(total + own)
+        covariance = total - gain @ total
+        return _Kind((covariance + covariance.T) / 2, gain, total, _inverse(total))
+
+    def _directions(self, counts):
+        if counts not in self._spreads:
+            if len(self._spreads) >= 64:
+                self._spreads.clear()
+            covariance = self._covariance_of(counts)
+            try:        # this is much quicker, but needs every direction to vary
+                directions = np.linalg.cholesky(covariance)
+            except np.linalg.LinAlgError:
+                directions = _directions(covariance, np.diag(covariance).max(initial=0))
+            self._spreads[counts] = directions
+        return self._spreads[counts]
+
+    def _noise(self, rng, counts, *shape):
+        """Draws of what the sum of some units is off by from its mean."""
+        directions = self._directions(counts)
+        return directions @ rng.standard_normal((*shape[:-1], directions.shape[1], shape[-1]))
+
+    def draw(self, rng, n, readers, size):
+        """`n` joint draws of what `readers` make of the links, `size` rows.
+
+        This goes down the tree.  Given the links of a unit, those of each unit in it
+        are drawn if they or anything inside are read, and otherwise all at once.
+        Units that contain no others are usually many, and little is read of each, so
+        only their sum is drawn and then directly what is read (`_draw_last`).
+        """
+        x = np.empty((size, n))
+        reads = {unit: (rows, r.load) for r in readers for unit, rows in zip(r.units, r.rows)}
+        needed = np.zeros(self.tree.size, dtype=bool)
+        needed[list(reads)] = True
+        for units in reversed(self.tree.levels):
+            needed[self.tree.parents[units[needed[units]]]] = True
+        last = np.ones(self.tree.size, dtype=bool)
+        last[self.tree.inner] = False
+        width = self.mu.shape[1]
+
+        root = self.tree.root
+        todo = [(root, self.mu[root, :, None]
+                 + self._noise(rng, ((int(self.kind[root]), 1),), n))]
+        while todo:     # depth first, so that few draws are kept at a time
+            unit, links = todo.pop()
+            if unit in reads:
+                rows, load = reads[unit]
+                x[rows] = load @ links
+            children = np.asarray(self.children[unit], dtype=np.int64)
+            if not needed[children].any():
+                continue
+            single = needed[children]       # which to draw by themselves
+            ends = children[last[children]]
+            read = [u for u in ends if u in reads]
+            together = read and sum(len(reads[u][0]) for u in read) <= 2 * width
+            if together:
+                if len(ends) == len(children):
+                    self._draw_last(rng, x, links - self._extra[unit, :, None], ends, read, reads)
+                    continue
+                single = single & ~last[children]
+
+            # Independent at first, and then what they are off by is spread
+            kind = self.kinds[self.kind[unit]]
+            excess = links - self.inside_mu[unit, :, None]
+            others = children[~single]
+            if together:
+                others = others[~last[others]]
+                counts = self._count(ends)
+                sum_of_ends = self._noise(rng, counts, n)
+                excess -= sum_of_ends
+            if len(others):
+                excess -= self._noise(rng, self._count(others), n)
+            parts = []
+            for number in np.unique(self.kind[children[single]]):
+                units = children[single & (self.kind[children] == number)]
+                for some in np.array_split(units, max(1, len(units) * width * n // _AT_ONCE)):
+                    noise = self._noise(rng, ((int(number), 1),), len(some), n)
+                    excess -= noise.sum(0)
+                    parts.append((number, some, noise))
+            pull = kind.inverse @ excess
+            for number, some, noise in parts:
+                noise += self.kinds[number].covariance @ pull
+                noise += self.mu[some, :, None]
+                todo.extend(zip(some, noise))
+            if together:
+                sum_of_ends += self._covariance_of(counts) @ pull
+                sum_of_ends += self.mu[ends].sum(0)[:, None]
+                self._draw_last(rng, x, sum_of_ends, ends, read, reads)
+        return x
+
+    def _draw_last(self, rng, x, total, ends, read, reads):
+        """Fill in what is `read` of units that contain no others, given draws of
+        the `total` of the links of all `ends`."""
+        counts = self._count(ends)
+        if counts not in self._inverses:
+            if len(self._inverses) >= 64:
+                self._inverses.clear()
+            self._inverses[counts] = _inverse(self._covariance_of(counts))
+        inverse = self._inverses[counts]
+        rows = np.concatenate([reads[u][0] for u in read])
+        reach = np.empty((len(rows), len(total)))   # covariance of what is read with `total`
+        covariance = np.zeros((len(rows), len(rows)))
+        mean = np.empty(len(rows))
+        start = 0
+        for unit in read:
+            load = reads[unit][1]
+            some = slice(start, start + len(load))
+            reach[some] = load @ self.kinds[self.kind[unit]].covariance
+            covariance[some, some] = reach[some] @ load.T
+            mean[some] = load @ self.mu[unit]
+            start += len(load)
+        scale = np.diag(covariance).max()
+        gain = reach @ inverse
+        covariance -= gain @ reach.T
+        directions = _directions(covariance, scale)
+        x[rows] = (mean - gain @ self.mu[ends].sum(0))[:, None] + gain @ total
+        x[rows] += directions @ rng.standard_normal((directions.shape[1], total.shape[1]))
+
+    def means(self):
+        x = self.mu.copy()
+        for units in (np.array([self.tree.root]), *self.tree.levels):
+            for unit in units:
+                children = self.children[unit]
+                if len(children):
+                    pull = self.kinds[self.kind[unit]].inverse @ (x[unit] - self.inside_mu[unit])
+                    for child in children:
+                        x[child] += self.kinds[self.kind[child]].covariance @ pull
+        return x
+
+    def moments(self, readers, size):
+        """The mean and covariance of what `readers` make of the links.  This is
+        `_TreeTotals._moments` with matrices for variances."""
+        means = self.means()
+        mean, covariance = np.empty(size), np.zeros((size, size))
+        reach = {}      # unit -> (rows, how much each goes up with each link)
+        for r in readers:
+            for unit, rows in zip(r.units, r.rows):
+                mean[rows] = r.load @ means[unit]
+                reach[unit] = rows, r.load.T
+        for units in reversed(self.tree.levels):
+            above = {}
+            for unit in units:
+                if unit in reach:
+                    above.setdefault(self.tree.parents[unit], []).append(unit)
+            for parent, children in above.items():
+                ups = []
+                for child in children:
+                    rows, g = reach.pop(child)
+                    ups.append((rows, self.kinds[self.kind[child]].covariance @ g))
+                    covariance[np.ix_(rows, rows)] += g.T @ ups[-1][1]
+                rows = np.unique(np.concatenate([r for r, _ in ups]))
+                up = np.zeros((self.mu.shape[1], len(rows)))
+                for some, part in ups:
+                    up[:, np.searchsorted(rows, some)] += part
+                pulled = self.kinds[self.kind[parent]].inverse @ up
+                covariance[np.ix_(rows, rows)] -= up.T @ pulled
+                if parent in reach:
+                    some, g = reach[parent]
+                    every = np.union1d(rows, some)
+                    joined = np.zeros((len(pulled), len(every)))
+                    joined[:, np.searchsorted(every, rows)] = pulled
+                    joined[:, np.searchsorted(every, some)] += g
+                    rows, pulled = every, joined
+                reach[parent] = rows, pulled
+        if reach:
+            rows, g = reach[self.tree.root]
+            covariance[np.ix_(rows, rows)] += (
+                g.T @ self.kinds[self.kind[self.tree.root]].covariance @ g)
+        return mean, covariance
 
 
 # ── tables along a tree ──────────────────────────────────────────────────────
@@ -674,12 +999,21 @@ class TreeSolver(Solver):
     @classmethod
     def solve(cls, group, wanted):
         group = group.expanded()
+        beliefs = {name: belief(group, name) for name in group.nodes}
+        return cls.fold(beliefs, group.linears.values(), wanted)
+
+    @staticmethod
+    def fold(beliefs, linears, wanted):
+        """Solve for whole numbers with `beliefs`, a `Table` for each by name, that the
+        sums `linears` tie into one tree.  In the result, `belief.log_mass` tells how
+        probable the sums are."""
         root = min(wanted, key=str)
         wanted = set(wanted)
+        beliefs = dict(beliefs)
 
         # Top-down: each sum with the member it was reached from
-        linears_at = {name: [] for name in group.nodes}
-        for linear in group.linears.values():
+        linears_at = {name: [] for name in beliefs}
+        for linear in linears:
             for name in linear.terms:
                 linears_at[name].append(linear)
         reached = []
@@ -694,7 +1028,6 @@ class TreeSolver(Solver):
                 frontier.extend((child, linear) for child in children)
 
         # Bottom-up: fold each sum into the member it was reached from
-        beliefs = {name: belief(group, name) for name in group.nodes}
         steps = []
         for linear, parent, children in reversed(reached):
             parts = [_signed(beliefs[c], linear.terms[c]) for c in children]
@@ -715,6 +1048,8 @@ class TreeSolver(Solver):
             try:
                 beliefs[parent] = _tilted(beliefs[parent], slope * sign).given_sum(
                     sign, total.message, linear.low, linear.high)
+                # which multiplied every probability by the same number
+                beliefs[parent].log_mass -= slope * linear.low if slope else 0
             except Contradiction as error:
                 error.factor = linear
                 raise
@@ -831,8 +1166,462 @@ class TreeSolution(Solution):
         return {name: np.asarray(v, dtype=float) + 0.0 for name, v in values.items()}
 
 
+# ── priors that depend on another unknown ────────────────────────────────────
+
+def _conditions(group):
+    """The unknowns that priors in a group depend on, in order of appearance."""
+    return list(dict.fromkeys(factor.given for factor in group.conditionals.values()))
+
+
+def _conditional_refusal(group):
+    """Why no solver here can handle the conditional priors of a group, or None."""
+    given = set(_conditions(group))
+    if given & set(group.conditionals):
+        return "it takes no priors that depend on a value whose own prior depends on another"
+    if any(name in given for linear in group.linears.values() for name in linear.terms):
+        return "it takes no sums that include a value that priors depend on"
+    for name in given:
+        laws = group.laws(name)
+        if not laws or not all(map(has_table, laws)):
+            return "it needs a prior on whole numbers for each value that priors depend on"
+    return None
+
+
+class MixtureSolver(Solver):
+    """Whole numbers as for `TreeSolver`, some with priors that depend on others.
+
+    For any one value of what they depend on, they are ordinary priors, and
+    `TreeSolver` applies.  So this solves once for each possible value, or
+    combination of values.  The posterior is a mixture of the results, in which each
+    counts for as much as it makes what was observed probable.
+    """
+
+    name = "mixture"
+    conditional = True
+
+    # The most combinations to try
+    MOST = 1000
+
+    @classmethod
+    def refusal(cls, group):
+        reason = _conditional_refusal(group)
+        if reason is not None:
+            return reason
+        given = _conditions(group)
+        laws = sorted({factor.law.__name__ for name in group.nodes
+                       for factor in group.laws(name) if not has_table(factor)})
+        if laws:
+            return f"it takes integer-valued noise only, not {', '.join(laws)}"
+        others = [name for name in group.nodes if name not in given]
+        trees = _tied(others, group.linears.values())
+        if sum(len(terms) - 1 for terms in group.linears) != len(others) - len(trees):
+            return "it takes only sums that nest like a tree"
+        combinations = math.prod(
+            min(len(factor.table) for factor in group.conditionals.values()
+                if factor.given == name) for name in given)
+        if combinations > cls.MOST:
+            return (f"there are {combinations:,} combinations of the values that priors "
+                    f"depend on, and it tries at most {cls.MOST:,}")
+        return None
+
+    @classmethod
+    def solve(cls, group, wanted):
+        given = _conditions(group)
+        possible = []
+        for name in given:
+            rows = min(len(factor.table) for factor in group.conditionals.values()
+                       if factor.given == name)
+            table = belief(group, name, 0, rows - 1)
+            possible.append([(table.start + i, math.log(w))
+                             for i, w in enumerate(table.weights) if w > 0])
+
+        # What does not depend on the choice.  The limits are the same for every
+        # choice, so that the masses can be compared
+        beliefs = {}
+        for name in group.nodes:
+            factor = group.conditionals.get(name)
+            if name not in given:
+                beliefs[name] = belief(group, name) if factor is None else belief(
+                    group, name, factor.first, factor.last)
+        trees = []
+        for names in _tied(beliefs, group.linears.values()):
+            linears = [linear for linear in group.linears.values()
+                       if next(iter(linear.terms)) in names]
+            depends = {group.conditionals[name].given for name in names
+                       if name in group.conditionals}
+            trees.append((names, linears, [name in depends for name in given],
+                          [name for name in wanted if name in names]))
+
+        solved = {}     # trees that do not depend on all of the choice recur
+        parts, masses = [], []
+        for choice in itertools.product(*possible):
+            values = dict(zip(given, (value for value, _ in choice)))
+            mass, solutions = sum(weight for _, weight in choice), []
+            for i, (names, linears, depends, some) in enumerate(trees):
+                key = i, tuple(value if d else None for value, d in zip(values.values(), depends))
+                if key not in solved:
+                    solved[key] = cls._solve_tree(group, beliefs, names, linears, some, values)
+                if solved[key] is None:
+                    break
+                mass += solved[key].belief.log_mass
+                if some:
+                    solutions.append(solved[key])
+            else:
+                parts.append(({name: values[name] for name in wanted if name in values},
+                              solutions))
+                masses.append(mass)
+        if not parts:
+            raise Contradiction
+        weights = np.exp(np.array(masses) - max(masses))
+        keep = np.flatnonzero(weights > 1e-15)
+        return MixtureSolution(wanted, weights[keep] / weights[keep].sum(),
+                               [parts[i] for i in keep])
+
+    @staticmethod
+    def _solve_tree(group, beliefs, names, linears, wanted, values):
+        """The `TreeSolution` for some values of what priors depend on, or None if
+        nothing is possible."""
+        try:
+            tables = {}
+            for name in names:
+                tables[name] = beliefs[name]
+                factor = group.conditionals.get(name)
+                if factor is not None:
+                    row = Table(factor.first, factor.table[values[factor.given]])
+                    tables[name] = row if tables[name] is None else tables[name].times(row)
+            return TreeSolver.fold(tables, linears, wanted or [names[0]])
+        except Contradiction:
+            return None
+
+
+def _tied(names, linears):
+    """Lists of the names that sums tie together, each on its own if none does."""
+    number = {name: i for i, name in enumerate(names)}
+    pairs = [(number[a], number[b]) for linear in linears
+             for a, b in itertools.pairwise(linear.terms)]
+    rows, columns = zip(*pairs) if pairs else ((), ())
+    links = scipy.sparse.csr_array(
+        (np.ones(len(pairs)), (rows, columns)), shape=(len(number), len(number)))
+    count, part = scipy.sparse.csgraph.connected_components(links, directed=False)
+    result = [[] for _ in range(count)]
+    for name, i in zip(number, part):
+        result[i].append(name)
+    return result
+
+
+class MixtureSolution(Solution):
+    """One of several solutions, each with a probability.  A part is a pair: values by
+    name that are certain in it, and independent `Solution`s for the rest."""
+
+    solver = "mixture"
+
+    def __init__(self, wanted, weights, parts):
+        self._wanted, self._weights, self._parts = list(wanted), weights, parts
+        self.dims = 1 + max(sum(s.dims for s in solutions) for _, solutions in parts)
+
+    @property
+    def moments(self):
+        (name,) = self._wanted
+        each = np.array([(certain[name], 0.0) if name in certain else solutions[0].moments
+                         for certain, solutions in self._parts])
+        mean = self._weights @ each[:, 0]
+        return float(mean), float(self._weights @ (each[:, 1] + (each[:, 0] - mean) ** 2))
+
+    def draw(self, rng, n):
+        return self.transform(rng.random((self.dims, n)))
+
+    def transform(self, u):
+        ends = np.cumsum(self._weights)
+        which = np.minimum(np.searchsorted(ends / ends[-1], u[0], side="right"), len(ends) - 1)
+        result = {name: np.empty(u.shape[1]) for name in self._wanted}
+        for number, (certain, solutions) in enumerate(self._parts):
+            some = np.flatnonzero(which == number)
+            if not len(some):
+                continue
+            for name, value in certain.items():
+                result[name][some] = value
+            first = 1
+            for solution in solutions:
+                values = solution.transform(u[first:first + solution.dims, some])
+                first += solution.dims
+                for name, x in values.items():
+                    result[name][some] = x
+        return result
+
+
+class PropagationSolver(Solver):
+    """Counts with discrete Gaussian noise and sums that may overlap, whose priors
+    depend on other unknowns.
+
+    This is expectation propagation, at two levels.  Each set of unknowns whose priors
+    depend on the same one gets a Gaussian in place of those priors.  It is chosen such
+    that the set has the same means and covariances as with the real priors, if
+    everything else is taken as it is, which includes the Gaussians of other sets.
+    So this is repeated until nothing changes.  To find those moments, every value of
+    what the priors depend on is tried, and for each one the same is done
+    with a Gaussian for each single prior.
+    """
+
+    name = "propagation"
+    conditional = True
+    approximation = ("puts a Gaussian in the place of each prior, so that draws are not whole "
+                     "numbers and can go past their limits")
+
+    ROUNDS = 300
+    TOLERANCE = 1e-5    # change of a mean, in standard deviations
+    STEP = 0.6          # how far to go towards each new Gaussian
+
+    # The fewest counts to take with an exact sum.  With 4 or fewer, one in ten random
+    # cases came out nearly certain when they were not: once less than a step
+    # is left between whole numbers, each count confirms the others.  From 5 up, and
+    # for sums with noise, standard deviations were mostly right to within 15%.
+    FEWEST = 5
+
+    @classmethod
+    def refusal(cls, group):
+        reason = _conditional_refusal(group)
+        if reason is not None:
+            return reason
+        given = _conditions(group)
+        for name in group.nodes:
+            if name in given:
+                continue
+            if name not in group.conditionals and (
+                    name in group.ranges or group.prior(name) is not None):
+                return "it takes limits and other priors only for values that share one"
+            laws = group.laws(name)
+            if not laws or any(factor.law is not DiscreteGaussian for factor in laws):
+                return "it needs a measurement with discrete Gaussian noise of each value"
+            if any(f.params.scale < ContinuousSolver.SMALLEST_SCALE for f in laws):
+                return ("it takes whole numbers only if everything measured about each has a "
+                        f"combined noise scale of at least {ContinuousSolver.SMALLEST_SCALE}")
+        if any(linear.low != linear.high for linear in group.linears.values()):
+            return "it takes sums that are known exactly, not within a range"
+        if any(len(linear.terms) < cls.FEWEST and all(
+                name in group.conditionals for name in linear.terms)
+               for linear in group.linears.values()):
+            return (f"it takes an exact sum only of {cls.FEWEST} or more values with such "
+                    "priors, as it would be far too certain about fewer")
+        return None
+
+    @classmethod
+    def solve(cls, group, wanted):
+        given = _conditions(group)
+        if set(given) & set(wanted):
+            raise NotImplementedError(
+                "The propagation solver cannot give the values that priors depend on")
+        names = [name for name in group.nodes if name not in given]
+        row_of = {name: i for i, name in enumerate(names)}
+        measured = [_single_member(group, name) for name in names]
+        mean = np.array([m for m, _ in measured])
+        precision = 1 / np.array([v for _, v in measured])
+        sums = np.zeros((len(group.linears), len(names)))
+        for row, linear in zip(sums, group.linears.values()):
+            for name, sign in linear.terms.items():
+                row[row_of[name]] = sign
+        totals = np.array([linear.low for linear in group.linears.values()], dtype=float)
+        sets = [_PriorSet(group, name, row_of) for name in given]
+        mean, covariance = _given_sums(np.diag(1 / precision), mean, sums, totals)
+        mean, covariance = cls._propagate(mean, covariance, sets)
+        some = [row_of[name] for name in wanted]
+        return JointSolution(wanted, mean[some], covariance[np.ix_(some, some)])
+
+    @classmethod
+    def _propagate(cls, measured, spread, sets):
+        """The mean and covariance, from those that the measurements and sums give."""
+        mean, covariance = measured, spread
+        precision, weighted = np.zeros_like(spread), np.zeros_like(measured)
+        for _ in range(cls.ROUNDS):
+            new_precision, new_weighted = precision.copy(), weighted.copy()
+            for one in sets:
+                at = np.ix_(one.members, one.members)
+                new_precision[at], new_weighted[one.members] = one.fitting(
+                    mean[one.members], covariance[at], precision[at], weighted[one.members])
+            step = 1 if len(sets) == 1 else cls.STEP
+            while True:     # a shorter step if this one leaves no distribution
+                try:
+                    p = precision + step * (new_precision - precision)
+                    w = weighted + step * (new_weighted - weighted)
+                    found = _times_gaussian(measured, spread, p, w)
+                    break
+                except np.linalg.LinAlgError:
+                    step /= 2
+            before = mean
+            (mean, covariance), precision, weighted = found, p, w
+            sd = np.sqrt(np.maximum(np.diag(covariance), _LEAST))
+            if np.max(abs(mean - before) / sd, initial=0) < cls.TOLERANCE:
+                return mean, covariance
+        warnings.warn(
+            f"the propagation solver did not settle in {cls.ROUNDS} rounds, so its results may "
+            "be less accurate", stacklevel=2)
+        return mean, covariance
+
+
+# Variances are taken to be at least this, as those of whole numbers can be 0
+_LEAST = 1e-6
+
+
+def _times_gaussian(mean, covariance, precision, weighted):
+    """The mean and covariance of a Gaussian after multiplying its density by
+    `exp(weighted @ x - x @ precision @ x / 2)`.  It may be fixed in some directions.
+    Raises `LinAlgError` if the product is no distribution."""
+    root = _directions(covariance, np.diag(covariance).max())
+    inner = np.linalg.cholesky(np.eye(root.shape[1]) + root.T @ precision @ root)
+    half = scipy.linalg.solve_triangular(inner, root.T, lower=True)
+    result = half.T @ half
+    return mean + result @ (weighted - precision @ mean), result
+
+
+class _PriorSet:
+    """Unknowns whose priors depend on the same one."""
+
+    SWEEPS = 50
+
+    def __init__(self, group, given, row_of):
+        factors = [f for f in group.conditionals.values() if f.given == given]
+        self.members = np.array([row_of[f.name] for f in factors])
+        rows = min(len(f.table) for f in factors)
+        table = belief(group, given, 0, rows - 1)
+        some = table.start + np.flatnonzero(table.weights)
+        self.log_weights = np.log(table.weights[some - table.start])
+        self.tables = []    # for each member, its possible values and their probabilities
+        for f in factors:
+            low, high = group.range(f.name)
+            x = f.first + np.arange(f.table.shape[1])
+            inside = (x >= low) & (x <= high)
+            self.tables.append((x[inside].astype(float), f.table[some][:, inside]))
+        # Where to start: for each choice, a Gaussian in place of each prior
+        self._starts = np.zeros((len(some), 2, len(factors)))
+
+    def fitting(self, mean, covariance, precision, weighted):
+        """The precision and weighted mean of the Gaussian to put in place of these priors,
+        given the present posterior, and the ones that led to it."""
+        # What everything else says
+        others = np.eye(len(mean)) - covariance @ precision
+        rest = np.linalg.solve(others, covariance)
+        rest = (rest + rest.T) / 2
+        center = np.linalg.solve(others, mean - covariance @ weighted)
+
+        # That together with the real priors
+        found = [self._given(k, center, rest) for k in range(len(self.log_weights))]
+        log_mass = self.log_weights + [mass for mass, _, _ in found]
+        if log_mass.max() == -math.inf:
+            raise Contradiction
+        weights = np.exp(log_mass - log_mass.max())
+        weights /= weights.sum()
+        fitted = sum(w * m for w, (_, m, _) in zip(weights, found) if w > 0)
+        spread = sum(w * (v + np.outer(m - fitted, m - fitted))
+                     for w, (_, m, v) in zip(weights, found) if w > 0)
+
+        # The difference between the two, in the directions that are not fixed
+        values, vectors = np.linalg.eigh(rest)
+        free = values > 1e-10 * values.max()
+        values, vectors = values[free], vectors[:, free]
+        inverse = np.linalg.inv(
+            vectors.T @ spread @ vectors + _LEAST * 1e-3 * np.eye(len(values)))
+        return (vectors @ (inverse - np.diag(1 / values)) @ vectors.T,
+                vectors @ (inverse @ (vectors.T @ fitted) - (vectors.T @ center) / values))
+
+    def _given(self, k, center, rest):
+        """For one choice of what the priors depend on: the logarithm of how
+        probable it makes everything else, and the mean and covariance."""
+        if any(not table[k].any() for _, table in self.tables):
+            return -math.inf, center, rest
+        precision, weighted = self._starts[k]
+        size = len(center)
+        mean, covariance = _times_gaussian(center, rest, np.diag(precision), weighted)
+        for _ in range(self.SWEEPS):
+            log_masses, change = np.empty(size), 0.0
+            for i, (x, table) in enumerate(self.tables):
+                # Without the Gaussian of this member
+                variance = max(covariance[i, i], _LEAST)
+                left = max(1 / variance - precision[i], 1e-12)
+                alone = (mean[i] / variance - weighted[i]) / left
+                exponents = -0.5 * (x - alone) ** 2 * left
+                top = exponents.max()
+                joint = table[k] * np.exp(exponents - top)
+                mass = joint.sum()
+                if mass == 0:
+                    return -math.inf, center, rest
+                joint /= mass
+                new_mean = joint @ x
+                new_variance = max(joint @ (x - new_mean) ** 2, _LEAST)
+                new_precision = max(1 / new_variance - left, 0.0)
+                new_weighted = new_mean * (left + new_precision) - alone * left
+                log_masses[i] = (math.log(mass) + top - 0.5 * math.log(2 * math.pi / left)
+                                 - _log_integral(alone, 1 / left, new_precision, new_weighted))
+                # Put the new one in
+                extra = new_precision - precision[i]
+                shift = new_weighted - weighted[i]
+                change = max(change, abs(new_mean - mean[i]) / math.sqrt(new_variance))
+                column = covariance[:, i].copy()
+                scale = 1 + extra * column[i]
+                mean = mean + column * (shift - extra * mean[i]) / scale
+                covariance = covariance - np.outer(column, column) * extra / scale
+                precision[i], weighted[i] = new_precision, new_weighted
+            if change < 1e-6:
+                break
+        # Afresh, without the rounding of all these steps
+        mean, covariance = _times_gaussian(center, rest, np.diag(precision), weighted)
+        root = _directions(rest, np.diag(rest).max())
+        inner = np.eye(root.shape[1]) + (root.T * precision) @ root
+        push = weighted - precision * center
+        total = (weighted @ center - precision @ center ** 2 / 2
+                 + push @ covariance @ push / 2 - np.linalg.slogdet(inner)[1] / 2)
+        return log_masses.sum() + total, mean, covariance
+
+
+def _log_integral(mean, variance, precision, weighted):
+    """The logarithm of the expected `exp(weighted * x - precision * x**2 / 2)`
+    for a Gaussian `x`."""
+    scale = 1 + variance * precision
+    push = weighted - precision * mean
+    return (weighted * mean - precision * mean ** 2 / 2 + push ** 2 * variance / scale / 2
+            - math.log(scale) / 2)
+
+
+def _single_member(group, name):
+    """The mean and variance of a member from its Gaussian measurements alone."""
+    laws = group.laws(name)
+    weights = [1 / factor.params.scale ** 2 for factor in laws]
+    variance = 1 / sum(weights)
+    return variance * sum(w * f.center for w, f in zip(weights, laws)), variance
+
+
+def _given_sums(covariance, mean, sums, totals):
+    """The mean and covariance of Gaussians, given that `sums @ x == totals`."""
+    if not len(sums):
+        return mean, covariance
+    reach = covariance @ sums.T
+    gain = reach @ _inverse(sums @ reach)
+    result = covariance - gain @ reach.T
+    return mean + gain @ (totals - sums @ mean), (result + result.T) / 2
+
+
+class JointSolution(Solution):
+    """Jointly Gaussian members, given by their mean and covariance."""
+
+    solver = PropagationSolver.name
+    approximation = PropagationSolver.approximation
+
+    def __init__(self, wanted, mean, covariance):
+        self._wanted, self._mean = list(wanted), mean
+        self.moments = float(mean[0]), float(covariance[0, 0])
+        self._directions = _directions(covariance, np.diag(covariance).max())
+        self.dims = self._directions.shape[1]
+
+    def draw(self, rng, n):
+        return self._values(rng.standard_normal((self.dims, n)))
+
+    def transform(self, u):
+        return self._values(scipy.special.ndtri(u))
+
+    def _values(self, z):
+        return dict(zip(self._wanted, self._mean[:, None] + self._directions @ z))
+
+
 # Tried in order; the first that accepts a group is used.
-SOLVERS = (DirectSolver, GaussianSolver, TreeSolver)
+SOLVERS = (DirectSolver, GaussianSolver, TreeSolver, MixtureSolver)
 
 # Tried after those, for groups that permit it.
-APPROXIMATE_SOLVERS = (ContinuousSolver, NestedSolver)
+APPROXIMATE_SOLVERS = (ContinuousSolver, PropagationSolver, NestedSolver)

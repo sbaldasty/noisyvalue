@@ -7,6 +7,7 @@ from noisyvalue.dataset import (
     Axis, BoundedHistogram, DiscreteGaussianFamily, ExactHistogram, Measurement, MeasurementRow,
     Region, Universe, ZeroRegion, marginal_coarsening)
 from noisyvalue.dataset.reconcile import Reconciler
+from noisyvalue.nested import Nested, Unit
 from test_census import pl94_root  # noqa: F401 -- a fixture
 
 
@@ -106,6 +107,59 @@ def test_evidence_pins_cells_and_totals():
 def test_the_finest_measurement_must_cover_the_others():
     with pytest.raises(ValueError, match="at least as fine as all the others"):
         Reconciler([M["a"], M["b"]], FAMILY)
+
+
+@pytest.mark.parametrize("link", ["a", "detailed", "total"])
+def test_areas_linked_through_a_measurement_are_least_squares_together(link):
+    names = ["detailed", "a", "total"]
+    # Two areas and the one that they make up
+    rows = [{n: MeasurementRow("x", n, [factor * v + i for i, v in enumerate(VALUES[n])],
+                               VARIANCE[n]) for n in names} for factor in (3, 1, 2)]
+    reconciler = Reconciler([M[n] for n in names], FAMILY)
+    areas = [reconciler.solve(r) for r in rows]
+    Nested([area.unit(M[link]) for area in areas], [-1, 0, 0])
+    values = [NoisyInt(int(o), r) for area in areas for o, r in zip(
+        *area.measurement(M["detailed"]))]
+
+    design = np.concatenate([SUMS[n] for n in names])
+    weights = np.concatenate([np.full(len(SUMS[n]), 1 / VARIANCE[n]) for n in names])
+    precision = np.kron(np.eye(3), design.T * weights @ design)
+    seen = np.concatenate([design.T @ (weights * np.concatenate([r[n].values for n in names]))
+                           for r in rows])
+    covariance = np.linalg.inv(precision)
+    ties = np.kron([-1, 1, 1], SUMS[link])
+    gain = covariance @ ties.T @ np.linalg.inv(ties @ covariance @ ties.T)
+    mean = covariance @ seen
+    mean -= gain @ (ties @ mean)
+    covariance -= gain @ ties @ covariance
+    draws = _draws(values)
+    np.testing.assert_allclose(draws.mean(axis=1), mean, atol=0.06)
+    np.testing.assert_allclose(np.cov(draws), covariance, atol=0.15)
+
+
+def test_areas_cannot_be_linked_through_numbers_that_are_not_tied():
+    rows = {n: MeasurementRow("x", n, VALUES[n], VARIANCE[n]) for n in ("detailed", "a", "total")}
+    area = Reconciler([M["detailed"]], FAMILY).solve({"detailed": rows["detailed"]})
+    with pytest.raises(NotImplementedError, match="not tied to each other"):
+        area.unit(M["detailed"])
+    area = Reconciler([M["detailed"], M["a"], M["total"]], FAMILY).solve(
+        {n: rows[n] for n in ("detailed", "total")})
+    with pytest.raises(NotImplementedError, match="measured in each"):
+        area.unit(M["a"])
+
+
+def test_what_is_known_exactly_links_as_plain_numbers():
+    total = ExactHistogram(marginal_coarsening(U, {}), np.array([[45]]), source="total")
+    bound = BoundedHistogram(
+        marginal_coarsening(U, {"a": U.axis("a").binning("a").partition}),
+        lo=np.zeros((3, 1), int), hi=np.array([[0], [50], [50]]), source="bounds")
+    names = ["detailed", "a", "total"]
+    area = Reconciler([M[n] for n in names], FAMILY).solve(
+        {n: MeasurementRow("x", n, VALUES[n], VARIANCE[n]) for n in names}, [bound, total])
+    assert area.unit(M["total"]).tolist() == [45]
+    unit = area.unit(M["a"])
+    assert isinstance(unit, Unit)
+    assert unit.positions[0] == -1 and unit.offsets == (0, 0, 0) and min(unit.positions[1:]) >= 0
 
 
 # ── through a view ────────────────────────────────────────────────────────────

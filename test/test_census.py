@@ -439,6 +439,48 @@ def test_levels_combined_use_each_measurement_once(spine_root):
     np.testing.assert_allclose(np.cov(draws), covariance, atol=1.5)
 
 
+def _add_voting_age(root):
+    """Also measure both ages in every area: a third of the total, and the rest."""
+    for level in ("Block", "Block_Group", "Tract", "County", "State"):
+        path = f"{root}/US_Person_PL_PROD/{level}.parquet/DPQuery/State=50/p.parquet"
+        total = pl.read_parquet(path)
+        ages = total.with_columns(
+            query_name=pl.lit("votingage_dpq"), votingage=pl.lit("votingage"),
+            value=pl.Series([[v[0] // 3, v[0] - v[0] // 3 + 2] for v in total["value"]]),
+            variance=pl.lit(50.0, dtype=pl.Float32))
+        pl.concat([total, ages]).write_parquet(path)
+
+
+def test_levels_combined_by_each_number_of_a_measurement(spine_root):
+    root, blocks, _, _ = spine_root
+    _add_voting_age(root)
+    view = _view(census.pl94_2020, root, "block", reconcile=["votingage", "total"],
+                 combine_levels="votingage")
+    values = view.query("votingage").set_index("geocode")["value"]
+    nodes = [v for name in ("A01x", "A01y", "A02x", "B01x") for v in values[blocks[name]]]
+    # As above, for both ages, and each area's total too
+    areas = np.array([[1, 0, 0, 0], [0, 1, 0, 0], [1, 1, 0, 0], [0, 0, 1, 0], [1, 1, 1, 0],
+                      [0, 0, 0, 1], [1, 1, 1, 1], [1, 1, 1, 1]])
+    totals = np.array([10, 20, 31, 40, 72, 50, 120, 123])
+    ages = np.stack([totals // 3, totals - totals // 3 + 2], axis=1).ravel()
+    rows = np.vstack([np.kron(areas, np.eye(2)), np.kron(areas, [1, 1])])
+    weights = np.r_[np.full(16, 1 / 50), np.full(8, 1 / 100)]
+    covariance = np.linalg.inv(rows.T * weights @ rows)
+    mean = covariance @ (rows.T * weights @ np.r_[ages, totals])
+    draws = np.array([b.draws for b in sample_noisy_values(
+        *nodes, n=50_000, rng=0, approximate=True)])
+    np.testing.assert_allclose(draws.mean(1), mean, atol=0.15)
+    np.testing.assert_allclose(np.cov(draws), covariance, atol=1)
+
+
+def test_levels_are_combined_by_a_reconciled_measurement_of_everyone(spine_root):
+    root, _, _, _ = spine_root
+    with pytest.raises(ValueError, match="Possible are: 'total'"):
+        _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels="votingage")
+    with pytest.raises(ValueError, match="Possible are: none"):
+        _view(census.pl94_2020, root, "block", combine_levels="total")
+
+
 def test_blocks_add_up_to_any_areas(spine_root):
     root, blocks, _, _ = spine_root
     view = _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels=True)

@@ -52,4 +52,18 @@ intervals covered the truth this often:
 
 See [Factors](../factors.md) for why.
 
+## Counts that grow together
+
+`assume_shared_size` is for several counts about one thing, such as the people of each age in one city block.
+A large block is large in many of them at once, so each count tells something about the others:
+
+```python
+nv.assume_shared_size(
+    [adults, children], expected=[30, 10],              # means in a block of size 1
+    sizes=([0.25, 1, 4], [0.3, 0.4, 0.3]),              # possible sizes, and how common they are
+    counts=lambda mean: (k, scipy.stats.poisson.pmf(k, mean)))
+```
+
+For now, sizes and the distribution of counts have to be given; they are not learned.
+
 ::: noisyvalue.assume

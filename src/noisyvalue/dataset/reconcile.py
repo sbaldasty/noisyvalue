@@ -24,7 +24,7 @@ import scipy.sparse.csgraph
 from ..blocks import Block, Layout
 from ..graph import Constant, operate
 from ..groups import observed
-from ..nested import Unit
+from ..nested import KNOWN, Unit
 from .evidence import BoundedHistogram, ExactHistogram, ZeroRegion
 from .solve import Resolution, _apply_bounds, _apply_zeros
 
@@ -248,19 +248,33 @@ class Area:
         """How many unknowns have a node so far."""
         return sum(len(p.nodes) if isinstance(p, Block) else 1 for p in self._parts)
 
-    def total(self, measurement):
-        """The single number of a measurement that covers everything, as a
-        `nested.Unit`, or if it is known exactly, as a plain number."""
-        known = int(self._pinned_by_place(measurement)[0])
-        cells = self._plan.cells[measurement.name].get(0)
-        if cells is None:
+    def unit(self, measurement):
+        """This area as a `nested.Unit` that is linked to others through every number
+        of a measurement, or if they are all known exactly, those plain numbers."""
+        known = self._pinned_by_place(measurement)
+        positions, numbers = [KNOWN] * measurement.cells, set()
+        for place, cells in self._plan.cells[measurement.name].items():
+            tie = self._plan.tie_of.get(cells.tobytes())
+            if tie is not None:
+                known[place] += int(self._totals[tie])
+                continue
+            unknown = self._plan.unknown_of.get(cells.tobytes())
+            if unknown is None:
+                raise NotImplementedError(
+                    f"areas can only be linked through numbers that were measured in each, "
+                    f"and {measurement.name!r} was not")
+            number, positions[place] = self._plan.place_of[unknown]
+            numbers.add(number)
+        if not numbers:
             return known
-        tie = self._plan.tie_of.get(cells.tobytes())
-        if tie is not None:
-            return known + int(self._totals[tie])
-        number, position = self._plan.place_of[self._plan.unknown_of[cells.tobytes()]]
-        part = self._parts[number]
-        return Unit(part if isinstance(part, Block) else part.group, position, known)
+        if len(numbers) > 1:
+            raise NotImplementedError(
+                f"the numbers of {measurement.name!r} are not tied to each other, so areas "
+                "cannot be linked through all of them. Reconcile a measurement of their "
+                "total too")
+        part = self._parts[numbers.pop()]
+        return Unit(part if isinstance(part, Block) else part.group,
+                    tuple(positions), tuple(known.tolist()))
 
     def _pinned_by_place(self, measurement):
         """The sum of the known cells in each place of a measurement."""

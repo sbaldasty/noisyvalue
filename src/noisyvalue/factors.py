@@ -8,6 +8,8 @@ rescaled to total 1.  Nothing else is known, so nothing else needs saying:
 - `Suppressed`: a noisy measurement that is only known to be small
 - `Prior`: how common each value of an unknown is (`assume_prior`,
   `assume_alike`, and values drawn from a law, as in `NoisyFloat.gaussian`)
+- `Conditional`: the same, but dependent on the value of another unknown
+  (`assume_shared_size`)
 - `Range`: an unknown lies in a range (`assume_between`)
 - `Linear`: a signed sum of unknowns lies in a range (`assume_sum`,
   `assume_equal`, and `assume_between` of a sum)
@@ -104,6 +106,37 @@ class Prior(LawFactor):
 
     def __repr__(self):
         return f"Prior({self.name} ~ {self.law.describe(self.params)})"
+
+
+class Conditional(Factor):
+    """How common each value of the unknown `name` is, given the unknown `given`.
+
+    Both are whole numbers.  If `given` is `k`, from 0 up, then the unknown is
+    `first + i` with probability `table[k, i]`.  Several unknowns with the same
+    `given` tell something about it, and through it about each other.  So
+    this is not a `Draw`, whose value is never observed.
+    """
+
+    def __init__(self, name, given, first, table):
+        self.name = name
+        self.given = given
+        self.first = int(first)
+        self.table = table
+
+    @property
+    def names(self):
+        return self.name, self.given
+
+    @property
+    def last(self):
+        return self.first + self.table.shape[1] - 1
+
+    def renamed(self, names):
+        return Conditional(names[self.name], names[self.given], self.first, self.table)
+
+    def __repr__(self):
+        return (f"Conditional({self.name} in [{self.first}, {self.last}] | "
+                f"{self.given} in [0, {len(self.table) - 1}])")
 
 
 class Flat(Factor):

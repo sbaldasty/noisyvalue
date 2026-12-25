@@ -3,7 +3,8 @@
 A `Group` holds `Unknown` nodes and factors over them (see `factors.py`), and
 the joint posterior of the unknowns is the product of the factors: those of one
 member (`Prior`, `Likelihood`, `Suppressed`, `Range`), and `Linear`s that bound
-a signed sum of members and so make them dependent.  Different groups are
+a signed sum of members and so make them dependent.  So do `Conditional`s, the
+priors of members that depend on another member.  Different groups are
 independent.  Nothing derived is stored, so the order in which factors became
 known cannot matter.
 
@@ -14,14 +15,14 @@ only records what is known: `solvers.py` works out what follows from it, and
 
 import math
 
-from .factors import Flat, Likelihood, Linear, Prior, Range, Suppressed
+from .factors import Conditional, Flat, Likelihood, Linear, Prior, Range, Suppressed
 from .graph import Draw, Unknown, nodes_among, plain_params
 
 
 class Group:
     """Unknowns that are tied together, and the factors over them.
 
-    Factors are kept combined: per member one `Range`, at most one `Prior` and
+    Factors are kept combined: per member one `Range`, at most one `Prior` or `Conditional` and
     as few `measurements` as possible (`Likelihood` and `Suppressed`), and one
     `Linear` per set of signed terms, so `linears` maps those terms to it.  A
     group is built up with `add` and `absorb`, and never modified once
@@ -39,6 +40,7 @@ class Group:
         self.linears = {}       # frozenset of the terms of a Linear -> the Linear
         self.ranges = {}        # name -> Range
         self.priors = {}        # name -> Prior or Flat
+        self.conditionals = {}  # name -> Conditional
         self.measurements = {}  # name -> tuple of Likelihood and Suppressed
         for factor in factors:
             self.add(factor)
@@ -46,7 +48,7 @@ class Group:
     @property
     def factors(self):
         return (*self.linears.values(), *self.ranges.values(), *self.priors.values(),
-                *(m for ms in self.measurements.values() for m in ms))
+                *self.conditionals.values(), *(m for ms in self.measurements.values() for m in ms))
 
     @property
     def members(self):
@@ -91,12 +93,16 @@ class Group:
                                min(known.high, factor.high))
             self.ranges[factor.name] = factor
         elif isinstance(factor, Prior):
-            if self.prior(factor.name) is not None:
-                raise ValueError(f"{factor.name} already has a prior")
+            self._require_no_prior(factor.name)
             self.priors[factor.name] = factor
+        elif isinstance(factor, Conditional):
+            self._require_no_prior(factor.name)
+            self.priors.pop(factor.name, None)
+            self.conditionals[factor.name] = factor
         elif isinstance(factor, Flat):
             # Being constant, it changes no other prior
-            self.priors.setdefault(factor.name, factor)
+            if factor.name not in self.conditionals:
+                self.priors.setdefault(factor.name, factor)
         elif isinstance(factor, (Likelihood, Suppressed)):
             others = []
             for known in self.measurements.get(factor.name, ()):
@@ -109,12 +115,17 @@ class Group:
         else:
             raise TypeError(f"Not a factor: {factor!r}")
 
+    def _require_no_prior(self, name):
+        if self.has_prior(name):
+            raise ValueError(f"{name} already has a prior")
+
     def absorb(self, other):
         """Add the members and factors of `other`, which shares none."""
         self.nodes.update(other.nodes)
         self.linears.update(other.linears)
         self.ranges.update(other.ranges)
         self.priors.update(other.priors)
+        self.conditionals.update(other.conditionals)
         self.measurements.update(other.measurements)
 
     def range(self, name):
@@ -127,13 +138,24 @@ class Group:
         prior = self.priors.get(name)
         return None if isinstance(prior, Flat) else prior
 
+    def has_prior(self, name):
+        """Whether a member has a prior, of its own or given another member."""
+        return self.prior(name) is not None or name in self.conditionals
+
     def laws(self, name):
-        """The `LawFactor`s of a member."""
+        """The `LawFactor`s of a member.  A `Conditional` is not one."""
         prior = self.prior(name)
         return (*(() if prior is None else (prior,)), *self.measurements.get(name, ()))
 
     def integer_valued(self, name):
         return any(factor.law.integer_valued for factor in self.laws(name))
+
+    @property
+    def askable(self):
+        """The members that a value can be about: all but those that only serve
+        as what the priors of others depend on."""
+        given = {factor.given for factor in self.conditionals.values()}
+        return [name for name in self.nodes if name not in given]
 
     @property
     def lone(self):

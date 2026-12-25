@@ -18,7 +18,11 @@ class Contradiction(ValueError):
 
 class Table:
     """A distribution over one unknown, or over a partial sum of unknowns:
-    probabilities of the consecutive integers from `start`."""
+    probabilities of the consecutive integers from `start`.
+
+    They are rescaled to total 1.  `log_mass` is the logarithm of what the total was
+    before, all operations included: how probable everything that went into
+    this table is.  It is only for comparing tables made in the same way."""
 
     # Smaller probabilities are dropped.  The product of two kept ones is still
     # an ordinary number; below about 1e-308 arithmetic is many times slower.
@@ -27,11 +31,12 @@ class Table:
     # Most table entries `draw_part` works on at once
     CHUNK = 4_000_000
 
-    def __init__(self, start, weights):
+    def __init__(self, start, weights, log_mass=0.0):
         total = weights.sum()
         nonzero = np.flatnonzero(weights > self.TINY * total)
         if nonzero.size == 0 or not np.isfinite(total):
             raise Contradiction
+        self.log_mass = log_mass + float(np.log(total))
         first, last = nonzero[0], nonzero[-1]
         self.start = int(start) + int(first)
         self.weights = weights[first:last + 1] / total
@@ -46,14 +51,16 @@ class Table:
         if start >= end:
             raise Contradiction
         return Table(start, self.weights[start - self.start:end - self.start]
-                     * other.weights[start - other.start:end - other.start])
+                     * other.weights[start - other.start:end - other.start],
+                     self.log_mass + other.log_mass)
 
     def negated(self):
-        return Table(-(self.start + len(self.weights) - 1), self.weights[::-1])
+        return Table(-(self.start + len(self.weights) - 1), self.weights[::-1], self.log_mass)
 
     def plus(self, other):
         """The sum of two independent quantities."""
-        return Table(self.start + other.start, np.convolve(self.weights, other.weights))
+        return Table(self.start + other.start, np.convolve(self.weights, other.weights),
+                     self.log_mass + other.log_mass)
 
     def given_sum(self, sign, other, low, high):
         """This quantity `x`, given `low <= sign * x + other <= high`."""
@@ -67,16 +74,18 @@ class Table:
                 other._below[first] > 0.5,
                 other._above[first] - other._above[end],
                 other._below[end] - other._below[first])
-        return Table(self.start, self.weights * np.maximum(mass, 0.0))
+        return Table(self.start, self.weights * np.maximum(mass, 0.0),
+                     self.log_mass + other.log_mass)
 
     def tilted(self, slope):
         """This distribution reweighted by `exp(slope * value)`."""
         exponents = slope * np.arange(len(self.weights))
         # Zero weights stay zero whatever their exponent
-        exponents -= exponents[self.weights > 0].max()
+        highest = exponents[self.weights > 0].max()
+        exponents -= highest
         with np.errstate(over="ignore", invalid="ignore"):
             weights = np.where(self.weights > 0, self.weights * np.exp(exponents), 0.0)
-        return Table(self.start, weights)
+        return Table(self.start, weights, self.log_mass + highest + slope * self.start)
 
     @property
     def moments(self):
@@ -142,14 +151,16 @@ def has_table(factor):
     return hasattr(factor.law, "tabulate")
 
 
-def belief(group, name):
-    """What a member's own factors say about it, as a `Table`.
+def belief(group, name, low=-np.inf, high=np.inf):
+    """What a member's own factors say about it, as a `Table`, or None if it has
+    none with a law.  `low` and `high` limit it further.
 
     Its range is passed to the laws rather than used to cut their tables, since
     a table spans only so far from the law's centre.
     """
     factors = group.laws(name)
-    low, high = map(float, group.range(name))
+    least, most = map(float, group.range(name))
+    low, high = max(low, least), min(high, most)
     for factor in factors:
         if isinstance(factor, Prior):
             least, most = factor.law.support(factor.params)

@@ -1,13 +1,14 @@
 """Groups tied together level by level, as areas within areas.
 
 A county's total is the sum of its tracts' totals, and theirs of their block
-groups'.  A `Nested` group holds one group for each area, its *unit*, and says
-that the totals add up all the way.  Each unit is tied to the others through its
-total only, which is what makes it possible to solve for a hundred thousand of
-them together (`solvers.NestedSolver`).
+groups'.  The same goes for the people of each age and race.  A `Nested` group
+holds one group for each area, its *unit*, and says that some of its numbers, its
+*links*, add up all the way: only the total, or each cell of a table.  Units are
+tied to each other through their links only, which is what makes it possible to
+solve for a hundred thousand of them together (`solvers.NestedSolver`).
 
 As with a `Block`, this is a way to store ordinary factors: those of the units,
-and one `Linear` for each unit that contains others.
+and one `Linear` per link for each unit that contains others.
 """
 
 from typing import NamedTuple
@@ -23,29 +24,41 @@ from .groups import Group
 MAX_EXPANDED = 50_000
 
 
+# The position of a link that is known exactly
+KNOWN = -1
+
+
 class Unit(NamedTuple):
-    """One area.  Its total is the unknown at `position` of `group`, plus the plain
-    number `offset`.  An ordinary group has a single unknown, at 0."""
+    """One area.  Its link `k` is the unknown at `positions[k]` of `group` plus the
+    plain number `offsets[k]`, or only that number where the position is `KNOWN`.
+    An ordinary group has a single unknown, at 0."""
     group: Group
-    position: int
-    offset: float
+    positions: tuple
+    offsets: tuple
 
 
 class Nested(Group):
-    """`units` whose totals add up.
+    """`units` whose links add up.
 
     `parents[i]` is the unit that unit `i` lies in, or -1 for the one that contains
-    all others.  The total of a unit that contains others is the sum of theirs and
-    of `extra[i]`, for whatever in it is known exactly and is no unit.
+    all others.  Link `k` of a unit that contains others is the sum of theirs and
+    of `extra[i, k]`, for whatever in it is known exactly and is no unit.
     """
 
     ranges = {}
     priors = {}
+    conditionals = {}
 
     def __init__(self, units, parents, extra=None, base=None):
         self.units = tuple(units)
         self.parents = np.asarray(parents, dtype=np.int64)
-        self.extra = np.zeros(len(self.units)) if extra is None else np.asarray(extra, float)
+        self.links = len(self.units[0].positions)
+        if any(len(u.positions) != self.links or len(u.offsets) != self.links
+               for u in self.units):
+            raise ValueError("Units must all have the same links")
+        shape = len(self.units), self.links
+        self.extra = (np.zeros(shape) if extra is None
+                      else np.asarray(extra, float).reshape(shape))
         self.tree = Tree(self.parents)
         self.nodes = {}
         self._unit_of = {}      # name -> number of the unit, for nodes created so far
@@ -101,17 +114,22 @@ class Nested(Group):
                 f"These values are tied to {self.members:,} others across levels, too many "
                 "to assume anything more about them")
         everything = Group(())
-        totals = []
+        linked = []         # for each unit, the names of its links, or None if known
         for unit in self.units:
             part = unit.group.expanded()
             everything.absorb(part)
-            totals.append(list(part.nodes)[unit.position])
+            names = list(part.nodes)
+            linked.append([None if p == KNOWN else names[p] for p in unit.positions])
         for parent in self.tree.inner:
             children = np.flatnonzero(self.parents == parent)
-            value = float(self.units[parent].offset - self.extra[parent]
-                          - sum(self.units[c].offset for c in children))
-            everything.add(Linear(
-                {totals[parent]: -1, **{totals[c]: 1 for c in children}}, value, value))
+            for k in range(self.links):
+                value = float(self.units[parent].offsets[k] - self.extra[parent, k]
+                              - sum(self.units[c].offsets[k] for c in children))
+                terms = {linked[c][k]: 1 for c in children}
+                terms[linked[parent][k]] = -1
+                terms.pop(None, None)
+                if terms:
+                    everything.add(Linear(terms, value, value))
         return everything
 
     def editable(self):

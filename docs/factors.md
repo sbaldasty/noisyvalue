@@ -11,6 +11,7 @@ together, rescaled to total 1.
 | `Suppressed` | a noisy measurement was withheld for being small | absent Wikimedia rows |
 | `Range` | a true value lies in a range | `assume_between` |
 | `Prior` | how common each true value is | `assume_prior`, `assume_alike`, and constructors such as `NoisyInt.binomial(10, 0.5)` |
+| `Conditional` | how common each true value is, given another unknown | `assume_shared_size` |
 | `Flat` | every value is equally likely, by choice | `assume_flat` |
 | `Linear` | a signed sum of true values lies in a range | `assume_sum`, `assume_sums`, `assume_equal` |
 
@@ -44,6 +45,12 @@ is generated, whatever `parent` is, and `parent` keeps its distribution. *Learni
 that an unrestricted `child` is at least 0 would make larger values of `parent`
 more likely. Such evidence about a draw is not supported: `assume_between` and
 the others refuse it.
+
+A `Conditional` looks similar, but is for the opposite case: a count whose prior depends on
+another unknown, and that *is* observed. Say that the people of each age in a city block have
+a prior that depends on the block's size, which nobody measured. Many adults make a
+large size likely, and that makes more children likely. `assume_shared_size` says this. The size is an
+unknown like any other, with a `Prior` of its own, and each count has a `Conditional`.
 
 The one other use of draws is a measurement whose noise has a noisy scale. With
 a flat prior on the true value, the measurement says nothing about the scale, so
@@ -107,8 +114,9 @@ solver that accepts it:
 | `direct` | one unknown with one law, and perhaps a range | draws from that law, restricted to the range |
 | `gaussian` | `Gaussian` unknowns tied by exact sums, which may overlap | linear algebra |
 | `tree` | whole numbers tied by sums or ranges of sums that nest like a tree | tables of probabilities, combined along the sums |
+| `mixture` | the same, with priors that depend on a few other unknowns | the tree solver, once for each value of those, weighted by how probable each makes the measurements |
 
-All three are exact, up to rounding and the far tails that tables leave out.
+All four are exact, up to rounding and the far tails that tables leave out.
 Nothing falls back on an approximation by itself. If the counts of one table are
 tied to both its row *and* its column totals, for example, sampling them is an
 error that gives the reason of each solver: only the tree solver takes whole
@@ -122,6 +130,13 @@ and uses the same linear algebra as `gaussian`. Means and intervals come out
 nearly right for noise of scale 0.8 or more, and sums hold in every draw. But draws
 are no longer whole numbers, so `x == y` and `x > 5` should not be relied on. It
 refuses ranges such as "at least 0", rather than ignore them.
+
+The `propagation` solver is for priors that depend on other unknowns, where sums overlap or there
+are too many combinations of values to try. It puts a Gaussian in the place of the priors that share an unknown,
+chosen to give the same means and covariances, and repeats that until nothing changes. In
+about 700 small random cases that the mixture solver can do exactly, means were nearly always within 0.1 standard
+deviations, and standard deviations mostly within 15%, at worst 40% too large. It refuses an exact sum of fewer than five such
+values, for which it can be far too certain. Its draws are not whole numbers, and can go below 0.
 
 `nv.explain(x, y)` shows how values would be computed:
 
@@ -150,15 +165,19 @@ block into an ordinary group.
 
 Blocks add up to their block group, those to a tract, and so on, and each area is
 measured by itself. All of a state is then one group, too large to solve at once. A
-`Nested` group keeps the areas apart as *units*, tied only through their totals, and
-`NestedSolver` goes through them in three steps:
+`Nested` group keeps the areas apart as *units*, tied only through some of their numbers, the
+*links*: the total, or every cell of a table such as race by age. `NestedSolver` goes
+through them in three steps:
 
-1. Solve each unit by itself, which gives an estimate of its total.
-2. Go up the tree: combine the estimate of each total with the sum of those inside it.
-3. Go down: given the total of the area around them, share out what the units inside
+1. Solve each unit by itself, which gives an estimate of its links.
+2. Go up the tree: combine the estimate of each unit's links with the sum of those inside it.
+3. Go down: given the links of the area around them, share out what the units inside
    differ from it, more to those known less precisely.
 
-The rest of a unit then follows its total. For Gaussian noise this gives exactly what
+With several links, "how precisely" is a matrix of covariances. It does not depend on
+the numbers observed, so units that were measured alike share it.
+
+The rest of a unit then follows its links. For Gaussian noise this gives exactly what
 solving for everything at once would, in time proportional to the number of units.
 
 ## What is checked
