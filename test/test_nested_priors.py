@@ -144,4 +144,4 @@ def test_refusals():
     units = [Unit(Block(fixed, np.array([1, 1, 1]), np.array([3.0]), prior=PRIOR, kinds=[0, 1, 2]),
                   (0,), (0,)) for _ in range(2)]
     units.insert(0, _nested(TABLE, (3,)).units[0])
-    assert "exact sums have to" in NestedPropagationSolver.refusal(Nested(units, [-1, 0, 0]))
+    assert "must not tie the values" in NestedPropagationSolver.refusal(Nested(units, [-1, 0, 0]))

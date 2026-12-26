@@ -472,6 +472,22 @@ class NestedSolution(Solution):
 
     def __init__(self, group, wanted):
         self._wanted = list(wanted)
+        areas, own = self._prepare(group)
+        if areas:
+            if group.fit is None:
+                group.fit = _propagation(group, areas, own)
+                propagation.fit([group.fit])
+            self._add_dependent(group.fit, areas, *own)
+        mean, kind, covariances = own
+        if group.links == 1:
+            self._links = _TreeTotals(
+                group.tree, mean[:, 0], np.array(covariances)[kind, 0, 0], group.extra[:, 0])
+        else:
+            self._links = _TreeCells(group.tree, mean, kind, covariances, group.extra)
+
+    def _prepare(self, group):
+        """Everything about units without priors.  Returns the others, with the members
+        wanted of each, and the mean, kind and covariances of the links."""
         located = {}        # unit -> (indices into wanted, positions)
         for i, name in enumerate(self._wanted):
             number, position = group.locate(name)
@@ -511,13 +527,7 @@ class NestedSolution(Solution):
                 kind[numbers] = kinds[key]
                 self._add_alike(layout, links, positions, units, offsets, numbers, rows,
                                 mean, covariances[kinds[key]])
-        if areas:
-            self._add_dependent(group, areas, mean, kind, covariances)
-        if group.links == 1:
-            self._links = _TreeTotals(
-                group.tree, mean[:, 0], np.array(covariances)[kind, 0, 0], group.extra[:, 0])
-        else:
-            self._links = _TreeCells(group.tree, mean, kind, covariances, group.extra)
+        return areas, (mean, kind, covariances)
 
     def _add_single(self, links, units, offsets, numbers, rows, mean, kind, kinds, covariances):
         """Units of a single unknown."""
@@ -568,62 +578,47 @@ class NestedSolution(Solution):
         if directions.shape[1]:
             self._residuals.append((directions, rows))
 
-    def _add_dependent(self, group, areas, mean, kind, covariances):
-        """Fit the units with priors that depend on their size, given all the others."""
-        measured, numbers, prepared = [], {}, []
-        for number, unit, rows, positions in areas:
-            block = unit.group
-            cells = _in_cells(block.layout, (block.kinds >= 0).tobytes())
-            key = cells, unit.positions
-            if key not in numbers:
-                numbers[key] = len(measured)
-                links = np.array([np.zeros(cells.matrix.shape[1]) if p == KNOWN
-                                  else cells.matrix[p] for p in unit.positions])
-                measured.append(propagation.Measured.of(cells.precision, links))
-            shift = cells.shift @ block.totals
-            offset = np.array([o + (0 if p == KNOWN else shift[p])
-                               for p, o in zip(unit.positions, unit.offsets)])
-            prepared.append((propagation.Area(
-                number, numbers[key], cells.weighted(block, shift), offset,
-                block.prior_of_all, block.kinds[block.kinds >= 0]), shift))
-        fit = propagation.Propagation(
-            group.tree, mean, kind, covariances, group.extra,
-            [area for area, _ in prepared], measured)
-
-        units = np.array([area.unit for area, _ in prepared])
+    def _add_dependent(self, fit, areas, mean, kind, covariances):
+        """Units with priors that depend on their size, as fitted."""
+        units = np.array([area.unit for area in fit.areas])
         mean[units] = fit.link_means()
         for i, unit in enumerate(units):
             kind[unit] = len(covariances)
-            covariances.append(_Fitted(fit, i) if group.links > 1 else fit.link_covariance(i))
+            covariances.append(_Fitted(fit, i) if mean.shape[1] > 1 else fit.link_covariance(i))
 
         alike = {}      # shared loads, where the links say everything about the cells
         for i, (number, unit, rows, positions) in enumerate(areas):
             if not len(rows):
                 continue
-            area, shift = prepared[i]
-            cells = _in_cells(unit.group.layout, (unit.group.kinds >= 0).tobytes())
-            reads, rows = cells.matrix[list(positions)], np.array(rows)
-            links = measured[area.measured]
+            block, area, positions = unit.group, fit.areas[i], tuple(positions)
+            cells = _in_cells(block.layout, (block.kinds >= 0).tobytes())
+            reads, left = cells.members(positions)
+            shift = cells.shift(block, positions)
+            rows = np.array(rows)
+            links = fit.measured[area.measured]
             if links.all_cells:
                 load = reads[:, links.cells]
-                alike.setdefault((area.measured, tuple(positions)), (load, [], []))
-                _, those, their_rows = alike[area.measured, tuple(positions)]
+                alike.setdefault((area.measured, block.layout, positions), (load, left, [], []))
+                _, _, those, their_rows = alike[area.measured, block.layout, positions]
                 those.append(number)
                 their_rows.append(rows)
-                self._shift[rows] = shift[list(positions)] - load @ area.offset
+                self._shift[rows] = shift - load @ area.offset
                 continue
             center, covariance = fit.cells(i)
             across = reads @ covariance @ links.links.T
             load = across @ _inverse(links.link_covariance(covariance))
-            left = reads @ covariance @ reads.T - load @ across.T
-            self._shift[rows] = (shift[list(positions)] + reads @ center
-                                 - load @ (area.offset + links.links @ center))
-            self._readers.append(_Readers(np.array([number]), rows[None], load))
-            directions = _directions((left + left.T) / 2, np.diag(covariance).max())
-            if directions.shape[1]:
-                self._residuals.append((directions, rows[None]))
-        for load, those, rows in alike.values():
-            self._readers.append(_Readers(np.array(those), np.array(rows), load))
+            left = left + reads @ covariance @ reads.T - load @ across.T
+            self._shift[rows] = shift + reads @ center - load @ (area.offset + links.links @ center)
+            self._add_reader(np.array([number]), rows[None], load, left, np.diag(covariance).max())
+        for (_, layout, _), (load, left, those, rows) in alike.items():
+            self._add_reader(np.array(those), np.array(rows), load, left, layout.variance.max())
+
+    def _add_reader(self, units, rows, load, left, scale):
+        """`left` is the covariance of what the links do not tell."""
+        self._readers.append(_Readers(units, rows, load))
+        directions = _directions((left + left.T) / 2, scale)
+        if directions.shape[1]:
+            self._residuals.append((directions, rows))
 
     def draw(self, rng, n):
         x = self._links.draw(rng, n, self._readers, len(self._wanted))
@@ -681,32 +676,103 @@ class _Fitted:
         return self._fit.link_covariance(self._number)
 
 
+def _propagation(group, areas, own):
+    """Prepare to fit the units with priors that depend on their size."""
+    measured, numbers, prepared = [], {}, []
+    for number, unit, _, _ in areas:
+        block = unit.group
+        cells = _in_cells(block.layout, (block.kinds >= 0).tobytes())
+        free = [k for k, p in enumerate(unit.positions) if p != KNOWN]
+        positions = tuple(unit.positions[k] for k in free)
+        key = cells, unit.positions
+        if key not in numbers:
+            numbers[key] = len(measured)
+            reads, left = cells.members(positions)
+            if left.any():
+                raise NotImplementedError(_LINKS_FROM_CELLS)
+            links = np.zeros((group.links, reads.shape[1]))
+            links[free] = reads
+            measured.append(propagation.Measured.of(cells.precision, links))
+        offset = np.array(unit.offsets, dtype=float)
+        offset[free] += cells.shift(block, positions)
+        prepared.append(propagation.Area(
+            number, numbers[key], cells.precision @ cells.means(block), offset,
+            block.prior_of_all, block.kinds[block.kinds >= 0]))
+    mean, kind, covariances = own
+    return propagation.Propagation(
+        group.tree, mean, kind, covariances, group.extra, prepared, measured)
+
+
+def fit_areas(groups, learner):
+    """Fit the areas of `Nested` groups together with their priors, and let their
+    blocks and later solutions have the result (`learning.learn_area_prior`)."""
+    fits, all_areas = [], []
+    for group in groups:
+        reason = NestedPropagationSolver.refusal(group)
+        if reason is not None:
+            raise NotImplementedError(f"A prior cannot be given to these areas: {reason}")
+        solution = NestedSolution.__new__(NestedSolution)
+        solution._wanted = []
+        areas, own = solution._prepare(group)
+        fits.append(_propagation(group, areas, own))
+        all_areas.append(areas)
+    propagation.fit(fits, learner)
+    for group, fit, areas in zip(groups, fits, all_areas):
+        group.fit = fit
+        for area, (_, unit, _, _) in zip(fit.areas, areas):
+            unit.group.kinds[unit.group.kinds >= 0] = area.kinds
+
+
+_LINKS_FROM_CELLS = "the links of an area have to follow from its values with priors"
+
+
 class _InCells:
-    """The members of blocks of one layout in terms of some of them, the cells: they are
-    `shift @ totals + matrix @ cells`.  `precision` is that of the cells from
-    all measurements."""
+    """The members of blocks of one layout, seen from some of them, the cells.  Each is a
+    number plus `load @ cells`, plus a residual that is independent of those.
+    `precision` is that of the cells from all measurements in the block."""
 
     def __init__(self, layout, cells):
-        sums = layout.sums.toarray()
-        others = np.flatnonzero(~cells)
+        self._system = _layout_system(layout)
         self.cells = np.flatnonzero(cells)
-        if len(others) != len(sums) or (
-                len(others) and np.linalg.matrix_rank(sums[:, others]) < len(others)):
-            raise NotImplementedError(
-                "exact sums have to give every value without a prior from those with one, "
-                "and say nothing else")
-        solved = np.linalg.inv(sums[:, others])
-        self.matrix = np.zeros((layout.size, len(self.cells)))
-        self.matrix[self.cells, np.arange(len(self.cells))] = 1
-        self.matrix[others] = -solved @ sums[:, self.cells]
-        self.shift = np.zeros((layout.size, len(sums)))
-        self.shift[others] = solved
-        self._weighted = self.matrix.T / layout.variance
-        self.precision = self._weighted @ self.matrix
+        self._covariance = self._system.covariance(self.cells)
+        spread = np.sqrt(np.maximum(np.diag(self._covariance), 0))
+        if spread.min() < 1e-6 or np.linalg.eigvalsh(
+                self._covariance / spread / spread[:, None])[0] < 1e-9:
+            raise NotImplementedError("exact sums must not tie the values with priors to each other")
+        self.precision = np.linalg.inv(self._covariance)
+        self.precision = (self.precision + self.precision.T) / 2
+        self._members = {}
 
-    def weighted(self, block, shift):
-        """`precision` times the mean of the cells from the measurements of a block."""
-        return self._weighted @ (block.layout.centers(block.obs) - shift)
+    def members(self, positions):
+        """The loads of some members, and the covariance of their residuals."""
+        if positions not in self._members:
+            if len(self._members) >= 8:
+                self._members.clear()
+            count = len(positions)
+            joint = self._system.covariance([*positions, *self.cells])
+            across = joint[:count, count:]
+            load = across @ self.precision
+            left = joint[:count, :count] - load @ across.T
+            # Those that follow from the cells, exactly
+            follow = np.diag(left) < 1e-9 * np.diag(joint)[:count]
+            left[follow] = left[:, follow] = 0
+            for j, position in enumerate(positions):
+                if position in self.cells:
+                    load[j] = self.cells == position
+            self._members[positions] = load, left
+        return self._members[positions]
+
+    def means(self, block, positions=None):
+        """Of the cells or other members, from the measurements in a block."""
+        positions = self.cells if positions is None else list(positions)
+        centers = block.layout.centers(block.obs)
+        self._system.check(centers, block.totals)
+        excess = block.totals - self._system.sums @ centers
+        return centers[positions] + excess @ self._system.gain(positions)
+
+    def shift(self, block, positions):
+        """The numbers to add to `load @ cells`."""
+        return self.means(block, positions) - self.members(positions)[0] @ self.means(block)
 
 
 @functools.lru_cache(maxsize=64)
@@ -1689,7 +1755,8 @@ class NestedPropagationSolver(Solver):
                 return "it takes priors that depend on a size only for whole blocks"
             if number in inner:
                 return "it takes priors only for areas that contain no others"
-            key = block.layout, (block.kinds >= 0).tobytes()
+            cells = block.layout, (block.kinds >= 0).tobytes()
+            key = *cells, unit.positions
             if key in seen:
                 continue
             seen.add(key)
@@ -1699,9 +1766,11 @@ class NestedPropagationSolver(Solver):
             if reason is not None:
                 return reason
             try:
-                _in_cells(*key)
+                _, left = _in_cells(*cells).members(tuple(p for p in unit.positions if p != KNOWN))
             except NotImplementedError as error:
                 return str(error)
+            if left.any():
+                return _LINKS_FROM_CELLS
         # Few whole numbers with an exact sum: see `PropagationSolver.FEWEST`.  With 5 to 7
         # areas, a third of random cases did not settle or were far too certain
         for number, unit in enumerate(group.units):

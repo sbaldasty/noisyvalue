@@ -362,6 +362,11 @@ keep.
   standard deviation of the voting-age population, summed from blocks, from 664 to 19. Each view
   is still independent of others: do not tie a view of blocks to one of block groups
   with `assume_sums`, since they contain the same measurements.
+- **Priors of areas.** `view(..., combine_levels=..., area_prior="learned")` assumes that the
+  numbers which tie levels are counts, each around its average in the area around times the
+  size of its own area, and learns from everything the view reads how much sizes and counts
+  vary (`learning.py`). It is never applied unless asked for. `view.area_prior` can be given to
+  another view, for example to learn from a few counties. See `block-cells-design.md`.
 - **Many plans.** `view.draw(name, n=..., units=...)` draws the areas as one array
   (`draws.Draws`), and `max_deviation(plans)` judges each plan by the same draws. That is
   what makes a statement about all plans, such as the fraction out of balance, have a

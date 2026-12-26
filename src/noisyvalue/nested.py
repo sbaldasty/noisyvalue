@@ -60,6 +60,7 @@ class Nested(Group):
         self.extra = (np.zeros(shape) if extra is None
                       else np.asarray(extra, float).reshape(shape))
         self.tree = Tree(self.parents)
+        self.fit = None         # a finished `propagation.Propagation` of it, which takes long
         self.nodes = {}
         self._unit_of = {}      # name -> number of the unit, for nodes created so far
         for number, unit in enumerate(self.units):
@@ -182,7 +183,7 @@ class Tree:
 
 def as_nested(units, parents, extra):
     """One `Nested` for each unit that lies in no other, with all that lie in it.
-    A unit all by itself keeps the group it has."""
+    A unit all by itself keeps the group it has, and is not among those returned."""
     parents = np.asarray(parents, dtype=np.int64)
     top = np.where(parents < 0, np.arange(len(parents)), parents)
     while np.any(top[top] != top):

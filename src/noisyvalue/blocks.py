@@ -93,6 +93,12 @@ class Block(Group):
         self.placeholder = Unknown(self.base)
         self.placeholder.group = self
 
+    def give_prior(self, prior, kinds):
+        """As if made with these.  Only for a block that nothing was made from yet."""
+        if self.nodes or self._expanded is not None:
+            raise ValueError("This block is in use, so its factors cannot change")
+        self.prior_of_all, self.kinds = prior, np.asarray(kinds, dtype=np.int64)
+
     def node(self, position):
         """The unknown at a position."""
         name = self._names.get(position)

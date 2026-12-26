@@ -1,6 +1,6 @@
 # Design: cells tied across levels, with block sizes
 
-Status: steps 1 to 4 below are in the library. The rest is a proposal, and
+Status: steps 1 to 5 below are in the library. The rest is a proposal, and
 `example/prototypes/` has the experiment.
 
 ## Why
@@ -57,6 +57,9 @@ has to be a factor, solved together with the rest.
   each cell.
 - **`view(..., combine_levels=name)`** (done): the measurement whose numbers add up across levels,
   for example `"votingage * hispanic * cenrace"`. `True` still means the total.
+- **`view(..., area_prior="learned")`** (done): factors 3 and 4, for the numbers that tie levels, learned
+  from everything the view reads (`learning.py`). `view.area_prior` then has the result, an
+  `AreaPrior`, which can be given to another view instead of `"learned"`.
 
 ## What is fixed, and what is a choice
 
@@ -151,6 +154,27 @@ The truth in all of these is the published counts, which were themselves cleaned
    10 rounds, so a state would take in the order of an hour. That has not been run.
    Treating cells as independent given the size, as the prototype did, takes a third of the time, but
    with few cells and a sharp total its standard deviations were up to 2.4 times too large.
-5. Learned priors: `p(s)` and `p(x | expected count)` from everything a view reads, and rates from the
-   area around. Then the option in views.
+5. Done: learned priors, and the option in views. `learn_area_prior` learns the priors while the areas are
+   being solved for: each round, what is expected of each cell is taken from the current estimate of the area
+   around, and `p(s)` and `p(x | expected count)` from the current estimates of the cells. Then
+   it solves with those until nothing changes. Areas where people may live in group quarters
+   have finer cells than those that tie levels; the priors are of the latter.
+   Learning showed two faults in the solver of step 4, which are fixed. All blocks of a block group
+   made up for the same difference at once, and overshot; now they go one after the other. And when a block was
+   slowed down, it held on to an old estimate of those around it with the certainty of the new
+   one. On 670 random small trees, means are now within 0.05 standard deviations of the exact or
+   careful answer, and standard deviations within 12%.
+   Simulated noise on published counts, with priors learned from the one parish (`learned.py`):
+
+   | Parish | Draw | Blocks, error / stated | Precincts | District pieces | Pieces, error / stated | Parish total off by |
+   |---|---|---|---|---|---|---|
+   | Madison | 1 | 4.1 / 4.0 | 10 / 12 | 15 / 21 | 0.68 | 1.8 |
+   | St. Bernard | 1 | 7.0 / 6.8 | 23 / 22 | 38 / 30 | 1.11 | 2.5 |
+   | St. Bernard | 2 | 7.1 / 6.8 | 21 / 23 | 27 / 31 | 0.91 | 0.3 |
+   | Livingston | 3 | 7.0 / 6.1 | 21 / 17 | 44 / 33 | 1.33 | 3.3 |
+
+   (Madison with a stricter stopping rule.) These are the prototype's errors, more or less, including the
+   overconfidence of Livingston 3. Learning from more than one parish has not been tried. It takes 20 to 25
+   rounds, 3 to 7 minutes for each parish, so learning from a whole state at once would take many hours. Learning
+   from some parishes and giving the result to the rest should be enough.
 6. The Louisiana notebook again.

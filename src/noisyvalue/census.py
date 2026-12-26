@@ -1043,7 +1043,7 @@ def read(product, geography, queries, **kwargs):
     """
     options = {k: kwargs.pop(k) for k in
                ("nonnegative", "apply_constraints", "family", "strategy", "reconcile",
-                "combine_levels")
+                "combine_levels", "area_prior")
                if k in kwargs}
     view = product.view(geography, **options, **kwargs)
     return view.query(queries) if isinstance(queries, str) else view.queries(queries)
@@ -1058,7 +1058,7 @@ def _normalize_table(table):
 
 def get_pl94(geography, queries, state=None, county=None, *, table="person", root=None,
              nonnegative=None, apply_constraints=True, real_block_groups=False,
-             reconcile=None, combine_levels=False):
+             reconcile=None, combine_levels=False, area_prior=None):
     """Read PL94 NMF measurements through a throwaway view, tidily.
 
     A thin wrapper over `pl94_2020.view(...)` / `pl94_2020_units.view(...)`:
@@ -1095,6 +1095,10 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
         True ties them by their totals.  The name of a reconciled measurement,
         such as "hispanic * cenrace", ties them by each of its numbers, which
         makes sums over areas precise for those too, but takes longer.
+    area_prior : with `combine_levels`, "learned" assumes that the numbers which tie
+        levels are counts that vary around their average in the area around, as much
+        as they do in everything that is read.  Small areas become far more precise.
+        It takes several minutes for a county.
     real_block_groups : only valid with `geography="block group"`.  Reads at
         the block level and sums block measurements up to real tabulation
         block groups instead of the DAS spine's "optimized" ones -- far more
@@ -1133,7 +1137,7 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
         selection["root"] = root
     view = product.view(geography, nonnegative=nonnegative,
                         apply_constraints=apply_constraints, reconcile=reconcile,
-                        combine_levels=combine_levels, **selection)
+                        combine_levels=combine_levels, area_prior=area_prior, **selection)
     return view.queries(queries).rename(columns={"measurement": "query"})
 
 

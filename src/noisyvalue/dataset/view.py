@@ -37,6 +37,12 @@ numbers just gain from knowing the total better.  The name of a measurement, suc
 "hispanic * cenrace", ties areas by each of its numbers, which makes sums of any of
 them precise.  It must be one of the reconciled measurements.  The more numbers it has,
 the longer this takes: work grows with their cube, and memory with their square.
+
+`area_prior` adds what the smallest areas have in common: that the numbers which tie levels are
+counts, and are probably about as large as elsewhere in the area around, more or less.
+How much more or less is "learned" from everything that the view reads, or given, as the
+`area_prior` of another view.  It makes small areas far more precise, but it is an
+assumption, and it takes long: each area is solved for again and again.
 """
 
 import math
@@ -47,6 +53,7 @@ import numpy as np
 import pandas as pd
 
 from ..graph import operate
+from ..learning import AreaPrior, learn_area_prior
 from ..nested import Unit, as_nested
 from ..pandas import NoisyIntArray
 from ..sample import sample_noisy_values
@@ -61,7 +68,7 @@ MATERIALIZE_WARN_CELLS = 2_000_000
 class View:
     def __init__(self, product, geography, *, nonnegative=None,
                  apply_constraints=True, family=None, strategy=None,
-                 reconcile=None, combine_levels=False,
+                 reconcile=None, combine_levels=False, area_prior=None,
                  **selection):
         self.product = product
         self.plan = product.plan(geography)
@@ -86,6 +93,16 @@ class View:
         self._link = None         # the measurement that ties levels together
         if combine_levels:
             self._link = self._linking(combine_levels)
+        if area_prior is not None:
+            if not (isinstance(area_prior, AreaPrior) or
+                    isinstance(area_prior, str) and area_prior == "learned"):
+                raise ValueError('`area_prior` is "learned", or the `area_prior` of another view')
+            if self._link is None:
+                raise ValueError(
+                    "`area_prior` compares areas with the larger ones around them, so it needs "
+                    "`combine_levels`")
+        # An `AreaPrior`, once it is known
+        self.area_prior = area_prior
 
         product.source.check_selection(self.plan.read_level, self.selection)
 
@@ -276,7 +293,17 @@ class View:
                 parents[number[place]] = -1 if around is None else number[around]
             elif around is not None:
                 extra[number[around]] += unit
-        as_nested([units[place] for place in number], parents, extra)
+        groups = as_nested([units[place] for place in number], parents, extra)
+        if self.area_prior is None:
+            return
+        alone = [place for place, i in number.items() if parents[i] < 0 and i not in parents]
+        for _, geo in alone:
+            self._notes.append({
+                "geo": geo, "measurement": self._link.name, "kind": "no area prior", "source": "",
+                "cells": self._link.cells, "detail": "there is no larger area to compare it with"})
+        if groups:
+            given = self.area_prior if isinstance(self.area_prior, AreaPrior) else None
+            self.area_prior = learn_area_prior(groups, given)
 
     @staticmethod
     def _warn_size(total_cells):

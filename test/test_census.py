@@ -473,6 +473,28 @@ def test_levels_combined_by_each_number_of_a_measurement(spine_root):
     np.testing.assert_allclose(np.cov(draws), covariance, atol=1)
 
 
+def test_a_view_can_learn_a_prior_of_its_areas(spine_root):
+    root, blocks, _, _ = spine_root
+    _add_voting_age(root)
+    options = dict(reconcile=["votingage", "total"], combine_levels="votingage")
+    plain = _view(census.pl94_2020, root, "block", **options)
+    view = _view(census.pl94_2020, root, "block", area_prior="learned", **options)
+    small = [v.query("total").set_index("geocode")["value"][blocks["A01x"]] for v in (plain, view)]
+    before, after = (b.draws for v in small for b in sample_noisy_values(
+        v, n=20_000, rng=0, approximate=True))
+    assert after.std() < before.std()
+    assert view.area_prior.weights.sum() == pytest.approx(1)
+    again = _view(census.pl94_2020, root, "block", area_prior=view.area_prior, **options)
+    value = again.query("total").set_index("geocode")["value"][blocks["A01x"]]
+    draws = sample_noisy_values(value, n=20_000, rng=0, approximate=True)[0].draws
+    assert draws.mean() == pytest.approx(after.mean(), abs=0.5)
+
+    with pytest.raises(ValueError, match="needs `combine_levels`"):
+        _view(census.pl94_2020, root, "block", reconcile="all", area_prior="learned")
+    with pytest.raises(ValueError, match='is "learned"'):
+        _view(census.pl94_2020, root, "block", area_prior="flat", **options)
+
+
 def test_levels_are_combined_by_a_reconciled_measurement_of_everyone(spine_root):
     root, _, _, _ = spine_root
     with pytest.raises(ValueError, match="Possible are: 'total'"):
