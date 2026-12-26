@@ -16,9 +16,10 @@ an unknown puts that in the block's place.
 import numpy as np
 import scipy.sparse
 
-from .factors import Likelihood, Linear
+from .factors import Conditional, Likelihood, Linear, Prior
 from .graph import Name, Unknown
 from .groups import Group
+from .laws import Tabulated, Weights
 
 
 class Layout:
@@ -53,18 +54,36 @@ class Layout:
         return np.bincount(self.measured, self._weights * obs, self.size)
 
 
+class SharedSize:
+    """The prior of counts that share an unknown size, for many blocks.
+
+    `weights` says how common each size is.  The counts are of several kinds, and
+    `tables[k, i, s]` is the probability that one of kind `k` is `first + i` at size `s`.
+    """
+
+    def __init__(self, weights, first, tables):
+        self.weights = np.asarray(weights, dtype=float)
+        self.first = int(first)
+        self.tables = np.asarray(tables, dtype=float)
+        if self.tables.ndim != 3 or self.weights.shape != self.tables.shape[2:]:
+            raise ValueError("Tables must have a column for each size")
+
+
 class Block(Group):
     """A `Group` with the given `Layout`.  `obs` are its measurements, and
-    `totals` the values of its sums."""
+    `totals` the values of its sums.  If its members have a `prior`, a `SharedSize`,
+    `kinds` has the kind of each, or -1 for a member that has none."""
 
     ranges = {}
     priors = {}
     conditionals = {}
 
-    def __init__(self, layout, obs, totals, base=None):
+    def __init__(self, layout, obs, totals, base=None, prior=None, kinds=None):
         self.layout = layout
         self.obs = obs
         self.totals = totals
+        self.prior_of_all = prior
+        self.kinds = None if prior is None else np.asarray(kinds, dtype=np.int64)
         self.base = Name.fresh() if base is None else base     # starts the members' names
         self.nodes = {}         # name -> Unknown, for those created so far
         self._positions = {}    # name -> position, for the same
@@ -116,6 +135,15 @@ class Block(Group):
                     {nodes[i].name: int(sign)
                      for i, sign in zip(sums.indices[part], sums.data[part])},
                     float(total), float(total)))
+            prior = self.prior_of_all
+            if prior is not None:
+                size = Unknown(f"{self.base}[size]")
+                group.absorb(Group([size], [Prior(
+                    size.name, Tabulated, Weights(0, prior.weights))]))
+                for node, kind in zip(nodes, self.kinds):
+                    if kind >= 0:
+                        group.add(Conditional(
+                            node.name, size.name, prior.first, prior.tables[kind].T))
             self._expanded = group
         return self._expanded
 
@@ -123,12 +151,20 @@ class Block(Group):
         return self.expanded().editable()
 
     def copied(self, nodes):
-        new = Block(self.layout, self.obs, self.totals)
+        new = Block(self.layout, self.obs, self.totals,
+                    prior=self.prior_of_all, kinds=self.kinds)
         for name, node in self.nodes.items():
             new.place(nodes[name], self._positions[name])
         return new
 
     # What a `Group` keeps, for whoever asks
+
+    @property
+    def dependent(self):
+        return self.prior_of_all is not None
+
+    def without_prior(self):
+        return Block(self.layout, self.obs, self.totals)
 
     @property
     def linears(self):

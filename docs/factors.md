@@ -138,6 +138,10 @@ about 700 small random cases that the mixture solver can do exactly, means were 
 deviations, and standard deviations mostly within 15%, at worst 40% too large. It refuses an exact sum of fewer than five such
 values, for which it can be far too certain. Its draws are not whole numbers, and can go below 0.
 
+The `nested propagation` solver does the same for areas within areas, such as all blocks of a
+county. It works on one block at a time, and does the careful calculation only for cells that
+their priors do not nearly fix, about 30 of 252 in a Census block.
+
 `nv.explain(x, y)` shows how values would be computed:
 
 ```text

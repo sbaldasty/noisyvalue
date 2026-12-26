@@ -138,6 +138,11 @@ class Group:
         prior = self.priors.get(name)
         return None if isinstance(prior, Flat) else prior
 
+    @property
+    def dependent(self):
+        """Whether any member has a prior that depends on another."""
+        return bool(self.conditionals)
+
     def has_prior(self, name):
         """Whether a member has a prior, of its own or given another member."""
         return self.prior(name) is not None or name in self.conditionals

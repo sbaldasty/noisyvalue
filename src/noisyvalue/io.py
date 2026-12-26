@@ -12,7 +12,7 @@ from .contingency import NoisyContingencyTable
 from .core import NoisyFloat, NoisyInt, NoisyBool
 from .factors import Conditional, Flat, Likelihood, Linear, Prior, Range, Suppressed
 from .graph import Constant, Draw, Node, Operation, Unknown, walk
-from .blocks import Block, Layout
+from .blocks import Block, Layout, SharedSize
 from .groups import Group, groups_of
 from .nested import Nested, Unit
 from .laws import Binomial, DiscreteGaussian, DiscreteLaplace, Gaussian, Laplace
@@ -23,7 +23,7 @@ from .pandas import NoisyBoolArray, NoisyFloatArray, NoisyIntArray
 # Files of other versions are refused.  A file has the graph node by node, the
 # groups of unknowns with their factors, the large arrays that those refer to,
 # the layouts of groups that are blocks, and the container.
-VERSION = 19
+VERSION = 20
 
 
 class Serializer:
@@ -629,6 +629,11 @@ def group_to_dict(group, tables, layouts):
             "members": {name: group.position(name) for name in group.nodes},
             "obs": np.asarray(group.obs).tolist(),
             "totals": np.asarray(group.totals).tolist(),
+            **({} if group.prior_of_all is None else {"prior": {
+                "weights": tables.add(group.prior_of_all.weights),
+                "first": group.prior_of_all.first,
+                "tables": tables.add(group.prior_of_all.tables),
+                "kinds": group.kinds.tolist()}}),
         }
     return {
         "members": list(group.nodes),
@@ -642,8 +647,12 @@ def group_from_dict(d, built, tables, layouts):
                   tuple(unit["positions"]), tuple(unit["offsets"]))
              for unit in d["units"]], d["parents"], d["extra"], d["base"])
     if "layout" in d:
+        prior = d.get("prior")
         block = Block(layouts[d["layout"]], np.array(d["obs"]), np.array(d["totals"], dtype=float),
-                      base=d["base"])
+                      base=d["base"], **({} if prior is None else dict(
+                          prior=SharedSize(tables[prior["weights"]], prior["first"],
+                                           tables[prior["tables"]]),
+                          kinds=prior["kinds"])))
         for name, position in d["members"].items():
             block.place(built[name], position)
         return block

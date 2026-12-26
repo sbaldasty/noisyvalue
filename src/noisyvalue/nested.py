@@ -93,6 +93,10 @@ class Nested(Group):
         return self.expanded().factors
 
     @property
+    def dependent(self):
+        return any(unit.group.dependent for unit in self.units)
+
+    @property
     def linears(self):
         return self.expanded().linears
 
@@ -164,6 +168,16 @@ class Tree:
         order = np.argsort(depth, kind="stable")
         # The units at each depth, from the root's children on
         self.levels = np.split(order, np.cumsum(np.bincount(depth))[:-1])[1:]
+
+    def children(self):
+        """For each unit, the numbers of those directly inside it."""
+        result = [()] * self.size
+        order = np.argsort(self.parents, kind="stable")
+        order = order[self.parents[order] >= 0]
+        above, starts = np.unique(self.parents[order], return_index=True)
+        for unit, children in zip(above, np.split(order, starts[1:])):
+            result[unit] = children
+        return result
 
 
 def as_nested(units, parents, extra):

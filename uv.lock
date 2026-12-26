@@ -480,6 +480,7 @@ dependencies = [
     { name = "pandas" },
     { name = "polars" },
     { name = "scipy" },
+    { name = "threadpoolctl" },
 ]
 
 [package.optional-dependencies]
@@ -520,6 +521,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "scipy", specifier = ">=1.17.1" },
     { name = "statsmodels", marker = "extra == 'dev'", specifier = ">=0.14.6" },
+    { name = "threadpoolctl", specifier = ">=3.5" },
 ]
 provides-extras = ["opendp", "dev", "docs"]
 

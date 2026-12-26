@@ -1,6 +1,6 @@
 # Design: cells tied across levels, with block sizes
 
-Status: steps 1 to 3 below are in the library. The rest is a proposal, and
+Status: steps 1 to 4 below are in the library. The rest is a proposal, and
 `example/prototypes/` has the experiment.
 
 ## Why
@@ -51,8 +51,10 @@ has to be a factor, solved together with the rest.
   not just one. The total is the special case of one.
 - **`MixtureSolver`** (done), exact: tries every size. It takes sums that nest, and few sizes. One block
   of 252 cells with its total takes 0.1 seconds.
-- **`PropagationSolver`** (done), approximate: for overlapping sums or many sizes, in ordinary groups. The one
-  for `Nested` groups is not built.
+- **`PropagationSolver`** (done), approximate: for overlapping sums or many sizes, in ordinary groups. 
+- **`NestedPropagationSolver`** (done), approximate: the same for `Nested` groups, in `propagation.py`.
+  The prior is stored once for all blocks (`SharedSize` in `blocks.py`), and each block only has the kind of
+  each cell.
 - **`view(..., combine_levels=name)`** (done): the measurement whose numbers add up across levels,
   for example `"votingage * hispanic * cenrace"`. `True` still means the total.
 
@@ -141,8 +143,14 @@ The truth in all of these is the published counts, which were themselves cleaned
    approximate one was checked against it on about 700 random cases (`factors.md`). It treats the cells
    of a block as related in what the measurements say, given each size; the prototype did not, which made single cells
    up to 40% too certain when there were few of them with a sharp total.
-4. The approximate solver for `Nested` groups, fast enough for a state. Check: against step 3 on small trees,
-   then the simulations above.
+4. Done: the approximate solver for `Nested` groups. On about 1,000 random small trees, means were
+   within 0.1 standard deviations of the exact or careful answer, and standard deviations typically
+   within 5%, at worst 26%. It refuses exact sums directly over blocks. On simulated St. Bernard parish, with
+   the priors that the prototype learned, errors are those of the prototype (district pieces 30 people,
+   0.97 of what is stated). Each block costs about 12 ms of computing per round and a parish takes about
+   10 rounds, so a state would take in the order of an hour. That has not been run.
+   Treating cells as independent given the size, as the prototype did, takes a third of the time, but
+   with few cells and a sharp total its standard deviations were up to 2.4 times too large.
 5. Learned priors: `p(s)` and `p(x | expected count)` from everything a view reads, and rates from the
    area around. Then the option in views.
 6. The Louisiana notebook again.

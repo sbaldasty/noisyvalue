@@ -23,6 +23,7 @@ there is one more to try:
   continuous, so that `GaussianSolver` can solve for them
 - `PropagationSolver`: priors that depend on other unknowns, by finding Gaussians to put in
   their place
+- `NestedPropagationSolver`: the same for areas within areas (`propagation.py`)
 - `NestedSolver`: as `ContinuousSolver` for areas within areas (`nested.py`), one at a time and
   then all of them through their links
 
@@ -41,7 +42,10 @@ import scipy.sparse
 import scipy.sparse.csgraph
 import scipy.special
 
+from . import propagation
+from .blocks import Block
 from .factors import Linear
+from .gaussian import directions as _directions, inverse as _inverse
 from .laws import DiscreteGaussian, Gaussian
 from .nested import KNOWN, Nested
 from .messages import Contradiction, Table, belief, has_table
@@ -52,6 +56,7 @@ class Solver:
 
     name = None
     conditional = False     # whether it is for groups with `Conditional`s, or for others
+    nested = False          # whether it is for `Nested` groups, or for others
 
     @classmethod
     def refusal(cls, group):
@@ -122,16 +127,16 @@ def solve(group, wanted=None, approximate=False):
 
 def _refusal(solver, group):
     """`solver.refusal(group)`, found once for all blocks of one layout."""
-    if (solver is NestedSolver) != isinstance(group, Nested):
+    if solver.nested != isinstance(group, Nested):
         return "it does not take " + (
-            "areas tied together level by level" if solver is not NestedSolver else
+            "areas tied together level by level" if not solver.nested else
             "values other than areas tied together level by level")
-    if bool(group.conditionals) != solver.conditional:
+    if group.dependent != solver.conditional:
         return "it " + (
             "takes only values whose priors depend on another value" if solver.conditional else
             "does not take priors that depend on another value")
-    if group.layout is None:
-        return solver.refusal(group)
+    if group.layout is None or group.dependent:
+        return solver.refusal(group.expanded() if group.layout is not None else group)
     known = group.layout.refusals
     if solver not in known:
         known[solver] = solver.refusal(group.expanded())
@@ -427,13 +432,17 @@ class NestedSolver(Solver):
     """
 
     name = "nested"
+    nested = True
     approximation = ContinuousSolver.approximation
 
     @classmethod
     def refusal(cls, group):
-        kinds = {id(unit.group.layout): unit.group for unit in group.units
-                 if unit.group.layout is not None}
-        singles = (unit.group for unit in group.units if unit.group.layout is None)
+        return cls._refusal_of([unit.group for unit in group.units])
+
+    @staticmethod
+    def _refusal_of(groups):
+        kinds = {id(group.layout): group for group in groups if group.layout is not None}
+        singles = (group for group in groups if group.layout is None)
         for part in (*kinds.values(), *singles):
             reason = _refusal(ContinuousSolver, part)
             if reason is not None:
@@ -477,8 +486,12 @@ class NestedSolution(Solution):
         kind = np.empty(len(group.units), dtype=np.int64)
         kinds, covariances = {}, []     # units whose links are measured alike
         alike = {}
+        areas = []          # those with priors that depend on their size
         for number, unit in enumerate(group.units):
             rows, positions = located.get(number, ((), ()))
+            if unit.group.dependent:
+                areas.append((number, unit, rows, positions))
+                continue
             alike.setdefault((unit.group.layout, unit.positions, tuple(positions)), []).append(
                 (number, rows))
         for (layout, links, positions), found in alike.items():
@@ -498,6 +511,8 @@ class NestedSolution(Solution):
                 kind[numbers] = kinds[key]
                 self._add_alike(layout, links, positions, units, offsets, numbers, rows,
                                 mean, covariances[kinds[key]])
+        if areas:
+            self._add_dependent(group, areas, mean, kind, covariances)
         if group.links == 1:
             self._links = _TreeTotals(
                 group.tree, mean[:, 0], np.array(covariances)[kind, 0, 0], group.extra[:, 0])
@@ -553,6 +568,63 @@ class NestedSolution(Solution):
         if directions.shape[1]:
             self._residuals.append((directions, rows))
 
+    def _add_dependent(self, group, areas, mean, kind, covariances):
+        """Fit the units with priors that depend on their size, given all the others."""
+        measured, numbers, prepared = [], {}, []
+        for number, unit, rows, positions in areas:
+            block = unit.group
+            cells = _in_cells(block.layout, (block.kinds >= 0).tobytes())
+            key = cells, unit.positions
+            if key not in numbers:
+                numbers[key] = len(measured)
+                links = np.array([np.zeros(cells.matrix.shape[1]) if p == KNOWN
+                                  else cells.matrix[p] for p in unit.positions])
+                measured.append(propagation.Measured.of(cells.precision, links))
+            shift = cells.shift @ block.totals
+            offset = np.array([o + (0 if p == KNOWN else shift[p])
+                               for p, o in zip(unit.positions, unit.offsets)])
+            prepared.append((propagation.Area(
+                number, numbers[key], cells.weighted(block, shift), offset,
+                block.prior_of_all, block.kinds[block.kinds >= 0]), shift))
+        fit = propagation.Propagation(
+            group.tree, mean, kind, covariances, group.extra,
+            [area for area, _ in prepared], measured)
+
+        units = np.array([area.unit for area, _ in prepared])
+        mean[units] = fit.link_means()
+        for i, unit in enumerate(units):
+            kind[unit] = len(covariances)
+            covariances.append(_Fitted(fit, i) if group.links > 1 else fit.link_covariance(i))
+
+        alike = {}      # shared loads, where the links say everything about the cells
+        for i, (number, unit, rows, positions) in enumerate(areas):
+            if not len(rows):
+                continue
+            area, shift = prepared[i]
+            cells = _in_cells(unit.group.layout, (unit.group.kinds >= 0).tobytes())
+            reads, rows = cells.matrix[list(positions)], np.array(rows)
+            links = measured[area.measured]
+            if links.all_cells:
+                load = reads[:, links.cells]
+                alike.setdefault((area.measured, tuple(positions)), (load, [], []))
+                _, those, their_rows = alike[area.measured, tuple(positions)]
+                those.append(number)
+                their_rows.append(rows)
+                self._shift[rows] = shift[list(positions)] - load @ area.offset
+                continue
+            center, covariance = fit.cells(i)
+            across = reads @ covariance @ links.links.T
+            load = across @ _inverse(links.link_covariance(covariance))
+            left = reads @ covariance @ reads.T - load @ across.T
+            self._shift[rows] = (shift[list(positions)] + reads @ center
+                                 - load @ (area.offset + links.links @ center))
+            self._readers.append(_Readers(np.array([number]), rows[None], load))
+            directions = _directions((left + left.T) / 2, np.diag(covariance).max())
+            if directions.shape[1]:
+                self._residuals.append((directions, rows[None]))
+        for load, those, rows in alike.values():
+            self._readers.append(_Readers(np.array(those), np.array(rows), load))
+
     def draw(self, rng, n):
         x = self._links.draw(rng, n, self._readers, len(self._wanted))
         x += self._shift[:, None]
@@ -598,39 +670,54 @@ def _link_covariance(layout, links):
     return covariance
 
 
+class _Fitted:
+    """In place of a `_Kind`, for a unit fitted by a `Propagation`."""
+
+    def __init__(self, fit, number):
+        self._fit, self._number = fit, number
+
+    @property
+    def covariance(self):
+        return self._fit.link_covariance(self._number)
+
+
+class _InCells:
+    """The members of blocks of one layout in terms of some of them, the cells: they are
+    `shift @ totals + matrix @ cells`.  `precision` is that of the cells from
+    all measurements."""
+
+    def __init__(self, layout, cells):
+        sums = layout.sums.toarray()
+        others = np.flatnonzero(~cells)
+        self.cells = np.flatnonzero(cells)
+        if len(others) != len(sums) or (
+                len(others) and np.linalg.matrix_rank(sums[:, others]) < len(others)):
+            raise NotImplementedError(
+                "exact sums have to give every value without a prior from those with one, "
+                "and say nothing else")
+        solved = np.linalg.inv(sums[:, others])
+        self.matrix = np.zeros((layout.size, len(self.cells)))
+        self.matrix[self.cells, np.arange(len(self.cells))] = 1
+        self.matrix[others] = -solved @ sums[:, self.cells]
+        self.shift = np.zeros((layout.size, len(sums)))
+        self.shift[others] = solved
+        self._weighted = self.matrix.T / layout.variance
+        self.precision = self._weighted @ self.matrix
+
+    def weighted(self, block, shift):
+        """`precision` times the mean of the cells from the measurements of a block."""
+        return self._weighted @ (block.layout.centers(block.obs) - shift)
+
+
+@functools.lru_cache(maxsize=64)
+def _in_cells(layout, cells):
+    return _InCells(layout, np.frombuffer(cells, dtype=bool))
+
+
 def _single(group):
     """The mean and variance of a lone unknown with Gaussian measurements."""
     (name,) = group.nodes
     return _single_member(group, name)
-
-
-def _directions(covariance, scale):
-    """A matrix that turns standard Gaussians into ones with this covariance,
-    without the directions that hardly vary compared to the variance `scale`."""
-    values, vectors = np.linalg.eigh(covariance)
-    free = values > 1e-12 * scale
-    return vectors[:, free] * np.sqrt(values[free])
-
-
-def _inverse(covariance):
-    """The inverse of a covariance, or where some directions do not vary, the
-    pseudoinverse, which leaves those out."""
-    result = np.zeros_like(covariance)
-    free = np.flatnonzero(np.diag(covariance) > 0)
-    spread = np.sqrt(np.diag(covariance)[free])
-    scaled = covariance[np.ix_(free, free)] / spread / spread[:, None]
-    try:
-        singular = np.diag(np.linalg.cholesky(scaled)).min(initial=1) < 1e-4
-    except np.linalg.LinAlgError:
-        singular = True
-    if singular:
-        values, vectors = np.linalg.eigh(scaled)
-        varies = values > 1e-10 * max(1, len(values))
-        inverse = vectors[:, varies] / values[varies] @ vectors[:, varies].T
-    else:
-        inverse = np.linalg.inv(scaled)
-    result[np.ix_(free, free)] = (inverse + inverse.T) / 2 / spread / spread[:, None]
-    return result
 
 
 class _TreeTotals:
@@ -649,9 +736,9 @@ class _TreeTotals:
         self._extra = extra
         for units in (*reversed(tree.levels), np.array([tree.root])):
             inner = units[self.inside_s[units] > 0]
-            own, other = 1 / self.s[inner], 1 / self.inside_s[inner]
-            self.mu[inner] = (own * self.mu[inner] + other * self.inside_mu[inner]) / (own + other)
-            self.s[inner] = 1 / (own + other)
+            own, other = self.s[inner], self.inside_s[inner]    # `own` is 0 if it is known
+            self.mu[inner] = (other * self.mu[inner] + own * self.inside_mu[inner]) / (own + other)
+            self.s[inner] = own * other / (own + other)
             above = tree.parents[units]
             if above[0] >= 0:
                 np.add.at(self.inside_s, above, self.s[units])
@@ -768,12 +855,7 @@ class _TreeCells:
         self.kinds, numbers = [], {}
         self._spreads = {}      # kinds of units and how many -> directions of their sum
         self._inverses = {}     # the same -> inverse of the covariance of their sum
-        self.children = [()] * tree.size
-        order = np.argsort(tree.parents, kind="stable")
-        order = order[tree.parents[order] >= 0]
-        above, starts = np.unique(tree.parents[order], return_index=True)
-        for unit, children in zip(above, np.split(order, starts[1:])):
-            self.children[unit] = children
+        self.children = tree.children()
         for units in (*reversed(tree.levels), np.array([tree.root])):
             for unit in units:
                 inside = self._count(self.children[unit])
@@ -798,7 +880,7 @@ class _TreeCells:
 
     def _combine(self, own, inside):
         if not inside:
-            return _Kind(own)
+            return own if isinstance(own, _Fitted) else _Kind(own)
         total = self._covariance_of(inside)
         gain = total @ _inverse(total + own)
         covariance = total - gain @ total
@@ -1226,6 +1308,7 @@ class MixtureSolver(Solver):
 
     @classmethod
     def solve(cls, group, wanted):
+        group = group.expanded()
         given = _conditions(group)
         possible = []
         for name in given:
@@ -1344,8 +1427,8 @@ class MixtureSolution(Solution):
             for solution in solutions:
                 values = solution.transform(u[first:first + solution.dims, some])
                 first += solution.dims
-                for name, x in values.items():
-                    result[name][some] = x
+                for name in result.keys() & values.keys():   # there may be others
+                    result[name][some] = values[name]
         return result
 
 
@@ -1406,6 +1489,7 @@ class PropagationSolver(Solver):
 
     @classmethod
     def solve(cls, group, wanted):
+        group = group.expanded()
         given = _conditions(group)
         if set(given) & set(wanted):
             raise NotImplementedError(
@@ -1580,6 +1664,60 @@ def _log_integral(mean, variance, precision, weighted):
             - math.log(scale) / 2)
 
 
+class NestedPropagationSolver(Solver):
+    """As `NestedSolver`, where the smallest units are blocks with a `SharedSize`.
+
+    `propagation.py` puts a Gaussian in the place of the priors of each.  This does what
+    `PropagationSolver` does, and gives nearly the same, but it works on one area at
+    a time, and saves work on cells that their priors nearly fix.
+    """
+
+    name = "nested propagation"
+    conditional = True
+    nested = True
+    approximation = PropagationSolver.approximation
+
+    @classmethod
+    def refusal(cls, group):
+        plain, seen, inner = [], set(), set(group.tree.inner.tolist())
+        for number, unit in enumerate(group.units):
+            block = unit.group
+            if not block.dependent:
+                plain.append(block)
+                continue
+            if not isinstance(block, Block):
+                return "it takes priors that depend on a size only for whole blocks"
+            if number in inner:
+                return "it takes priors only for areas that contain no others"
+            key = block.layout, (block.kinds >= 0).tobytes()
+            if key in seen:
+                continue
+            seen.add(key)
+            reason = _refusal(ContinuousSolver, block.without_prior())
+            if reason is None and block.layout.law is not DiscreteGaussian:
+                reason = "it takes discrete Gaussian noise only"
+            if reason is not None:
+                return reason
+            try:
+                _in_cells(*key)
+            except NotImplementedError as error:
+                return str(error)
+        # Few whole numbers with an exact sum: see `PropagationSolver.FEWEST`.  With 5 to 7
+        # areas, a third of random cases did not settle or were far too certain
+        for number, unit in enumerate(group.units):
+            parent = group.parents[number]
+            if unit.group.dependent and parent >= 0 and KNOWN in group.units[parent].positions:
+                return ("it takes no exact sums of areas with priors, only of larger areas, as "
+                        "it could be far too certain")
+        return NestedSolver._refusal_of(plain)
+
+    @classmethod
+    def solve(cls, group, wanted):
+        solution = NestedSolution(group, wanted)
+        solution.solver, solution.approximation = cls.name, cls.approximation
+        return solution
+
+
 def _single_member(group, name):
     """The mean and variance of a member from its Gaussian measurements alone."""
     laws = group.laws(name)
@@ -1624,4 +1762,5 @@ class JointSolution(Solution):
 SOLVERS = (DirectSolver, GaussianSolver, TreeSolver, MixtureSolver)
 
 # Tried after those, for groups that permit it.
-APPROXIMATE_SOLVERS = (ContinuousSolver, PropagationSolver, NestedSolver)
+APPROXIMATE_SOLVERS = (
+    ContinuousSolver, PropagationSolver, NestedSolver, NestedPropagationSolver)
