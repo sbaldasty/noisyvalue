@@ -145,8 +145,8 @@ def _refusal(solver: type[Solver], group: Group) -> str | None:
         return "it " + (
             "takes only values whose priors depend on another value" if solver.conditional else
             "does not take priors that depend on another value")
-    if group.layout is None or group.dependent:
-        return solver.refusal(group.expanded() if group.layout is not None else group)
+    if not isinstance(group, Block) or group.dependent:
+        return solver.refusal(group.expanded() if isinstance(group, Block) else group)
     known = group.layout.refusals
     if solver not in known:
         known[solver] = solver.refusal(group.expanded())
@@ -257,7 +257,7 @@ class GaussianSolver(Solver):
 
     @classmethod
     def solve(cls, group, wanted):
-        if group.layout is not None:
+        if isinstance(group, Block):
             return GaussianSolution(
                 wanted, [group.position(name) for name in wanted], _layout_system(group.layout),
                 group.layout.centers(group.obs), group.totals)
@@ -451,8 +451,8 @@ class NestedSolver(Solver):
 
     @staticmethod
     def _refusal_of(groups):
-        kinds = {id(group.layout): group for group in groups if group.layout is not None}
-        singles = (group for group in groups if group.layout is None)
+        kinds = {id(group.layout): group for group in groups if isinstance(group, Block)}
+        singles = (group for group in groups if not isinstance(group, Block))
         for part in (*kinds.values(), *singles):
             reason = _refusal(ContinuousSolver, part)
             if reason is not None:
@@ -518,7 +518,8 @@ class NestedSolution(Solution):
             if unit.group.dependent:
                 areas.append((number, unit, rows, positions))
                 continue
-            alike.setdefault((unit.group.layout, unit.positions, tuple(positions)), []).append(
+            layout = unit.group.layout if isinstance(unit.group, Block) else None
+            alike.setdefault((layout, unit.positions, tuple(positions)), []).append(
                 (number, rows))
         for (layout, links, positions), found in alike.items():
             for start in range(0, len(found), 5000):

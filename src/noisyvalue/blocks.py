@@ -93,11 +93,9 @@ class Block(Group):
     priors = {}
     conditionals = {}
 
-    layout: Layout
-
     def __init__(self, layout: Layout, obs: np.ndarray, totals: np.ndarray, base: str | None = None,
                  prior: SharedSize | None = None, kinds: npt.ArrayLike | None = None) -> None:
-        self.layout = layout  # type: ignore
+        self.layout = layout
         self.obs = obs
         self.totals = totals
         self.prior_of_all = prior
@@ -192,12 +190,11 @@ class Block(Group):
         return Block(self.layout, self.obs, self.totals)
 
     @property
-    def linears(self) -> dict[frozenset[tuple[str, int]], Linear]:  # type: ignore
+    def linears(self) -> Mapping[frozenset[tuple[str, int]], Linear]:
         return self.expanded().linears
 
     @property
-    def measurements(  # type: ignore
-            self) -> dict[str, tuple[Likelihood | Suppressed, ...]]:
+    def measurements(self) -> Mapping[str, tuple[Likelihood | Suppressed, ...]]:
         return self.expanded().measurements
 
     def integer_valued(self, name: str) -> bool:

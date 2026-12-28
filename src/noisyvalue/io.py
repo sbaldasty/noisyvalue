@@ -622,7 +622,7 @@ def group_to_dict(group, tables, layouts):
             "extra": group.extra.tolist(),
             "base": group.placeholder.name,
         }
-    if group.layout is not None:
+    if isinstance(group, Block):
         return {
             "layout": layouts.setdefault(group.layout, len(layouts)),
             "base": group.base,

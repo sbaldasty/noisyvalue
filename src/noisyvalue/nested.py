@@ -117,12 +117,11 @@ class Nested(Group):
         return any(unit.group.dependent for unit in self.units)
 
     @property
-    def linears(self) -> dict[frozenset[tuple[str, int]], Linear]:  # type: ignore
+    def linears(self) -> Mapping[frozenset[tuple[str, int]], Linear]:
         return self.expanded().linears
 
     @property
-    def measurements(  # type: ignore
-            self) -> dict[str, tuple[Likelihood | Suppressed, ...]]:
+    def measurements(self) -> Mapping[str, tuple[Likelihood | Suppressed, ...]]:
         return self.expanded().measurements
 
     @property

@@ -23,7 +23,6 @@ from .factors import Conditional, Flat, Likelihood, Linear, Prior, Range, Suppre
 from .graph import Draw, Unknown, nodes_among, plain_params
 
 if TYPE_CHECKING:
-    from .blocks import Layout
     from .factors import Factor
     from .graph import Node
     from .laws import Law
@@ -41,27 +40,37 @@ class Group:
     at it.
     """
 
-    layout: Layout | None = None   # see `blocks.Block`, which stores a group as arrays
     # An `Unknown` that stands for those without a node, in the kinds of group that
     # create nodes only when asked
     placeholder: Unknown | None = None
 
     nodes: dict[str, Unknown]
-    linears: dict[frozenset[tuple[str, int]], Linear]
     ranges: dict[str, Range]
     priors: dict[str, Prior | Flat]
     conditionals: dict[str, Conditional]
-    measurements: dict[str, tuple[Likelihood | Suppressed, ...]]
 
     def __init__(self, nodes: Iterable[Unknown], factors: Iterable[Factor] = ()) -> None:
         self.nodes = {node.name: node for node in nodes}
-        self.linears = {}       # frozenset of the terms of a Linear -> the Linear
+        self._linears: dict[frozenset[tuple[str, int]], Linear] = {}
         self.ranges = {}        # name -> Range
         self.priors = {}        # name -> Prior or Flat
         self.conditionals = {}  # name -> Conditional
-        self.measurements = {}  # name -> tuple of Likelihood and Suppressed
+        self._measurements: dict[str, tuple[Likelihood | Suppressed, ...]] = {}
         for factor in factors:
             self.add(factor)
+
+    # Not to be changed by others, as kinds of group that store them differently
+    # (`blocks.Block`, `nested.Nested`) only make them when asked
+
+    @property
+    def linears(self) -> Mapping[frozenset[tuple[str, int]], Linear]:
+        """The `Linear`s, by the set of their terms."""
+        return self._linears
+
+    @property
+    def measurements(self) -> Mapping[str, tuple[Likelihood | Suppressed, ...]]:
+        """The measurements of each member that has any, by name."""
+        return self._measurements
 
     @property
     def factors(self) -> tuple[Factor, ...]:
@@ -103,7 +112,7 @@ class Group:
             if known is not None:
                 factor = Linear(
                     factor.terms, max(known.low, factor.low), min(known.high, factor.high))
-            self.linears[terms] = factor
+            self._linears[terms] = factor
         elif isinstance(factor, Range):
             known = self.ranges.get(factor.name)
             if known is not None:
@@ -129,7 +138,7 @@ class Group:
                     others.append(known)
                 else:
                     factor = both
-            self.measurements[factor.name] = (*others, factor)
+            self._measurements[factor.name] = (*others, factor)
         else:
             raise TypeError(f"Not a factor: {factor!r}")
 
@@ -140,11 +149,11 @@ class Group:
     def absorb(self, other: Group) -> None:
         """Add the members and factors of `other`, which shares none."""
         self.nodes.update(other.nodes)
-        self.linears.update(other.linears)
+        self._linears.update(other.linears)
         self.ranges.update(other.ranges)
         self.priors.update(other.priors)
         self.conditionals.update(other.conditionals)
-        self.measurements.update(other.measurements)
+        self._measurements.update(other.measurements)
 
     def range(self, name: str) -> tuple[float, float]:
         """The ends of a member's range, as plain numbers."""

@@ -38,7 +38,7 @@ def test_a_block_says_the_same_as_its_expanded_group():
         node = block.node(i)
         assert _moments(block, node) == pytest.approx(_moments(block.expanded(), node))
     group = block.expanded()
-    assert group.layout is None and group.members == block.members == 8
+    assert not isinstance(group, Block) and group.members == block.members == 8
     assert len(group.linears) == 4 and len(block.factors) == len(group.factors) == 12
 
 
@@ -79,7 +79,7 @@ def test_assumptions_replace_the_block():
     block = _block()
     earlier, = _values(block, [4])
     assume_equal(earlier, NoisyInt.observe(20, DiscreteGaussian, scale=1))
-    assert earlier._root.group.layout is None
+    assert not isinstance(earlier._root.group, Block)
     # An unknown asked for afterwards is in the new group too
     later, = _values(block, [0])
     assert later._root.group is earlier._root.group
@@ -98,7 +98,7 @@ def test_copies_and_files_keep_blocks(tmp_path):
     for again in (nv.copy(*values), loaded):
         groups = {id(v._root.group): v._root.group for v in again}
         (one, other) = groups.values()
-        assert one.layout is other.layout is not None and len(one.nodes) == 2
+        assert isinstance(one, Block) and one.layout is other.layout and len(one.nodes) == 2
         for old, new in zip(values, again):
             assert _moments(new._root.group, new._root) == pytest.approx(
                 _moments(old._root.group, old._root))
