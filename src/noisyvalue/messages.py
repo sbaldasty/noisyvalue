@@ -3,9 +3,17 @@
 These are the messages that `solvers.TreeSolver` passes along sums.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 
 from .factors import Prior
+
+if TYPE_CHECKING:
+    from .factors import LawFactor, Linear
+    from .groups import Group
 
 
 class Contradiction(ValueError):
@@ -13,7 +21,7 @@ class Contradiction(ValueError):
     probability is large enough to compute.  `factor` is the `Linear` at
     which that showed, if any."""
 
-    factor = None
+    factor: Linear | None = None
 
 
 class Table:
@@ -31,7 +39,7 @@ class Table:
     # Most table entries `draw_part` works on at once
     CHUNK = 4_000_000
 
-    def __init__(self, start, weights, log_mass=0.0):
+    def __init__(self, start: int, weights: np.ndarray, log_mass: float = 0.0) -> None:
         total = weights.sum()
         nonzero = np.flatnonzero(weights > self.TINY * total)
         if nonzero.size == 0 or not np.isfinite(total):
@@ -44,7 +52,7 @@ class Table:
         self._below = np.concatenate([[0.0], np.cumsum(self.weights)])
         self._above = np.concatenate([np.cumsum(self.weights[::-1])[::-1], [0.0]])
 
-    def times(self, other):
+    def times(self, other: Table) -> Table:
         """The product of two beliefs about one unknown."""
         start = max(self.start, other.start)
         end = min(self.start + len(self.weights), other.start + len(other.weights))
@@ -54,15 +62,15 @@ class Table:
                      * other.weights[start - other.start:end - other.start],
                      self.log_mass + other.log_mass)
 
-    def negated(self):
+    def negated(self) -> Table:
         return Table(-(self.start + len(self.weights) - 1), self.weights[::-1], self.log_mass)
 
-    def plus(self, other):
+    def plus(self, other: Table) -> Table:
         """The sum of two independent quantities."""
         return Table(self.start + other.start, np.convolve(self.weights, other.weights),
                      self.log_mass + other.log_mass)
 
-    def given_sum(self, sign, other, low, high):
+    def given_sum(self, sign: int, other: Table, low: float, high: float) -> Table:
         """This quantity `x`, given `low <= sign * x + other <= high`."""
         x = self.start + np.arange(len(self.weights))
         first, end = other._range(low - sign * x, high - sign * x)
@@ -77,7 +85,7 @@ class Table:
         return Table(self.start, self.weights * np.maximum(mass, 0.0),
                      self.log_mass + other.log_mass)
 
-    def tilted(self, slope):
+    def tilted(self, slope: float) -> Table:
         """This distribution reweighted by `exp(slope * value)`."""
         exponents = slope * np.arange(len(self.weights))
         # Zero weights stay zero whatever their exponent
@@ -88,17 +96,18 @@ class Table:
         return Table(self.start, weights, self.log_mass + highest + slope * self.start)
 
     @property
-    def moments(self):
+    def moments(self) -> tuple[float, float]:
         """The mean and variance."""
         offset = np.arange(len(self.weights))
         mean = self.weights @ offset
         return self.start + mean, self.weights @ (offset - mean) ** 2
 
-    def draw(self, u):
+    def draw(self, u: np.ndarray) -> np.ndarray:
         """Values at the quantiles `u`; uniform `u` gives random draws."""
         return self.draw_between(-np.inf, np.inf, u)
 
-    def draw_between(self, low, high, u):
+    def draw_between(self, low: float | np.ndarray, high: float | np.ndarray,
+                     u: np.ndarray) -> np.ndarray:
         """As `draw`, restricted to `[low, high]`, which may vary per draw."""
         first, end = self._range(low, high)
         from_below = self._below[first] + u * (self._below[end] - self._below[first])
@@ -109,7 +118,7 @@ class Table:
             np.searchsorted(self._below, from_below, side="right") - 1)
         return self.start + np.clip(index, first, end - 1)
 
-    def draw_part(self, rest, total, u):
+    def draw_part(self, rest: Table, total: np.ndarray, u: np.ndarray) -> np.ndarray:
         """As `draw`, given that this plus the independent `rest` is `total`."""
         # One row of conditional probabilities per distinct total
         totals, row = np.unique(np.asarray(total).astype(int), return_inverse=True)
@@ -123,7 +132,8 @@ class Table:
                 rest, totals[i * chunk:(i + 1) * chunk], row[draws] - i * chunk, u[draws])
         return result
 
-    def _draw_rows(self, rest, totals, row, u):
+    def _draw_rows(self, rest: Table, totals: np.ndarray, row: np.ndarray,
+                   u: np.ndarray) -> np.ndarray:
         other = totals[:, None] - self.start - np.arange(len(self.weights)) - rest.start
         inside = (other >= 0) & (other < len(rest.weights))
         joint = self.weights * np.where(
@@ -138,20 +148,22 @@ class Table:
         index = np.searchsorted(flat, row + u, side="right") - row * len(self.weights)
         return self.start + np.clip(index, 0, last[row])
 
-    def _range(self, low, high):
-        """Positions `[first, end)` of the integers in `[low, high]`."""
+    def _range(self, low: float | np.ndarray,
+               high: float | np.ndarray) -> tuple[Any, Any]:
+        """Positions `[first, end)` of the integers in `[low, high]`, as arrays or,
+        for a single range, as numbers."""
         size = len(self.weights)
         first = np.clip(np.ceil(np.asarray(low, dtype=float)) - self.start, 0, size)
         end = np.clip(np.floor(np.asarray(high, dtype=float)) - self.start + 1, 0, size)
         return first.astype(int), np.maximum(first, end).astype(int)
 
 
-def has_table(factor):
+def has_table(factor: LawFactor) -> bool:
     """Whether a `LawFactor` can be written as a `Table`."""
     return hasattr(factor.law, "tabulate")
 
 
-def belief(group, name, low=-np.inf, high=np.inf):
+def belief(group: Group, name: str, low: float = -np.inf, high: float = np.inf) -> Table | None:
     """What a member's own factors say about it, as a `Table`, or None if it has
     none with a law.  `low` and `high` limit it further.
 

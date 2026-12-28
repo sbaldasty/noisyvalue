@@ -28,7 +28,7 @@ uv run jupyter lab
 
 ### Types
 
-The modules that define the vocabulary (`operations`, `graph`, `laws`, `factors`, `groups`, `sources`, `blocks`, `nested`, `plan`) are annotated and must pass `uv run pyright`; `solvers.py` has annotated interfaces only (`Solver`, `Solution`, `solve`, `draw`) and is not checked yet. After annotating another module, add it to `include` in `pyproject.toml`, and to `strict` if it passes that. Names only needed for types are imported under `if TYPE_CHECKING:`, which avoids import cycles. Silence a report with a bare `# type: ignore`, which other checkers understand too, unlike one with a code in brackets. `Real` (`operations.py`) is what `number` accepts, and `float` a plain number.
+The modules that define the vocabulary (`operations`, `graph`, `laws`, `factors`, `groups`, `sources`, `blocks`, `nested`, `plan`) and the solvers (`solvers`, `messages`, `gaussian`) are annotated and must pass `uv run pyright`. After annotating another module, add it to `include` in `pyproject.toml`, and to `strict` if it passes that. Names only needed for types are imported under `if TYPE_CHECKING:`, which avoids import cycles. Silence a report with a bare `# type: ignore`, which other checkers understand too, unlike one with a code in brackets. `Real` (`operations.py`) is what `number` accepts, and `float` a plain number.
 
 ## Architecture
 

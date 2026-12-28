@@ -6,6 +6,7 @@ from scipy.stats import nbinom, poisson
 import noisyvalue as nv
 from noisyvalue import DiscreteGaussian, NoisyInt, explain, sample_noisy_values
 from noisyvalue.factors import Conditional
+from noisyvalue.groups import suppressed
 from noisyvalue.solvers import MixtureSolver, PropagationSolver, solve
 
 K = np.arange(12)
@@ -213,3 +214,18 @@ def test_a_contradiction_is_refused_and_changes_nothing():
     with pytest.raises(ValueError):
         nv.assume_shared_size(values, [1, 1], SIZES, _counts)
     assert not values[1]._root.group.conditionals
+
+
+def test_withheld_values_are_solved_exactly_or_refused():
+    def values():
+        withheld = suppressed(2, DiscreteGaussian, dict(loc=0, scale=3), low=0)
+        return [_observe(3, 3), NoisyInt(1, withheld)]
+
+    few = values()
+    nv.assume_shared_size(few, [1, 1], SIZES, _counts)
+    assert "mixture solver, exact" in repr(explain(*few))
+
+    # Too many sizes to try each, and the approximate solver needs measurements
+    many = np.linspace(0.5, 2, MixtureSolver.MOST + 1), np.ones(MixtureSolver.MOST + 1)
+    with pytest.raises(NotImplementedError, match="withheld"):
+        nv.assume_shared_size(values(), [1, 1], many, _counts)

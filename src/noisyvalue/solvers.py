@@ -36,8 +36,8 @@ import functools
 import itertools
 import math
 import warnings
-from collections.abc import Hashable, Iterable, Sequence
-from typing import TYPE_CHECKING, ClassVar, NamedTuple, Self
+from collections.abc import Hashable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Self
 
 import numpy as np
 import scipy.linalg
@@ -47,31 +47,47 @@ import scipy.special
 
 from . import propagation
 from .blocks import Block
-from .factors import Linear
+from .factors import Likelihood, Linear, Prior, Suppressed
 from .gaussian import directions as _directions, inverse as _inverse
 from .laws import DiscreteGaussian, Gaussian
 from .nested import KNOWN, Nested
 from .messages import Contradiction, Table, belief, has_table
 
 if TYPE_CHECKING:
+    import numpy.typing as npt
+
+    from .blocks import Layout
     from .groups import Group
+    from .learning import Learner
+    from .nested import Tree, Unit
+
+    # How many units there are of some kinds, as pairs of a kind and a number
+    type _Counts = tuple[tuple[int, int], ...]
+    # A unit with priors that depend on its size: its number, the unit, and of its wanted
+    # members the indices into `wanted` and the positions
+    type _Dependent = tuple[int, Unit, Sequence[int], Sequence[int]]
+    # Of the links of all units: the means, and positions in the list of covariances
+    type _Links = tuple[np.ndarray, np.ndarray, list[Any]]
 
 
 class Solver:
-    """A way to solve for some groups.  Never instantiated."""
+    """A way to solve for some groups.  Never instantiated.  Those with `nested` take a
+    `Nested`, and others any other `Group`, which `_refusal` sees to."""
 
     name: ClassVar[str | None] = None
     approximation: ClassVar[str]    # of approximate ones, what they do
-    conditional: ClassVar[bool] = False     # whether it is for groups with `Conditional`s, or for others
-    nested: ClassVar[bool] = False          # whether it is for `Nested` groups, or for others
+    # Whether it is for groups with `Conditional`s, or for others
+    conditional: ClassVar[bool] = False
+    # Whether it is for `Nested` groups, or for others
+    nested: ClassVar[bool] = False
 
     @classmethod
-    def refusal(cls, group: Group) -> str | None:
+    def refusal(cls, group: Any) -> str | None:
         """Why this solver cannot handle `group`, or None if it can."""
         raise NotImplementedError
 
     @classmethod
-    def solve(cls, group: Group, wanted: list[str]) -> Solution:
+    def solve(cls, group: Any, wanted: list[str]) -> Solution:
         """The `Solution` for the members `wanted`, a nonempty list of names.
         Raises `Contradiction` if the factors cannot all hold."""
         raise NotImplementedError
@@ -92,16 +108,25 @@ class Solution:
 
     solver: str | None = None
     approximation: str | None = None
-    pattern: Hashable | None = None
-    dims: int
-    moments: tuple[float, float]
+
+    @property
+    def pattern(self) -> Hashable | None:
+        return None
+
+    @property
+    def dims(self) -> int:
+        raise NotImplementedError
+
+    @property
+    def moments(self) -> tuple[float, float]:
+        raise NotImplementedError
 
     def draw(self, rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
         """`n` joint draws, as a dict of float arrays by name."""
         return self.draw_alike([self], rng, n)
 
     @classmethod
-    def draw_alike(cls, solutions: Sequence[Self], rng: np.random.Generator,
+    def draw_alike(cls, solutions: Sequence[Any], rng: np.random.Generator,
                    n: int) -> dict[str, np.ndarray]:
         """The draws of independent solutions with one `pattern`, together."""
         raise NotImplementedError
@@ -184,30 +209,35 @@ class DirectSolver(Solver):
     name = "direct"
 
     @classmethod
-    def refusal(cls, group):
+    def refusal(cls, group: Group) -> str | None:
         if group.only_law is None:
             return "it takes a single value about which one thing is known, besides a range"
         return None
 
     @classmethod
-    def solve(cls, group, wanted):
-        return DirectSolution(group.only_law, *group.range(group.only_law.name))
+    def solve(cls, group: Group, wanted: list[str]) -> Solution:
+        factor = group.only_law
+        assert factor is not None       # or it is refused
+        return DirectSolution(factor, *group.range(factor.name))
 
 
 class DirectSolution(Solution):
     solver = "direct"
-    dims = 1
 
-    def __init__(self, factor, low, high):
+    def __init__(self, factor: Prior | Likelihood, low: float, high: float) -> None:
         self._factor = factor
         self._low, self._high = float(low), float(high)
 
     @property
-    def moments(self):
+    def dims(self) -> int:
+        return 1
+
+    @property
+    def moments(self) -> tuple[float, float]:
         return self._factor.moments(self._low, self._high)
 
     @property
-    def pattern(self):
+    def pattern(self) -> Hashable | None:
         params = tuple(vars(self._factor.params).values())
         if any(isinstance(p, np.ndarray) for p in params):
             return None
@@ -215,7 +245,8 @@ class DirectSolution(Solution):
         return self._factor.law, params, sign, low, high
 
     @classmethod
-    def draw_alike(cls, solutions, rng, n):
+    def draw_alike(cls, solutions: Sequence[Self], rng: np.random.Generator,
+                   n: int) -> dict[str, np.ndarray]:
         first = solutions[0]._factor
         _, sign, low, high = first.in_law(solutions[0]._low, solutions[0]._high)
         draws = sign * first.law.sample(
@@ -223,12 +254,15 @@ class DirectSolution(Solution):
         return {s._factor.name: s._factor.in_law(s._low, s._high)[0] + row
                 for s, row in zip(solutions, draws)}
 
-    def transform(self, u):
+    def transform(self, u: np.ndarray) -> dict[str, np.ndarray]:
         # A quadrature grid repeats each uniform many times
         unique, position = np.unique(u[0], return_inverse=True)
         values = np.asarray(
             self._factor.quantile(unique, self._low, self._high), dtype=float)
         return {self._factor.name: values.reshape(-1)[position]}
+
+
+_WITHHELD = "it takes measured values, not ones that were withheld for being small"
 
 
 # ── linear algebra ───────────────────────────────────────────────────────────
@@ -244,11 +278,14 @@ class GaussianSolver(Solver):
     laws = (Gaussian,)
 
     @classmethod
-    def refusal(cls, group):
+    def refusal(cls, group: Group) -> str | None:
         others = sorted({factor.law.__name__ for name in group.nodes
                          for factor in group.laws(name) if factor.law not in cls.laws})
         if others:
             return f"it takes Gaussian noise only, not {', '.join(others)}"
+        if any(isinstance(factor, Suppressed)
+               for name in group.nodes for factor in group.laws(name)):
+            return _WITHHELD
         if any(group.range(name) != (-math.inf, math.inf) for name in group.nodes):
             return "it cannot restrict tied values to a range"
         if any(linear.low != linear.high for linear in group.linears.values()):
@@ -256,7 +293,7 @@ class GaussianSolver(Solver):
         return None
 
     @classmethod
-    def solve(cls, group, wanted):
+    def solve(cls, group: Group, wanted: list[str]) -> Solution:
         if isinstance(group, Block):
             return GaussianSolution(
                 wanted, [group.position(name) for name in wanted], _layout_system(group.layout),
@@ -269,7 +306,8 @@ class GaussianSolver(Solver):
             for factor in group.laws(name):
                 weight = 1 / factor.params.scale ** 2
                 precision[i] += weight
-                weighted[i] += weight * factor.center
+                # Only a `Suppressed` has no center, and those are refused
+                weighted[i] += weight * factor.center  # type: ignore
 
         linears = list(group.linears.values())
         rows, columns, signs = [], [], []
@@ -290,7 +328,7 @@ class _System:
     `sums @ x`: all that does not depend on what was observed.  So it is worked
     out once for all blocks with one `Layout`."""
 
-    def __init__(self, variance, sums):
+    def __init__(self, variance: np.ndarray, sums: Any) -> None:
         self.variance, self.sums = variance, sums
         # The covariance of the sums, in units of their standard deviations.
         # Sums that follow from others give it eigenvalues of 0
@@ -301,9 +339,9 @@ class _System:
         self.dependent = vectors[:, ~free]
         scaled = vectors[:, free] / self.spread[:, None]
         self.inverse = scaled / values[free] @ scaled.T
-        self._directions = {}
+        self._directions: dict[tuple[int, ...], np.ndarray] = {}
 
-    def check(self, mean, totals):
+    def check(self, mean: np.ndarray, totals: np.ndarray) -> None:
         """Raise `Contradiction` if the sums cannot have these `totals`."""
         if self.dependent.shape[1]:
             excess = (totals - self.sums @ mean) / self.spread
@@ -311,19 +349,19 @@ class _System:
             if np.any(abs(self.dependent.T @ excess) > 1e-9 * (1 + size.max(initial=0))):
                 raise Contradiction
 
-    def gain(self, positions):
+    def gain(self, positions: Iterable[int]) -> np.ndarray:
         """By how much each sum being too low raises some of the unknowns."""
         positions = list(positions)
         return self.inverse @ (self.sums[:, positions].toarray() * self.variance[positions])
 
-    def covariance(self, positions):
+    def covariance(self, positions: npt.ArrayLike | Sequence[Any]) -> np.ndarray:
         """That of some of the unknowns, given the sums.  A position may repeat."""
         positions = np.asarray(positions, dtype=np.int64)
         reach = self.sums[:, positions].toarray() * self.variance[positions]
         alone = np.where(positions[:, None] == positions, self.variance[positions], 0)
         return alone - reach.T @ self.inverse @ reach
 
-    def directions(self, positions):
+    def directions(self, positions: tuple[int, ...]) -> np.ndarray:
         """The independent directions in which some of the unknowns vary, as a
         matrix that turns standard Gaussians into their deviations."""
         if positions not in self._directions:
@@ -335,7 +373,7 @@ class _System:
 
 
 @functools.lru_cache(maxsize=256)
-def _layout_system(layout):
+def _layout_system(layout: Layout) -> _System:
     return _System(layout.variance, layout.sums)
 
 
@@ -344,7 +382,8 @@ class GaussianSolution(Solution):
 
     solver = "gaussian"
 
-    def __init__(self, wanted, positions, system, mean, totals):
+    def __init__(self, wanted: Sequence[str], positions: Iterable[int], system: _System,
+                 mean: np.ndarray, totals: np.ndarray) -> None:
         self._wanted, self._positions = wanted, tuple(positions)
         self._system = system
         self._totals = totals
@@ -352,7 +391,7 @@ class GaussianSolution(Solution):
         self._prior_mean = mean
         self._mean = self._corrected(mean)[list(self._positions)]
 
-    def _corrected(self, x):
+    def _corrected(self, x: np.ndarray) -> np.ndarray:
         """`x` moved to where the sums hold.  This makes independent draws into
         draws given the sums, and the independent mean into theirs."""
         system = self._system
@@ -360,17 +399,17 @@ class GaussianSolution(Solution):
         return x + (system.variance * (system.sums.T @ (system.inverse @ excess)).T).T
 
     @property
-    def moments(self):
+    def moments(self) -> tuple[float, float]:
         return float(self._mean[0]), float(self._system.covariance(self._positions)[0, 0])
 
     @property
-    def pattern(self):
+    def pattern(self) -> Hashable | None:
         # With more members than sums it is less work to draw all of them
         if len(self._positions) > len(self._totals):
             return None
         return id(self._system), self._positions
 
-    def draw(self, rng, n):
+    def draw(self, rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
         if self.pattern is not None:
             return self.draw_alike([self], rng, n)
         variance = self._system.variance
@@ -379,21 +418,22 @@ class GaussianSolution(Solution):
         return {name: x[i] for name, i in zip(self._wanted, self._positions)}
 
     @classmethod
-    def draw_alike(cls, solutions, rng, n):
+    def draw_alike(cls, solutions: Sequence[Self], rng: np.random.Generator,
+                   n: int) -> dict[str, np.ndarray]:
         directions = solutions[0]._directions
         draws = directions @ rng.standard_normal((len(solutions), directions.shape[1], n))
         draws += np.stack([s._mean for s in solutions])[:, :, None]
         return {name: row for s, x in zip(solutions, draws) for name, row in zip(s._wanted, x)}
 
     @property
-    def _directions(self):
+    def _directions(self) -> np.ndarray:
         return self._system.directions(self._positions)
 
     @property
-    def dims(self):
+    def dims(self) -> int:
         return self._directions.shape[1]
 
-    def transform(self, u):
+    def transform(self, u: np.ndarray) -> dict[str, np.ndarray]:
         x = self._mean[:, None] + self._directions @ scipy.special.ndtri(u)
         return dict(zip(self._wanted, x))
 
@@ -418,7 +458,7 @@ class ContinuousSolver(GaussianSolver):
     SMALLEST_SCALE = 0.8
 
     @classmethod
-    def refusal(cls, group):
+    def refusal(cls, group: Group) -> str | None:
         if any(factor.law is DiscreteGaussian and factor.params.scale < cls.SMALLEST_SCALE
                for name in group.nodes for factor in group.laws(name)):
             return ("it takes whole numbers only if everything measured about each has a "
@@ -426,7 +466,7 @@ class ContinuousSolver(GaussianSolver):
         return super().refusal(group)
 
     @classmethod
-    def solve(cls, group, wanted):
+    def solve(cls, group: Group, wanted: list[str]) -> Solution:
         solution = super().solve(group, wanted)
         solution.solver, solution.approximation = cls.name, cls.approximation
         return solution
@@ -446,11 +486,11 @@ class NestedSolver(Solver):
     approximation = ContinuousSolver.approximation
 
     @classmethod
-    def refusal(cls, group):
+    def refusal(cls, group: Nested) -> str | None:
         return cls._refusal_of([unit.group for unit in group.units])
 
     @staticmethod
-    def _refusal_of(groups):
+    def _refusal_of(groups: Sequence[Group]) -> str | None:
         kinds = {id(group.layout): group for group in groups if isinstance(group, Block)}
         singles = (group for group in groups if not isinstance(group, Block))
         for part in (*kinds.values(), *singles):
@@ -460,7 +500,7 @@ class NestedSolver(Solver):
         return None
 
     @classmethod
-    def solve(cls, group, wanted):
+    def solve(cls, group: Nested, wanted: list[str]) -> Solution:
         return NestedSolution(group, wanted)
 
 
@@ -480,7 +520,7 @@ class NestedSolution(Solution):
     solver = "nested"
     approximation = ContinuousSolver.approximation
 
-    def __init__(self, group, wanted):
+    def __init__(self, group: Nested, wanted: Iterable[str]) -> None:
         self._wanted = list(wanted)
         areas, own = self._prepare(group)
         if areas:
@@ -495,10 +535,11 @@ class NestedSolution(Solution):
         else:
             self._links = _TreeCells(group.tree, mean, kind, covariances, group.extra)
 
-    def _prepare(self, group):
+    def _prepare(self, group: Nested) -> tuple[list[_Dependent], _Links]:
         """Everything about units without priors.  Returns the others, with the members
         wanted of each, and the mean, kind and covariances of the links."""
-        located = {}        # unit -> (indices into wanted, positions)
+        # unit -> (indices into wanted, positions)
+        located: dict[int, tuple[list[int], list[int]]] = {}
         for i, name in enumerate(self._wanted):
             number, position = group.locate(name)
             rows, positions = located.setdefault(number, ([], []))
@@ -506,13 +547,15 @@ class NestedSolution(Solution):
             positions.append(position)
 
         self._shift = np.empty(len(self._wanted))
-        self._readers = []
-        self._residuals = []    # (directions, rows of `wanted`, by unit) for alike units
+        self._readers: list[_Readers] = []
+        # (directions, rows of `wanted`, by unit) for alike units
+        self._residuals: list[tuple[np.ndarray, np.ndarray]] = []
         mean = np.empty((len(group.units), group.links))
         kind = np.empty(len(group.units), dtype=np.int64)
-        kinds, covariances = {}, []     # units whose links are measured alike
-        alike = {}
-        areas = []          # those with priors that depend on their size
+        kinds: dict[Any, int] = {}      # units whose links are measured alike
+        covariances: list[Any] = []
+        alike: dict[Any, list[tuple[int, Sequence[int]]]] = {}
+        areas: list[_Dependent] = []          # those with priors that depend on their size
         for number, unit in enumerate(group.units):
             rows, positions = located.get(number, ((), ()))
             if unit.group.dependent:
@@ -540,7 +583,9 @@ class NestedSolution(Solution):
                                 mean, covariances[kinds[key]])
         return areas, (mean, kind, covariances)
 
-    def _add_single(self, links, units, offsets, numbers, rows, mean, kind, kinds, covariances):
+    def _add_single(self, links: tuple[int, ...], units: Sequence[Unit], offsets: np.ndarray,
+                    numbers: np.ndarray, rows: np.ndarray, mean: np.ndarray, kind: np.ndarray,
+                    kinds: dict[Any, int], covariances: list[Any]) -> None:
         """Units of a single unknown."""
         free = np.array(links) != KNOWN
         mean[numbers] = offsets
@@ -555,12 +600,16 @@ class NestedSolution(Solution):
             self._shift[rows[:, 0]] = -offsets[:, free][:, 0]
             self._readers.append(_Readers(numbers, rows, free[None].astype(float)))
 
-    def _add_alike(self, layout, links, positions, units, offsets, numbers, rows, mean, own):
+    def _add_alike(self, layout: Layout, links: tuple[int, ...] | np.ndarray,
+                   positions: tuple[int, ...], units: Sequence[Unit], offsets: np.ndarray,
+                   numbers: np.ndarray, rows: np.ndarray, mean: np.ndarray,
+                   own: np.ndarray) -> None:
         """Solve units that are measured alike and wanted alike, each by itself."""
         system = _layout_system(layout)
-        obs = np.stack([unit.group.obs for unit in units])
+        # Units with a layout are all `Block`s
+        obs = np.stack([unit.group.obs for unit in units])  # type: ignore
         centers = layout.centers_of(obs)
-        totals = np.stack([unit.group.totals for unit in units])
+        totals = np.stack([unit.group.totals for unit in units])  # type: ignore
         if system.dependent.shape[1]:
             for center, total in zip(centers, totals):
                 system.check(center, total)
@@ -589,7 +638,8 @@ class NestedSolution(Solution):
         if directions.shape[1]:
             self._residuals.append((directions, rows))
 
-    def _add_dependent(self, fit, areas, mean, kind, covariances):
+    def _add_dependent(self, fit: propagation.Propagation, areas: list[_Dependent],
+                       mean: np.ndarray, kind: np.ndarray, covariances: list[Any]) -> None:
         """Units with priors that depend on their size, as fitted."""
         units = np.array([area.unit for area in fit.areas])
         mean[units] = fit.link_means()
@@ -597,11 +647,13 @@ class NestedSolution(Solution):
             kind[unit] = len(covariances)
             covariances.append(_Fitted(fit, i) if mean.shape[1] > 1 else fit.link_covariance(i))
 
-        alike = {}      # shared loads, where the links say everything about the cells
+        # Shared loads, where the links say everything about the cells
+        alike: dict[Any, tuple[np.ndarray, np.ndarray, list[int], list[np.ndarray]]] = {}
         for i, (number, unit, rows, positions) in enumerate(areas):
             if not len(rows):
                 continue
             block, area, positions = unit.group, fit.areas[i], tuple(positions)
+            assert isinstance(block, Block) and block.kinds is not None     # or it is refused
             cells = _in_cells(block.layout, (block.kinds >= 0).tobytes())
             reads, left = cells.members(positions)
             shift = cells.shift(block, positions)
@@ -624,14 +676,15 @@ class NestedSolution(Solution):
         for (_, layout, _), (load, left, those, rows) in alike.items():
             self._add_reader(np.array(those), np.array(rows), load, left, layout.variance.max())
 
-    def _add_reader(self, units, rows, load, left, scale):
+    def _add_reader(self, units: np.ndarray, rows: np.ndarray, load: np.ndarray, left: np.ndarray,
+                    scale: float) -> None:
         """`left` is the covariance of what the links do not tell."""
         self._readers.append(_Readers(units, rows, load))
         directions = _directions((left + left.T) / 2, scale)
         if directions.shape[1]:
             self._residuals.append((directions, rows))
 
-    def draw(self, rng, n):
+    def draw(self, rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
         x = self._links.draw(rng, n, self._readers, len(self._wanted))
         x += self._shift[:, None]
         for directions, rows in self._residuals:
@@ -639,7 +692,7 @@ class NestedSolution(Solution):
                 x[some] += directions @ rng.standard_normal((len(some), directions.shape[1], n))
         return dict(zip(self._wanted, x))
 
-    def _joint(self):
+    def _joint(self) -> tuple[np.ndarray, np.ndarray]:
         """The mean and covariance of the wanted members."""
         mean, joint = self._links.moments(self._readers, len(self._wanted))
         for directions, rows in self._residuals:
@@ -648,26 +701,26 @@ class NestedSolution(Solution):
         return self._shift + mean, joint
 
     @property
-    def moments(self):
+    def moments(self) -> tuple[float, float]:
         mean, covariance = self._joint()
         return float(mean[0]), float(covariance[0, 0])
 
     @functools.cached_property
-    def _spread(self):
+    def _spread(self) -> tuple[np.ndarray, np.ndarray]:
         mean, covariance = self._joint()
         return mean, _directions(covariance, np.diag(covariance).max())
 
     @property
-    def dims(self):
+    def dims(self) -> int:
         return self._spread[1].shape[1]
 
-    def transform(self, u):
+    def transform(self, u: np.ndarray) -> dict[str, np.ndarray]:
         mean, directions = self._spread
         return dict(zip(self._wanted, mean[:, None] + directions @ scipy.special.ndtri(u)))
 
 
 @functools.lru_cache(maxsize=256)
-def _link_covariance(layout, links):
+def _link_covariance(layout: Layout, links: tuple[int, ...] | np.ndarray) -> np.ndarray:
     """The covariance of the links of a block, from its own measurements."""
     links = np.array(links)
     free = np.flatnonzero(links != KNOWN)
@@ -679,19 +732,20 @@ def _link_covariance(layout, links):
 class _Fitted:
     """In place of a `_Kind`, for a unit fitted by a `Propagation`."""
 
-    def __init__(self, fit, number):
+    def __init__(self, fit: propagation.Propagation, number: int) -> None:
         self._fit, self._number = fit, number
 
     @property
-    def covariance(self):
+    def covariance(self) -> np.ndarray:
         return self._fit.link_covariance(self._number)
 
 
-def _propagation(group, areas, own):
+def _propagation(group: Nested, areas: list[_Dependent], own: _Links) -> propagation.Propagation:
     """Prepare to fit the units with priors that depend on their size."""
     measured, numbers, prepared = [], {}, []
     for number, unit, _, _ in areas:
         block = unit.group
+        assert isinstance(block, Block) and block.kinds is not None     # or it is refused
         cells = _in_cells(block.layout, (block.kinds >= 0).tobytes())
         free = [k for k, p in enumerate(unit.positions) if p != KNOWN]
         positions = tuple(unit.positions[k] for k in free)
@@ -714,7 +768,7 @@ def _propagation(group, areas, own):
         group.tree, mean, kind, covariances, group.extra, prepared, measured)
 
 
-def fit_areas(groups, learner):
+def fit_areas(groups: Sequence[Nested], learner: Learner | None) -> None:
     """Fit the areas of `Nested` groups together with their priors, and let their
     blocks and later solutions have the result (`learning.learn_area_prior`)."""
     fits, all_areas = [], []
@@ -731,7 +785,9 @@ def fit_areas(groups, learner):
     for group, fit, areas in zip(groups, fits, all_areas):
         group.fit = fit
         for area, (_, unit, _, _) in zip(fit.areas, areas):
-            unit.group.kinds[unit.group.kinds >= 0] = area.kinds
+            block = unit.group
+            assert isinstance(block, Block) and block.kinds is not None     # or it is refused
+            block.kinds[block.kinds >= 0] = area.kinds
 
 
 _LINKS_FROM_CELLS = "the links of an area have to follow from its values with priors"
@@ -742,7 +798,7 @@ class _InCells:
     number plus `load @ cells`, plus a residual that is independent of those.
     `precision` is that of the cells from all measurements in the block."""
 
-    def __init__(self, layout, cells):
+    def __init__(self, layout: Layout, cells: np.ndarray) -> None:
         self._system = _layout_system(layout)
         self.cells = np.flatnonzero(cells)
         self._covariance = self._system.covariance(self.cells)
@@ -752,9 +808,9 @@ class _InCells:
             raise NotImplementedError("exact sums must not tie the values with priors to each other")
         self.precision = np.linalg.inv(self._covariance)
         self.precision = (self.precision + self.precision.T) / 2
-        self._members = {}
+        self._members: dict[tuple[int, ...], tuple[np.ndarray, np.ndarray]] = {}
 
-    def members(self, positions):
+    def members(self, positions: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
         """The loads of some members, and the covariance of their residuals."""
         if positions not in self._members:
             if len(self._members) >= 8:
@@ -773,7 +829,7 @@ class _InCells:
             self._members[positions] = load, left
         return self._members[positions]
 
-    def means(self, block, positions=None):
+    def means(self, block: Block, positions: Iterable[int] | None = None) -> np.ndarray:
         """Of the cells or other members, from the measurements in a block."""
         positions = self.cells if positions is None else list(positions)
         centers = block.layout.centers(block.obs)
@@ -781,17 +837,17 @@ class _InCells:
         excess = block.totals - self._system.sums @ centers
         return centers[positions] + excess @ self._system.gain(positions)
 
-    def shift(self, block, positions):
+    def shift(self, block: Block, positions: tuple[int, ...]) -> np.ndarray:
         """The numbers to add to `load @ cells`."""
         return self.means(block, positions) - self.members(positions)[0] @ self.means(block)
 
 
 @functools.lru_cache(maxsize=64)
-def _in_cells(layout, cells):
+def _in_cells(layout: Layout, cells: bytes) -> _InCells:
     return _InCells(layout, np.frombuffer(cells, dtype=bool))
 
 
-def _single(group):
+def _single(group: Group) -> tuple[float, float]:
     """The mean and variance of a lone unknown with Gaussian measurements."""
     (name,) = group.nodes
     return _single_member(group, name)
@@ -806,7 +862,8 @@ class _TreeTotals:
     units directly inside it, without its own estimate.
     """
 
-    def __init__(self, tree, mean, variance, extra):
+    def __init__(self, tree: Tree, mean: np.ndarray, variance: np.ndarray,
+                 extra: np.ndarray) -> None:
         self.tree, self.size = tree, tree.size
         self.s, self.mu = variance.copy(), mean.copy()
         self.inside_s, self.inside_mu = np.zeros(tree.size), extra.copy()
@@ -825,7 +882,8 @@ class _TreeTotals:
     # rather than draw all of them
     _DENSE = 20_000_000
 
-    def draw(self, rng, n, readers, size):
+    def draw(self, rng: np.random.Generator, n: int, readers: list[_Readers],
+             size: int) -> np.ndarray:
         """`n` joint draws of what `readers` make of the totals, `size` rows."""
         x = np.empty((size, n))
         if not readers:
@@ -847,7 +905,7 @@ class _TreeTotals:
                 x[column] = load * totals[at]
         return x
 
-    def moments(self, readers, size):
+    def moments(self, readers: list[_Readers], size: int) -> tuple[np.ndarray, np.ndarray]:
         """The mean and covariance of what `readers` make of the totals."""
         unit, load = np.empty(size, dtype=np.int64), np.empty(size)
         for r in readers:
@@ -856,7 +914,7 @@ class _TreeTotals:
         mean, covariance = self._moments(units)
         return load * mean[at], covariance[np.ix_(at, at)] * np.outer(load, load)
 
-    def _draw_all(self, rng, n):
+    def _draw_all(self, rng: np.random.Generator, n: int) -> np.ndarray:
         """`n` joint draws of every total, one row for each."""
         tree = self.tree
         x = self.mu[:, None] + np.sqrt(self.s)[:, None] * rng.standard_normal((self.size, n))
@@ -872,14 +930,14 @@ class _TreeTotals:
                 excess[position])
         return x
 
-    def means(self):
+    def means(self) -> np.ndarray:
         x = self.mu.copy()
         for units in self.tree.levels:
             above = self.tree.parents[units]
             x[units] += self.s[units] / self.inside_s[above] * (x[above] - self.inside_mu[above])
         return x
 
-    def _moments(self, units):
+    def _moments(self, units: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The mean and covariance of the totals of some units.
 
         `g[u, j]` is how much total `j` goes up with that of `u`, as far as the units
@@ -912,9 +970,9 @@ class _Kind(NamedTuple):
     being higher than the sum inside raises the links, and `inside` and `inverse` are
     the covariance of the sum of the links inside, and its inverse."""
     covariance: np.ndarray
-    gain: np.ndarray = None
-    inside: np.ndarray = None
-    inverse: np.ndarray = None
+    gain: np.ndarray = None  # type: ignore
+    inside: np.ndarray = None  # type: ignore
+    inverse: np.ndarray = None  # type: ignore
 
 
 class _TreeCells:
@@ -925,13 +983,17 @@ class _TreeCells:
     kind (`_Kind`).
     """
 
-    def __init__(self, tree, mean, own, covariances, extra):
+    def __init__(self, tree: Tree, mean: np.ndarray, own: np.ndarray,
+                 covariances: Sequence[np.ndarray | _Fitted], extra: np.ndarray) -> None:
         self.tree, self._extra = tree, extra
         self.mu, self.inside_mu = mean.copy(), extra.copy()
         self.kind = np.empty(tree.size, dtype=np.int64)
-        self.kinds, numbers = [], {}
-        self._spreads = {}      # kinds of units and how many -> directions of their sum
-        self._inverses = {}     # the same -> inverse of the covariance of their sum
+        self.kinds: list[_Kind] = []
+        numbers: dict[tuple[int, _Counts], int] = {}
+        # Kinds of units and how many -> directions of their sum
+        self._spreads: dict[_Counts, np.ndarray] = {}
+        # The same -> inverse of the covariance of their sum
+        self._inverses: dict[_Counts, np.ndarray] = {}
         self.children = tree.children()
         for units in (*reversed(tree.levels), np.array([tree.root])):
             for unit in units:
@@ -939,7 +1001,8 @@ class _TreeCells:
                 key = int(own[unit]), inside
                 if key not in numbers:
                     numbers[key] = len(self.kinds)
-                    self.kinds.append(self._combine(covariances[own[unit]], inside))
+                    self.kinds.append(
+                        self._combine(covariances[own[unit]], inside))  # type: ignore
                 self.kind[unit] = numbers[key]
                 if inside:
                     kind = self.kinds[numbers[key]]
@@ -947,23 +1010,23 @@ class _TreeCells:
                     excess = self.mu[unit] - self.inside_mu[unit]
                     self.mu[unit] = self.inside_mu[unit] + kind.gain @ excess
 
-    def _count(self, units):
+    def _count(self, units: Sequence[int] | np.ndarray) -> _Counts:
         """How many there are of each kind of unit."""
         kinds, counts = np.unique(self.kind[list(units)], return_counts=True)
         return tuple(zip(kinds.tolist(), counts.tolist()))
 
-    def _covariance_of(self, counts):
-        return sum(count * self.kinds[kind].covariance for kind, count in counts)
+    def _covariance_of(self, counts: _Counts) -> np.ndarray:
+        return sum(count * self.kinds[kind].covariance for kind, count in counts)  # type: ignore
 
-    def _combine(self, own, inside):
+    def _combine(self, own: np.ndarray | _Fitted, inside: _Counts) -> _Kind:
         if not inside:
-            return own if isinstance(own, _Fitted) else _Kind(own)
+            return own if isinstance(own, _Fitted) else _Kind(own)  # type: ignore
         total = self._covariance_of(inside)
         gain = total @ _inverse(total + own)
         covariance = total - gain @ total
         return _Kind((covariance + covariance.T) / 2, gain, total, _inverse(total))
 
-    def _directions(self, counts):
+    def _directions(self, counts: _Counts) -> np.ndarray:
         if counts not in self._spreads:
             if len(self._spreads) >= 64:
                 self._spreads.clear()
@@ -975,12 +1038,13 @@ class _TreeCells:
             self._spreads[counts] = directions
         return self._spreads[counts]
 
-    def _noise(self, rng, counts, *shape):
+    def _noise(self, rng: np.random.Generator, counts: _Counts, *shape: int) -> np.ndarray:
         """Draws of what the sum of some units is off by from its mean."""
         directions = self._directions(counts)
         return directions @ rng.standard_normal((*shape[:-1], directions.shape[1], shape[-1]))
 
-    def draw(self, rng, n, readers, size):
+    def draw(self, rng: np.random.Generator, n: int, readers: list[_Readers],
+             size: int) -> np.ndarray:
         """`n` joint draws of what `readers` make of the links, `size` rows.
 
         This goes down the tree.  Given the links of a unit, those of each unit in it
@@ -1043,12 +1107,15 @@ class _TreeCells:
                 noise += self.mu[some, :, None]
                 todo.extend(zip(some, noise))
             if together:
-                sum_of_ends += self._covariance_of(counts) @ pull
+                # Both were set above, if `together`
+                sum_of_ends += self._covariance_of(counts) @ pull  # type: ignore
                 sum_of_ends += self.mu[ends].sum(0)[:, None]
                 self._draw_last(rng, x, sum_of_ends, ends, read, reads)
         return x
 
-    def _draw_last(self, rng, x, total, ends, read, reads):
+    def _draw_last(self, rng: np.random.Generator, x: np.ndarray, total: np.ndarray,
+                   ends: np.ndarray, read: list[Any],
+                   reads: Mapping[Any, tuple[np.ndarray, np.ndarray]]) -> None:
         """Fill in what is `read` of units that contain no others, given draws of
         the `total` of the links of all `ends`."""
         counts = self._count(ends)
@@ -1076,7 +1143,7 @@ class _TreeCells:
         x[rows] = (mean - gain @ self.mu[ends].sum(0))[:, None] + gain @ total
         x[rows] += directions @ rng.standard_normal((directions.shape[1], total.shape[1]))
 
-    def means(self):
+    def means(self) -> np.ndarray:
         x = self.mu.copy()
         for units in (np.array([self.tree.root]), *self.tree.levels):
             for unit in units:
@@ -1087,7 +1154,7 @@ class _TreeCells:
                         x[child] += self.kinds[self.kind[child]].covariance @ pull
         return x
 
-    def moments(self, readers, size):
+    def moments(self, readers: list[_Readers], size: int) -> tuple[np.ndarray, np.ndarray]:
         """The mean and covariance of what `readers` make of the links.  This is
         `_TreeTotals._moments` with matrices for variances."""
         means = self.means()
@@ -1144,7 +1211,7 @@ class TreeSolver(Solver):
     name = "tree"
 
     @classmethod
-    def refusal(cls, group):
+    def refusal(cls, group: Group) -> str | None:
         laws = sorted({factor.law.__name__ for name in group.nodes
                        for factor in group.laws(name) if not has_table(factor)})
         if laws:
@@ -1156,13 +1223,15 @@ class TreeSolver(Solver):
         return None
 
     @classmethod
-    def solve(cls, group, wanted):
+    def solve(cls, group: Group, wanted: list[str]) -> Solution:
         group = group.expanded()
         beliefs = {name: belief(group, name) for name in group.nodes}
-        return cls.fold(beliefs, group.linears.values(), wanted)
+        # Every member has a law, as none has a `Conditional`
+        return cls.fold(beliefs, group.linears.values(), wanted)  # type: ignore
 
     @staticmethod
-    def fold(beliefs, linears, wanted):
+    def fold(beliefs: Mapping[str, Table], linears: Iterable[Linear],
+             wanted: Iterable[str]) -> TreeSolution:
         """Solve for whole numbers with `beliefs`, a `Table` for each by name, that the
         sums `linears` tie into one tree.  In the result, `belief.log_mass` tells how
         probable the sums are."""
@@ -1171,12 +1240,12 @@ class TreeSolver(Solver):
         beliefs = dict(beliefs)
 
         # Top-down: each sum with the member it was reached from
-        linears_at = {name: [] for name in beliefs}
+        linears_at: dict[str, list[Linear]] = {name: [] for name in beliefs}
         for linear in linears:
             for name in linear.terms:
                 linears_at[name].append(linear)
         reached = []
-        frontier = [(root, None)]
+        frontier: list[tuple[str, Linear | None]] = [(root, None)]
         while frontier:
             parent, via = frontier.pop()
             for linear in linears_at[parent]:
@@ -1221,15 +1290,15 @@ class TreeSolver(Solver):
 class _Sum(NamedTuple):
     """A node of the binary tree that adds up the parts of a `Linear`."""
     message: Table
-    name: object = None  # at a leaf, the member to draw, if it is wanted
-    halves: tuple = ()     # the two nodes this one is the sum of
+    name: str | None = None  # at a leaf, the member to draw, if it is wanted
+    halves: tuple[_Sum, ...] = ()     # the two nodes this one is the sum of
 
     @property
-    def splits(self):
+    def splits(self) -> int:
         return 1 + sum(half.splits for half in self.halves) if self.halves else 0
 
 
-def _add_up(sums):
+def _add_up(sums: Sequence[_Sum]) -> _Sum:
     if len(sums) == 1:
         return sums[0]
     middle = len(sums) // 2
@@ -1237,15 +1306,15 @@ def _add_up(sums):
     return _Sum(left.message.plus(right.message), halves=(left, right))
 
 
-def _signed(message, sign):
+def _signed(message: Table, sign: int) -> Table:
     return message if sign > 0 else message.negated()
 
 
-def _tilted(message, slope):
+def _tilted(message: Table, slope: float) -> Table:
     return message.tilted(slope) if slope else message
 
 
-def _centring_tilt(messages, total):
+def _centring_tilt(messages: Sequence[Table], total: float) -> float:
     """A `slope` that makes `total` a typical sum once all are tilted by it.
 
     Reweighting every term of a sum by `exp(slope * value)` multiplies the
@@ -1267,7 +1336,7 @@ def _centring_tilt(messages, total):
         if limits[0] < slope + step < limits[1]:
             slope += step
         elif np.isfinite(limits).all():
-            slope = np.mean(limits)
+            slope = float(np.mean(limits))
         else:
             break  # no slope can reach this total
     return slope
@@ -1276,7 +1345,7 @@ def _centring_tilt(messages, total):
 class _Step(NamedTuple):
     """Drawing the wanted members of `linear` other than `parent`, given it."""
     linear: Linear
-    parent: object
+    parent: str
     total: _Sum
 
 
@@ -1289,21 +1358,25 @@ class TreeSolution(Solution):
 
     solver = "tree"
 
-    def __init__(self, root, belief, steps):
+    def __init__(self, root: str, belief: Table, steps: Sequence[_Step]) -> None:
         self._root = root
         self.belief = belief
         self._steps = steps
-        self.dims = 1 + sum(
+        self._dims = 1 + sum(
             (step.linear.low != step.linear.high) + step.total.splits for step in steps)
 
     @property
-    def moments(self):
+    def dims(self) -> int:
+        return self._dims
+
+    @property
+    def moments(self) -> tuple[float, float]:
         return self.belief.moments
 
-    def draw(self, rng, n):
+    def draw(self, rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
         return self.transform(rng.random((self.dims, n)))
 
-    def transform(self, u):
+    def transform(self, u: Iterable[np.ndarray]) -> dict[str, np.ndarray]:
         u = iter(u)
         values = {self._root: self.belief.draw(next(u))}
         for step in self._steps:
@@ -1327,12 +1400,12 @@ class TreeSolution(Solution):
 
 # ── priors that depend on another unknown ────────────────────────────────────
 
-def _conditions(group):
+def _conditions(group: Group) -> list[str]:
     """The unknowns that priors in a group depend on, in order of appearance."""
     return list(dict.fromkeys(factor.given for factor in group.conditionals.values()))
 
 
-def _conditional_refusal(group):
+def _conditional_refusal(group: Group) -> str | None:
     """Why no solver here can handle the conditional priors of a group, or None."""
     given = set(_conditions(group))
     if given & set(group.conditionals):
@@ -1362,7 +1435,7 @@ class MixtureSolver(Solver):
     MOST = 1000
 
     @classmethod
-    def refusal(cls, group):
+    def refusal(cls, group: Group) -> str | None:
         reason = _conditional_refusal(group)
         if reason is not None:
             return reason
@@ -1384,7 +1457,7 @@ class MixtureSolver(Solver):
         return None
 
     @classmethod
-    def solve(cls, group, wanted):
+    def solve(cls, group: Group, wanted: list[str]) -> Solution:
         group = group.expanded()
         given = _conditions(group)
         possible = []
@@ -1392,6 +1465,7 @@ class MixtureSolver(Solver):
             rows = min(len(factor.table) for factor in group.conditionals.values()
                        if factor.given == name)
             table = belief(group, name, 0, rows - 1)
+            assert table is not None    # or it is refused
             possible.append([(table.start + i, math.log(w))
                              for i, w in enumerate(table.weights) if w > 0])
 
@@ -1438,7 +1512,9 @@ class MixtureSolver(Solver):
                                [parts[i] for i in keep])
 
     @staticmethod
-    def _solve_tree(group, beliefs, names, linears, wanted, values):
+    def _solve_tree(group: Group, beliefs: Mapping[str, Table | None], names: Sequence[str],
+                    linears: Sequence[Linear], wanted: Sequence[str],
+                    values: Mapping[str, int]) -> TreeSolution | None:
         """The `TreeSolution` for some values of what priors depend on, or None if
         nothing is possible."""
         try:
@@ -1454,7 +1530,7 @@ class MixtureSolver(Solver):
             return None
 
 
-def _tied(names, linears):
+def _tied(names: Iterable[str], linears: Iterable[Linear]) -> list[list[str]]:
     """Lists of the names that sums tie together, each on its own if none does."""
     number = {name: i for i, name in enumerate(names)}
     pairs = [(number[a], number[b]) for linear in linears
@@ -1463,7 +1539,7 @@ def _tied(names, linears):
     links = scipy.sparse.csr_array(
         (np.ones(len(pairs)), (rows, columns)), shape=(len(number), len(number)))
     count, part = scipy.sparse.csgraph.connected_components(links, directed=False)
-    result = [[] for _ in range(count)]
+    result: list[list[str]] = [[] for _ in range(count)]
     for name, i in zip(number, part):
         result[i].append(name)
     return result
@@ -1475,22 +1551,27 @@ class MixtureSolution(Solution):
 
     solver = "mixture"
 
-    def __init__(self, wanted, weights, parts):
+    def __init__(self, wanted: Iterable[str], weights: np.ndarray,
+                 parts: Sequence[tuple[dict[str, int], list[TreeSolution]]]) -> None:
         self._wanted, self._weights, self._parts = list(wanted), weights, parts
-        self.dims = 1 + max(sum(s.dims for s in solutions) for _, solutions in parts)
+        self._dims = 1 + max(sum(s.dims for s in solutions) for _, solutions in parts)
 
     @property
-    def moments(self):
+    def dims(self) -> int:
+        return self._dims
+
+    @property
+    def moments(self) -> tuple[float, float]:
         (name,) = self._wanted
         each = np.array([(certain[name], 0.0) if name in certain else solutions[0].moments
                          for certain, solutions in self._parts])
         mean = self._weights @ each[:, 0]
         return float(mean), float(self._weights @ (each[:, 1] + (each[:, 0] - mean) ** 2))
 
-    def draw(self, rng, n):
+    def draw(self, rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
         return self.transform(rng.random((self.dims, n)))
 
-    def transform(self, u):
+    def transform(self, u: np.ndarray) -> dict[str, np.ndarray]:
         ends = np.cumsum(self._weights)
         which = np.minimum(np.searchsorted(ends / ends[-1], u[0], side="right"), len(ends) - 1)
         result = {name: np.empty(u.shape[1]) for name in self._wanted}
@@ -1538,7 +1619,7 @@ class PropagationSolver(Solver):
     FEWEST = 5
 
     @classmethod
-    def refusal(cls, group):
+    def refusal(cls, group: Group) -> str | None:
         reason = _conditional_refusal(group)
         if reason is not None:
             return reason
@@ -1552,6 +1633,8 @@ class PropagationSolver(Solver):
             laws = group.laws(name)
             if not laws or any(factor.law is not DiscreteGaussian for factor in laws):
                 return "it needs a measurement with discrete Gaussian noise of each value"
+            if any(isinstance(factor, Suppressed) for factor in laws):
+                return _WITHHELD
             if any(f.params.scale < ContinuousSolver.SMALLEST_SCALE for f in laws):
                 return ("it takes whole numbers only if everything measured about each has a "
                         f"combined noise scale of at least {ContinuousSolver.SMALLEST_SCALE}")
@@ -1565,7 +1648,7 @@ class PropagationSolver(Solver):
         return None
 
     @classmethod
-    def solve(cls, group, wanted):
+    def solve(cls, group: Group, wanted: list[str]) -> Solution:
         group = group.expanded()
         given = _conditions(group)
         if set(given) & set(wanted):
@@ -1588,7 +1671,8 @@ class PropagationSolver(Solver):
         return JointSolution(wanted, mean[some], covariance[np.ix_(some, some)])
 
     @classmethod
-    def _propagate(cls, measured, spread, sets):
+    def _propagate(cls, measured: np.ndarray, spread: np.ndarray,
+                   sets: Sequence[_PriorSet]) -> tuple[np.ndarray, np.ndarray]:
         """The mean and covariance, from those that the measurements and sums give."""
         mean, covariance = measured, spread
         precision, weighted = np.zeros_like(spread), np.zeros_like(measured)
@@ -1622,7 +1706,8 @@ class PropagationSolver(Solver):
 _LEAST = 1e-6
 
 
-def _times_gaussian(mean, covariance, precision, weighted):
+def _times_gaussian(mean: np.ndarray, covariance: np.ndarray, precision: np.ndarray,
+                    weighted: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The mean and covariance of a Gaussian after multiplying its density by
     `exp(weighted @ x - x @ precision @ x / 2)`.  It may be fixed in some directions.
     Raises `LinAlgError` if the product is no distribution."""
@@ -1638,14 +1723,16 @@ class _PriorSet:
 
     SWEEPS = 50
 
-    def __init__(self, group, given, row_of):
+    def __init__(self, group: Group, given: str, row_of: Mapping[str, int]) -> None:
         factors = [f for f in group.conditionals.values() if f.given == given]
         self.members = np.array([row_of[f.name] for f in factors])
         rows = min(len(f.table) for f in factors)
         table = belief(group, given, 0, rows - 1)
+        assert table is not None        # or it is refused
         some = table.start + np.flatnonzero(table.weights)
         self.log_weights = np.log(table.weights[some - table.start])
-        self.tables = []    # for each member, its possible values and their probabilities
+        # For each member, its possible values and their probabilities
+        self.tables: list[tuple[np.ndarray, np.ndarray]] = []
         for f in factors:
             low, high = group.range(f.name)
             x = f.first + np.arange(f.table.shape[1])
@@ -1654,7 +1741,8 @@ class _PriorSet:
         # Where to start: for each choice, a Gaussian in place of each prior
         self._starts = np.zeros((len(some), 2, len(factors)))
 
-    def fitting(self, mean, covariance, precision, weighted):
+    def fitting(self, mean: np.ndarray, covariance: np.ndarray, precision: np.ndarray,
+                weighted: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The precision and weighted mean of the Gaussian to put in place of these priors,
         given the present posterior, and the ones that led to it."""
         # What everything else says
@@ -1683,7 +1771,8 @@ class _PriorSet:
         return (vectors @ (inverse - np.diag(1 / values)) @ vectors.T,
                 vectors @ (inverse @ (vectors.T @ fitted) - (vectors.T @ center) / values))
 
-    def _given(self, k, center, rest):
+    def _given(self, k: int, center: np.ndarray,
+               rest: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
         """For one choice of what the priors depend on: the logarithm of how
         probable it makes everything else, and the mean and covariance."""
         if any(not table[k].any() for _, table in self.tables):
@@ -1729,10 +1818,10 @@ class _PriorSet:
         push = weighted - precision * center
         total = (weighted @ center - precision @ center ** 2 / 2
                  + push @ covariance @ push / 2 - np.linalg.slogdet(inner)[1] / 2)
-        return log_masses.sum() + total, mean, covariance
+        return log_masses.sum() + total, mean, covariance  # type: ignore
 
 
-def _log_integral(mean, variance, precision, weighted):
+def _log_integral(mean: float, variance: float, precision: float, weighted: float) -> float:
     """The logarithm of the expected `exp(weighted * x - precision * x**2 / 2)`
     for a Gaussian `x`."""
     scale = 1 + variance * precision
@@ -1755,7 +1844,7 @@ class NestedPropagationSolver(Solver):
     approximation = PropagationSolver.approximation
 
     @classmethod
-    def refusal(cls, group):
+    def refusal(cls, group: Nested) -> str | None:
         plain, seen, inner = [], set(), set(group.tree.inner.tolist())
         for number, unit in enumerate(group.units):
             block = unit.group
@@ -1764,6 +1853,7 @@ class NestedPropagationSolver(Solver):
                 continue
             if not isinstance(block, Block):
                 return "it takes priors that depend on a size only for whole blocks"
+            assert block.kinds is not None      # since it is `dependent`
             if number in inner:
                 return "it takes priors only for areas that contain no others"
             cells = block.layout, (block.kinds >= 0).tobytes()
@@ -1792,21 +1882,23 @@ class NestedPropagationSolver(Solver):
         return NestedSolver._refusal_of(plain)
 
     @classmethod
-    def solve(cls, group, wanted):
+    def solve(cls, group: Nested, wanted: list[str]) -> Solution:
         solution = NestedSolution(group, wanted)
         solution.solver, solution.approximation = cls.name, cls.approximation
         return solution
 
 
-def _single_member(group, name):
+def _single_member(group: Group, name: str) -> tuple[float, float]:
     """The mean and variance of a member from its Gaussian measurements alone."""
     laws = group.laws(name)
     weights = [1 / factor.params.scale ** 2 for factor in laws]
     variance = 1 / sum(weights)
-    return variance * sum(w * f.center for w, f in zip(weights, laws)), variance
+    # Only a `Suppressed` has no center, and those are refused
+    return variance * sum(w * f.center for w, f in zip(weights, laws)), variance  # type: ignore
 
 
-def _given_sums(covariance, mean, sums, totals):
+def _given_sums(covariance: np.ndarray, mean: np.ndarray, sums: np.ndarray,
+                totals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The mean and covariance of Gaussians, given that `sums @ x == totals`."""
     if not len(sums):
         return mean, covariance
@@ -1822,25 +1914,32 @@ class JointSolution(Solution):
     solver = PropagationSolver.name
     approximation = PropagationSolver.approximation
 
-    def __init__(self, wanted, mean, covariance):
+    def __init__(self, wanted: Iterable[str], mean: np.ndarray, covariance: np.ndarray) -> None:
         self._wanted, self._mean = list(wanted), mean
-        self.moments = float(mean[0]), float(covariance[0, 0])
+        self._moments = float(mean[0]), float(covariance[0, 0])
         self._directions = _directions(covariance, np.diag(covariance).max())
-        self.dims = self._directions.shape[1]
 
-    def draw(self, rng, n):
+    @property
+    def dims(self) -> int:
+        return self._directions.shape[1]
+
+    @property
+    def moments(self) -> tuple[float, float]:
+        return self._moments
+
+    def draw(self, rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
         return self._values(rng.standard_normal((self.dims, n)))
 
-    def transform(self, u):
+    def transform(self, u: np.ndarray) -> dict[str, np.ndarray]:
         return self._values(scipy.special.ndtri(u))
 
-    def _values(self, z):
+    def _values(self, z: np.ndarray) -> dict[str, np.ndarray]:
         return dict(zip(self._wanted, self._mean[:, None] + self._directions @ z))
 
 
 # Tried in order; the first that accepts a group is used.
-SOLVERS = (DirectSolver, GaussianSolver, TreeSolver, MixtureSolver)
+SOLVERS: tuple[type[Solver], ...] = (DirectSolver, GaussianSolver, TreeSolver, MixtureSolver)
 
 # Tried after those, for groups that permit it.
-APPROXIMATE_SOLVERS = (
+APPROXIMATE_SOLVERS: tuple[type[Solver], ...] = (
     ContinuousSolver, PropagationSolver, NestedSolver, NestedPropagationSolver)

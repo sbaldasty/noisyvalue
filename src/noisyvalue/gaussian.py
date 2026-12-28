@@ -1,9 +1,11 @@
 """Linear algebra for covariances that may leave some directions fixed."""
 
+from __future__ import annotations
+
 import numpy as np
 
 
-def directions(covariance, scale):
+def directions(covariance: np.ndarray, scale: float) -> np.ndarray:
     """A matrix that turns standard Gaussians into ones with this covariance,
     without the directions that hardly vary compared to the variance `scale`."""
     values, vectors = np.linalg.eigh(covariance)
@@ -11,7 +13,7 @@ def directions(covariance, scale):
     return vectors[:, free] * np.sqrt(values[free])
 
 
-def inverse(covariance):
+def inverse(covariance: np.ndarray) -> np.ndarray:
     """The inverse of a covariance, or where some directions do not vary, the
     pseudoinverse, which leaves those out."""
     result = np.zeros_like(covariance)

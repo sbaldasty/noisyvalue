@@ -83,6 +83,9 @@ include = [
   "src/noisyvalue/blocks.py",
   "src/noisyvalue/nested.py",
   "src/noisyvalue/plan.py",
+  "src/noisyvalue/gaussian.py",
+  "src/noisyvalue/messages.py",
+  "src/noisyvalue/solvers.py",
 ]
 
 [tool.hatch.build.targets.wheel]
