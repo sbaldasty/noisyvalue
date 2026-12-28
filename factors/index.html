@@ -1,0 +1,2400 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://sbaldasty.github.io/noisyvalue/factors/">
+      
+      
+        <link rel="prev" href="../dataset-framework/">
+      
+      
+        <link rel="next" href="../block-cells-design/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Factors - noisyvalue</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#factors" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="noisyvalue" class="md-header__button md-logo" aria-label="noisyvalue" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            noisyvalue
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Factors
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/sbaldasty/noisyvalue" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="noisyvalue" class="md-nav__button md-logo" aria-label="noisyvalue" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    noisyvalue
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/sbaldasty/noisyvalue" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core types
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/assume/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Assumptions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/sample/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sampling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/contingency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contingency tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/array/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Arrays
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/visual/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visualization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/io/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/census/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Census
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/wikimedia/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Wikimedia
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/opendp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OpenDP
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/dataset/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dataset framework
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Design notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Design notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dataset-framework/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dataset framework
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Factors
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Factors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-and-randomness-that-comes-after" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Evidence, and randomness that comes after
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#values-have-factors-not-distributions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Values have factors, not distributions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-factors-are-solved" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How factors are solved
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#many-groups-at-once" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Many groups at once
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#areas-within-areas" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Areas within areas
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-is-checked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is checked
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rewriting-graphs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rewriting graphs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#noisyvalue.factors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        factors
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="factors">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Factor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Factor
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Factor">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Factor.renamed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        renamed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Factor.same" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        same
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.LawFactor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LawFactor
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="LawFactor">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.LawFactor.in_law" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        in_law
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Prior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prior
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Conditional" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Conditional
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Flat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Flat
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Likelihood" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Likelihood
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Likelihood">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Likelihood.combined" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        combined
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Suppressed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Suppressed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Range" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Range
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Linear" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linear
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Pmf" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pmf
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.learn_prior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        learn_prior
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../block-cells-design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Proposed block cells
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../wikimedia-errata/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Wikimedia errata
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../wikimedia-true-pageviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    True pageviews
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-and-randomness-that-comes-after" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Evidence, and randomness that comes after
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#values-have-factors-not-distributions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Values have factors, not distributions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-factors-are-solved" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How factors are solved
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#many-groups-at-once" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Many groups at once
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#areas-within-areas" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Areas within areas
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-is-checked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is checked
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rewriting-graphs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rewriting graphs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#noisyvalue.factors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        factors
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="factors">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Factor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Factor
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Factor">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Factor.renamed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        renamed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Factor.same" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        same
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.LawFactor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LawFactor
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="LawFactor">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.LawFactor.in_law" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        in_law
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Prior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prior
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Conditional" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Conditional
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Flat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Flat
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Likelihood" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Likelihood
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Likelihood">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Likelihood.combined" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        combined
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Suppressed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Suppressed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Range" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Range
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Linear" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linear
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.Pmf" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pmf
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.factors.learn_prior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        learn_prior
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="factors">Factors<a class="headerlink" href="#factors" title="Permanent link">&para;</a></h1>
+<p>The true values behind noisy values are <em>unknowns</em>. What noisyvalue knows about
+them is a product of <em>factors</em>. A factor is a nonnegative function of one or
+more unknowns; the belief about all of them is every factor multiplied
+together, rescaled to total 1.</p>
+<table>
+<thead>
+<tr>
+<th>Factor</th>
+<th>Says</th>
+<th>Added by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Likelihood</code></td>
+<td>a noisy measurement of a true value</td>
+<td><code>observe</code></td>
+</tr>
+<tr>
+<td><code>Suppressed</code></td>
+<td>a noisy measurement was withheld for being small</td>
+<td>absent Wikimedia rows</td>
+</tr>
+<tr>
+<td><code>Range</code></td>
+<td>a true value lies in a range</td>
+<td><code>assume_between</code></td>
+</tr>
+<tr>
+<td><code>Prior</code></td>
+<td>how common each true value is</td>
+<td><code>assume_prior</code>, <code>assume_alike</code>, and constructors such as <code>NoisyInt.binomial(10, 0.5)</code></td>
+</tr>
+<tr>
+<td><code>Conditional</code></td>
+<td>how common each true value is, given another unknown</td>
+<td><code>assume_shared_size</code></td>
+</tr>
+<tr>
+<td><code>Flat</code></td>
+<td>every value is equally likely, by choice</td>
+<td><code>assume_flat</code></td>
+</tr>
+<tr>
+<td><code>Linear</code></td>
+<td>a signed sum of true values lies in a range</td>
+<td><code>assume_sum</code>, <code>assume_sums</code>, <code>assume_equal</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>Flat</code> is constant and changes no distribution; it records a decision (see below).
+Computations such as <code>a - b</code> or
+<code>noisy_max(a, b)</code> are not factors either: they are evaluated on draws of the
+unknowns, and may be negative or anything else.</p>
+<p>Several measurements of one unknown are simply several factors. For example, if
+<code>a + b</code> is known to be 25, a measurement of <code>b</code> as 20 is also a measurement of
+<code>a</code> as 5, so the two together are one unknown measured twice.</p>
+<h2 id="evidence-and-randomness-that-comes-after">Evidence, and randomness that comes after<a class="headerlink" href="#evidence-and-randomness-that-comes-after" title="Permanent link">&para;</a></h2>
+<p>A number drawn from a law whose parameters are themselves noisy, such as
+<code>NoisyInt.binomial(count, 0.3)</code> or <code>NoisyFloat.gaussian(mean, 1)</code> with a noisy
+<code>count</code> or <code>mean</code>, is not an unknown but a <em>draw</em>. With unknowns <code>x</code>, draws <code>z</code>
+and results <code>y</code>, the model is</p>
+<ul>
+<li><code>p(x)</code> proportional to the product of all factors</li>
+<li><code>z</code> drawn from its law given <code>x</code>, one draw after another</li>
+<li><code>y = f(x, z)</code>, computed</li>
+</ul>
+<p>Nothing is observed about <code>z</code>, so it says nothing about <code>x</code>: summed over all <code>z</code>,
+its probabilities are 1. The unknowns can therefore be solved for first, and on
+their own.</p>
+<p>This is why the limits of a draw are not a <code>Range</code>. In
+<code>child = NoisyFloat.gaussian(parent, 1, low=0)</code> the limit describes how <code>child</code>
+is generated, whatever <code>parent</code> is, and <code>parent</code> keeps its distribution. <em>Learning</em>
+that an unrestricted <code>child</code> is at least 0 would make larger values of <code>parent</code>
+more likely. Such evidence about a draw is not supported: <code>assume_between</code> and
+the others refuse it.</p>
+<p>A <code>Conditional</code> looks similar, but is for the opposite case: a count whose prior depends on
+another unknown, and that <em>is</em> observed. Say that the people of each age in a city block have
+a prior that depends on the block's size, which nobody measured. Many adults make a
+large size likely, and that makes more children likely. <code>assume_shared_size</code> says this. The size is an
+unknown like any other, with a <code>Prior</code> of its own, and each count has a <code>Conditional</code>.</p>
+<p>The one other use of draws is a measurement whose noise has a noisy scale. With
+a flat prior on the true value, the measurement says nothing about the scale, so
+the noise can be drawn, and the true value is the measurement minus that.</p>
+<h2 id="values-have-factors-not-distributions">Values have factors, not distributions<a class="headerlink" href="#values-have-factors-not-distributions" title="Permanent link">&para;</a></h2>
+<p>Nothing gives one value a distribution of its own. Its distribution follows
+from every factor connected to it, and so a flat prior on each of several values
+is an opinion about their sum. Two dice:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="kn">import</span> <span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">NoisyInt</span>
+
+<span class="n">die</span> <span class="o">=</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">7</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">6</span><span class="p">,</span> <span class="mi">1</span> <span class="o">/</span> <span class="mi">6</span><span class="p">))</span>
+<span class="n">a</span> <span class="o">=</span> <span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">1000</span><span class="p">)</span>   <span class="c1"># barely measured</span>
+<span class="n">b</span> <span class="o">=</span> <span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">1000</span><span class="p">)</span>
+<span class="n">nv</span><span class="o">.</span><span class="n">assume_prior</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">die</span><span class="p">)</span>
+<span class="n">nv</span><span class="o">.</span><span class="n">assume_prior</span><span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="n">die</span><span class="p">)</span>
+<span class="n">total</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">a</span> <span class="o">+</span> <span class="n">b</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">36000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">draws</span>
+<span class="n">np</span><span class="o">.</span><span class="n">bincount</span><span class="p">(</span><span class="n">total</span><span class="p">)[</span><span class="mi">2</span><span class="p">:]</span> <span class="o">/</span> <span class="mi">1000</span>   <span class="c1"># about 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1</span>
+</code></pre></div>
+<p>Eighteen census blocks, each measured at 35 with noise of standard deviation 89
+and known to be at least 0, imply a block group far larger than 18 × 35:</p>
+<div class="highlight"><pre><span></span><code><span class="n">blocks</span> <span class="o">=</span> <span class="p">[</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">35</span><span class="p">,</span> <span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">89</span><span class="p">)</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">18</span><span class="p">)]</span>
+<span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="n">blocks</span><span class="p">:</span>
+    <span class="n">nv</span><span class="o">.</span><span class="n">assume_between</span><span class="p">(</span><span class="n">block</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+<span class="n">nv</span><span class="o">.</span><span class="n">assume_flat</span><span class="p">(</span><span class="o">*</span><span class="n">blocks</span><span class="p">)</span>
+<span class="nb">float</span><span class="p">(</span><span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="nb">sum</span><span class="p">(</span><span class="n">blocks</span><span class="p">),</span> <span class="n">n</span><span class="o">=</span><span class="mi">4000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">mean</span><span class="p">())</span>   <span class="c1"># about 1,530</span>
+</code></pre></div>
+<p>Each block's posterior leans above its measurement, because of the limit at 0,
+and eighteen such leans add up. With a precise measurement of the block group
+(<code>assume_sum</code>), the total comes out right, but the flat prior still makes large
+blocks look nearly impossible. A prior learned from many blocks
+(<code>assume_alike</code>) fixes both.</p>
+<p>So a flat prior is never assumed silently where this can happen: computing
+something from several values that have limits but no prior is an error until you
+choose one, with <code>assume_alike</code>, <code>assume_prior</code>, or as here <code>assume_flat</code>. Limits
+more than five noise scales from the measurement do not count, and nor does a
+single value by itself (<code>priors.py</code>).</p>
+<p>On real Vermont PL94 blocks linked to their
+tracts, 95% intervals for held-out block groups covered the measured value 84%
+of the time with flat priors and 92% with a learned prior.</p>
+<h2 id="how-factors-are-solved">How factors are solved<a class="headerlink" href="#how-factors-are-solved" title="Permanent link">&para;</a></h2>
+<p>A <code>Group</code> holds the unknowns that factors tie together, and the factors.
+Different groups are independent, so each is solved on its own, by the first
+solver that accepts it:</p>
+<table>
+<thead>
+<tr>
+<th>Solver</th>
+<th>Accepts</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>direct</code></td>
+<td>one unknown with one law, and perhaps a range</td>
+<td>draws from that law, restricted to the range</td>
+</tr>
+<tr>
+<td><code>gaussian</code></td>
+<td><code>Gaussian</code> unknowns tied by exact sums, which may overlap</td>
+<td>linear algebra</td>
+</tr>
+<tr>
+<td><code>tree</code></td>
+<td>whole numbers tied by sums or ranges of sums that nest like a tree</td>
+<td>tables of probabilities, combined along the sums</td>
+</tr>
+<tr>
+<td><code>mixture</code></td>
+<td>the same, with priors that depend on a few other unknowns</td>
+<td>the tree solver, once for each value of those, weighted by how probable each makes the measurements</td>
+</tr>
+</tbody>
+</table>
+<p>All four are exact, up to rounding and the far tails that tables leave out.
+Nothing falls back on an approximation by itself. If the counts of one table are
+tied to both its row <em>and</em> its column totals, for example, sampling them is an
+error that gives the reason of each solver: only the tree solver takes whole
+numbers, and those sums do not nest.</p>
+<p>An approximation can be permitted where values are computed, as in
+<code>sample_noisy_values(x, approximate=True)</code>. Assumptions only say what is known, so
+they do not mention it. If no exact solver accepts a group, the <code>continuous</code>
+solver then treats discrete Gaussian noise as continuous
+and uses the same linear algebra as <code>gaussian</code>. Means and intervals come out
+nearly right for noise of scale 0.8 or more, and sums hold in every draw. But draws
+are no longer whole numbers, so <code>x == y</code> and <code>x &gt; 5</code> should not be relied on. It
+refuses ranges such as "at least 0", rather than ignore them.</p>
+<p>The <code>propagation</code> solver is for priors that depend on other unknowns, where sums overlap or there
+are too many combinations of values to try. It puts a Gaussian in the place of the priors that share an unknown,
+chosen to give the same means and covariances, and repeats that until nothing changes. In
+about 700 small random cases that the mixture solver can do exactly, means were nearly always within 0.1 standard
+deviations, and standard deviations mostly within 15%, at worst 40% too large. It refuses an exact sum of fewer than five such
+values, for which it can be far too certain. Its draws are not whole numbers, and can go below 0.</p>
+<p>The <code>nested propagation</code> solver does the same for areas within areas, such as all blocks of a
+county. It works on one block at a time, and does the careful calculation only for cells that
+their priors do not nearly fix, about 30 of 252 in a Census block.</p>
+<p><code>nv.explain(x, y)</code> shows how values would be computed:</p>
+<div class="highlight"><pre><span></span><code>tree solver, exact: 2 unknowns in 1 independent group
+direct solver, exact: 1 unknown in 1 independent group
+then, given the unknowns: 1 draw
+</code></pre></div>
+<p>The stages feed each other in one direction. Solved unknowns become the
+parameters of draws, draws become the parameters of further draws, and
+operations are computed on all of them. What travels is draws, not
+distributions, and nothing travels back, because nothing is observed about a
+draw.</p>
+<h2 id="many-groups-at-once">Many groups at once<a class="headerlink" href="#many-groups-at-once" title="Permanent link">&para;</a></h2>
+<p>Groups that differ only by a shift, such as a thousand cells with the same noise,
+are drawn in one NumPy call. Where many groups also have the same sums, as census
+blocks do, a <code>Block</code> stores each as an array of its measurements, and all of them
+share the rest. That is only a way to store and compute: the unknowns are the same
+scalars with the same factors, and an assumption about one of them turns its
+block into an ordinary group.</p>
+<h2 id="areas-within-areas">Areas within areas<a class="headerlink" href="#areas-within-areas" title="Permanent link">&para;</a></h2>
+<p>Blocks add up to their block group, those to a tract, and so on, and each area is
+measured by itself. All of a state is then one group, too large to solve at once. A
+<code>Nested</code> group keeps the areas apart as <em>units</em>, tied only through some of their numbers, the
+<em>links</em>: the total, or every cell of a table such as race by age. <code>NestedSolver</code> goes
+through them in three steps:</p>
+<ol>
+<li>Solve each unit by itself, which gives an estimate of its links.</li>
+<li>Go up the tree: combine the estimate of each unit's links with the sum of those inside it.</li>
+<li>Go down: given the links of the area around them, share out what the units inside
+   differ from it, more to those known less precisely.</li>
+</ol>
+<p>With several links, "how precisely" is a matrix of covariances. It does not depend on
+the numbers observed, so units that were measured alike share it.</p>
+<p>The rest of a unit then follows its links. For Gaussian noise this gives exactly what
+solving for everything at once would, in time proportional to the number of units.</p>
+<h2 id="what-is-checked">What is checked<a class="headerlink" href="#what-is-checked" title="Permanent link">&para;</a></h2>
+<p>Every assumption is checked before it is made: one that no solver can handle, not even approximately, or
+that contradicts what is known, raises an error and changes nothing. A value
+takes one prior; a second is refused, since priors multiply and repeating one
+would count it twice.</p>
+<h2 id="rewriting-graphs">Rewriting graphs<a class="headerlink" href="#rewriting-graphs" title="Permanent link">&para;</a></h2>
+<p>A graph can be rewritten into one that takes less work, in two senses:</p>
+<ul>
+<li><strong>The same function.</strong> <code>x - x</code> is 0 in every draw, whatever <code>x</code> is. Such a
+  rewrite is about one expression, holds forever, and can be made at any time.</li>
+<li><strong>The same distribution.</strong> If <code>x</code> and <code>y</code> are independent Gaussians, <code>x + y</code> can be
+  replaced by a single Gaussian <code>w</code>. No draw of <code>w</code> is a sum of draws of <code>x</code> and <code>y</code>;
+  only the distribution agrees. That is wrong as soon as <code>x</code> is also wanted by
+  itself, or something is assumed about it later.</li>
+</ul>
+<p>So the second kind is only made while planning a computation, when everything
+that is wanted together is known, and never changes a value (<code>rewrites.py</code>).</p>
+
+
+<div class="doc doc-object doc-module">
+
+
+
+<h2 id="noisyvalue.factors" class="doc doc-heading">
+            <code>noisyvalue.factors</code>
+
+
+<a href="#noisyvalue.factors" class="headerlink" title="Permanent link">&para;</a></h2>
+
+    <div class="doc doc-contents first">
+
+        <p>Factors: what is known about unknown true values.</p>
+<p>A factor is a nonnegative function of one or more unknowns, given by name.
+What is believed about the unknowns is all their factors multiplied together,
+rescaled to total 1.  Nothing else is known, so nothing else needs saying:</p>
+<ul>
+<li><code>Likelihood</code>: a noisy measurement of an unknown (<code>observe</code>)</li>
+<li><code>Suppressed</code>: a noisy measurement that is only known to be small</li>
+<li><code>Prior</code>: how common each value of an unknown is (<code>assume_prior</code>,
+  <code>assume_alike</code>, and values drawn from a law, as in <code>NoisyFloat.gaussian</code>)</li>
+<li><code>Conditional</code>: the same, but dependent on the value of another unknown
+  (<code>assume_shared_size</code>)</li>
+<li><code>Range</code>: an unknown lies in a range (<code>assume_between</code>)</li>
+<li>
+<p><code>Linear</code>: a signed sum of unknowns lies in a range (<code>assume_sum</code>,
+  <code>assume_equal</code>, and <code>assume_between</code> of a sum)</p>
+</li>
+<li>
+<p><code>Flat</code>: every value of an unknown is equally likely, on purpose
+  (<code>assume_flat</code>)</p>
+</li>
+</ul>
+<p>Without a prior an unknown is treated as if it were <code>Flat</code>, except that some
+computations then ask for a decision (<code>priors.py</code>).  A <code>Group</code> (<code>groups.py</code>) holds unknowns and
+their factors, and <code>solvers.py</code> solves for them.  The first three involve a law
+(<code>laws.py</code>), at parameters that are plain numbers.</p>
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.Factor" class="doc doc-heading">
+            <code>Factor</code>
+
+
+<a href="#noisyvalue.factors.Factor" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+
+
+        <p>Base class.  <code>names</code> are the unknowns that a factor is about.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="noisyvalue.factors.Factor.renamed" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">renamed</span><span class="p">(</span><span class="n">names</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.factors.Factor.renamed" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>This factor about other unknowns, given as a dict by old name.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="noisyvalue.factors.Factor.same" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">same</span><span class="p">(</span><span class="n">other</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.factors.Factor.same" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Whether two factors say the same.</p>
+
+
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.LawFactor" class="doc doc-heading">
+            <code>LawFactor</code>
+
+
+<a href="#noisyvalue.factors.LawFactor" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><a class="autorefs autorefs-internal" title="Factor (noisyvalue.factors.Factor)" href="#noisyvalue.factors.Factor">Factor</a></code></p>
+
+
+
+        <p>A factor of one unknown that is shaped by a law.</p>
+<p>Its methods give the distribution of the unknown if this were its only
+factor besides the range <code>[low, high]</code>.  <code>tabulate</code>, for laws of whole
+numbers, returns the first value and the probabilities from there on; it
+raises <code>ValueError</code> if none are possible.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="noisyvalue.factors.LawFactor.in_law" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">in_law</span><span class="p">(</span><span class="n">low</span><span class="p">,</span> <span class="n">high</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.factors.LawFactor.in_law" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The unknown in terms of its law: <code>(shift, sign, low, high)</code>, such
+that it is <code>shift + sign * z</code> for a <code>z</code> drawn from the law restricted to
+that range.</p>
+
+
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.Prior" class="doc doc-heading">
+            <code>Prior</code>
+
+
+<a href="#noisyvalue.factors.Prior" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><a class="autorefs autorefs-internal" title="LawFactor (noisyvalue.factors.LawFactor)" href="#noisyvalue.factors.LawFactor">LawFactor</a></code></p>
+
+
+
+        <p>The unknown is distributed as <code>law</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.Conditional" class="doc doc-heading">
+            <code>Conditional</code>
+
+
+<a href="#noisyvalue.factors.Conditional" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><a class="autorefs autorefs-internal" title="Factor (noisyvalue.factors.Factor)" href="#noisyvalue.factors.Factor">Factor</a></code></p>
+
+
+
+        <p>How common each value of the unknown <code>name</code> is, given the unknown <code>given</code>.</p>
+<p>Both are whole numbers.  If <code>given</code> is <code>k</code>, from 0 up, then the unknown is
+<code>first + i</code> with probability <code>table[k, i]</code>.  Several unknowns with the same
+<code>given</code> tell something about it, and through it about each other.  So
+this is not a <code>Draw</code>, whose value is never observed.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.Flat" class="doc doc-heading">
+            <code>Flat</code>
+
+
+<a href="#noisyvalue.factors.Flat" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><a class="autorefs autorefs-internal" title="Factor (noisyvalue.factors.Factor)" href="#noisyvalue.factors.Factor">Factor</a></code></p>
+
+
+
+        <p>The unknown has a flat prior by choice, rather than for lack of one.</p>
+<p>Being constant it changes no distribution.  It records the decision.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.Likelihood" class="doc doc-heading">
+            <code>Likelihood</code>
+
+
+<a href="#noisyvalue.factors.Likelihood" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><a class="autorefs autorefs-internal" title="LawFactor (noisyvalue.factors.LawFactor)" href="#noisyvalue.factors.LawFactor">LawFactor</a></code></p>
+
+
+
+        <p>The unknown was measured as <code>obs</code>, which is off by noise distributed as
+<code>law</code>: the likelihood of the true value <code>x</code> is that of noise <code>obs - x</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="noisyvalue.factors.Likelihood.combined" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">combined</span><span class="p">(</span><span class="n">other</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.factors.Likelihood.combined" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Two measurements of one unknown as a single one, or None if that is
+not a measurement with noise of the same law.  It is for Gaussian
+noise, on the integers too.</p>
+
+
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.Suppressed" class="doc doc-heading">
+            <code>Suppressed</code>
+
+
+<a href="#noisyvalue.factors.Suppressed" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><a class="autorefs autorefs-internal" title="LawFactor (noisyvalue.factors.LawFactor)" href="#noisyvalue.factors.LawFactor">LawFactor</a></code></p>
+
+
+
+        <p>A noisy measurement of the unknown was at most <code>cutoff</code>, and withheld.</p>
+<p>That is how a release with a threshold leaves out a row.  Alone it is
+nearly flat below the cutoff and so needs a lower end from elsewhere to be
+a distribution.  <code>law</code> must have a <code>log_cdf</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.Range" class="doc doc-heading">
+            <code>Range</code>
+
+
+<a href="#noisyvalue.factors.Range" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><a class="autorefs autorefs-internal" title="Factor (noisyvalue.factors.Factor)" href="#noisyvalue.factors.Factor">Factor</a></code></p>
+
+
+
+        <p><code>low &lt;= x &lt;= high</code> for the unknown <code>x</code>.  The ends are plain numbers,
+possibly infinite.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.Linear" class="doc doc-heading">
+            <code>Linear</code>
+
+
+<a href="#noisyvalue.factors.Linear" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><a class="autorefs autorefs-internal" title="Factor (noisyvalue.factors.Factor)" href="#noisyvalue.factors.Factor">Factor</a></code></p>
+
+
+
+        <p><code>low &lt;= sum(sign * x) &lt;= high</code>, over several unknowns.</p>
+<p><code>terms</code> maps the name of each to a sign of 1 or -1.  <code>low</code> and <code>high</code> are
+plain numbers, possibly infinite, and equal for an exact sum.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="noisyvalue.factors.Pmf" class="doc doc-heading">
+            <code>Pmf</code>
+
+
+<a href="#noisyvalue.factors.Pmf" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><span title="typing.NamedTuple">NamedTuple</span></code></p>
+
+
+
+        <p>Probabilities of the consecutive integers in <code>values</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.factors.learn_prior" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">learn_prior</span><span class="p">(</span><span class="n">likelihoods</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">low</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">high</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bins</span><span class="o">=</span><span class="mi">25</span><span class="p">,</span> <span class="n">iterations</span><span class="o">=</span><span class="mi">2000</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.factors.learn_prior" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>One distribution that the true values behind <code>likelihoods</code> are drawn
+from, as a <code>Pmf</code>.</p>
+<p>Each likelihood is a pair <code>(start, weights)</code>: how probable that value's
+measurement is for each true value from <code>start</code>.  The result makes the
+measurements most probable together (empirical Bayes, by EM).  It is
+piecewise uniform, in about <code>bins</code> pieces that are narrow near <code>low</code> and
+wider further out, up to <code>high</code> (default: as far as any likelihood
+reaches).  It is a point estimate, whose own uncertainty is not carried
+forward.</p>
+
+
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": [], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -1,0 +1,1857 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://sbaldasty.github.io/noisyvalue/api/assume/">
+      
+      
+        <link rel="prev" href="../core/">
+      
+      
+        <link rel="next" href="../sample/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Assumptions - noisyvalue</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#assumptions" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="noisyvalue" class="md-header__button md-logo" aria-label="noisyvalue" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            noisyvalue
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Assumptions
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/sbaldasty/noisyvalue" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="noisyvalue" class="md-nav__button md-logo" aria-label="noisyvalue" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    noisyvalue
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/sbaldasty/noisyvalue" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core types
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Assumptions
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Assumptions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#many-sums-at-once" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Many sums at once
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-caution-about-many-small-parts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A caution about many small parts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#counts-that-grow-together" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Counts that grow together
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#noisyvalue.assume" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="assume">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_between" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_between
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_sum" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_sum
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_sums" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_sums
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_equal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_equal
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_prior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_prior
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_alike" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_alike
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_shared_size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_shared_size
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_flat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_flat
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        copy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.learn" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        learn
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sample/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sampling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contingency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contingency tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../array/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Arrays
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../visual/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visualization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../io/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../census/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Census
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../wikimedia/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Wikimedia
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../opendp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OpenDP
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dataset/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dataset framework
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Design notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Design notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../dataset-framework/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dataset framework
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../factors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Factors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../block-cells-design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Proposed block cells
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../wikimedia-errata/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Wikimedia errata
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../wikimedia-true-pageviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    True pageviews
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#many-sums-at-once" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Many sums at once
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-caution-about-many-small-parts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A caution about many small parts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#counts-that-grow-together" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Counts that grow together
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#noisyvalue.assume" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="assume">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_between" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_between
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_sum" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_sum
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_sums" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_sums
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_equal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_equal
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_prior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_prior
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_alike" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_alike
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_shared_size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_shared_size
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.assume_flat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        assume_flat
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.copy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        copy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#noisyvalue.assume.learn" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        learn
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="assumptions">Assumptions<a class="headerlink" href="#assumptions" title="Permanent link">&para;</a></h1>
+<p>Start from what was reported and how it was noised, then add what else you know.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+
+<span class="n">x</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">72</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>   <span class="c1"># 72 = true value + noise</span>
+<span class="n">nv</span><span class="o">.</span><span class="n">assume_between</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">75</span><span class="p">)</span>                                 <span class="c1"># the true value is in this range</span>
+
+<span class="n">a</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">30</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="n">b</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">45</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="n">nv</span><span class="o">.</span><span class="n">assume_sum</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="p">[</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">])</span>                                    <span class="c1"># the true values add up</span>
+</code></pre></div>
+<h2 id="many-sums-at-once">Many sums at once<a class="headerlink" href="#many-sums-at-once" title="Permanent link">&para;</a></h2>
+<p><code>assume_sums</code> takes totals and parts by key. For a hierarchy, make one call per
+level:</p>
+<div class="highlight"><pre><span></span><code><span class="n">nv</span><span class="o">.</span><span class="n">assume_sums</span><span class="p">(</span><span class="n">counties</span><span class="o">.</span><span class="n">set_index</span><span class="p">(</span><span class="s2">&quot;geoid&quot;</span><span class="p">)[</span><span class="s2">&quot;value&quot;</span><span class="p">],</span> <span class="n">tracts</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">&quot;county&quot;</span><span class="p">)[</span><span class="s2">&quot;value&quot;</span><span class="p">])</span>
+<span class="n">nv</span><span class="o">.</span><span class="n">assume_sums</span><span class="p">(</span><span class="n">tracts</span><span class="o">.</span><span class="n">set_index</span><span class="p">(</span><span class="s2">&quot;geoid&quot;</span><span class="p">)[</span><span class="s2">&quot;value&quot;</span><span class="p">],</span> <span class="n">blocks</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">&quot;tract&quot;</span><span class="p">)[</span><span class="s2">&quot;value&quot;</span><span class="p">])</span>
+</code></pre></div>
+<h2 id="a-caution-about-many-small-parts">A caution about many small parts<a class="headerlink" href="#a-caution-about-many-small-parts" title="Permanent link">&para;</a></h2>
+<p>Before any assumption, every true value is taken to be equally likely. That is
+an opinion about everything computed from many values: flat priors on many
+small parts, each at least 0, say that their total is large and that a few of
+them are huge. Measurements outweigh that opinion when their noise is small
+compared to the values, but not when it is large, as for census blocks holding
+35 people on average, measured with a noise standard deviation of 89.</p>
+<p>Computing something from several values that have limits but no prior is therefore
+an error until you choose one. <code>assume_flat(*values)</code> keeps flat priors on purpose.
+<code>assume_alike</code> replaces them with one learned from the values
+themselves, which suits many values of one kind, such as the blocks of a state:</p>
+<div class="highlight"><pre><span></span><code><span class="n">nv</span><span class="o">.</span><span class="n">assume_alike</span><span class="p">(</span><span class="n">blocks</span><span class="p">[</span><span class="s2">&quot;value&quot;</span><span class="p">])</span>
+</code></pre></div>
+<p>In a simulation of such blocks, each tied to its block group's total, 95%
+intervals covered the truth this often:</p>
+<table>
+<thead>
+<tr>
+<th>Prior</th>
+<th>half a block group</th>
+<th>its largest block</th>
+<th>blocks over 100 people</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>flat, at least 0</td>
+<td>89%</td>
+<td>84%</td>
+<td>98%</td>
+</tr>
+<tr>
+<td>flat, no lower limit</td>
+<td>94%</td>
+<td>24%</td>
+<td>6%</td>
+</tr>
+<tr>
+<td>learned (<code>assume_alike</code>)</td>
+<td>96%</td>
+<td>91%</td>
+<td>99%</td>
+</tr>
+</tbody>
+</table>
+<p>See <a href="../../factors/">Factors</a> for why.</p>
+<h2 id="counts-that-grow-together">Counts that grow together<a class="headerlink" href="#counts-that-grow-together" title="Permanent link">&para;</a></h2>
+<p><code>assume_shared_size</code> is for several counts about one thing, such as the people of each age in one city block.
+A large block is large in many of them at once, so each count tells something about the others:</p>
+<div class="highlight"><pre><span></span><code><span class="n">nv</span><span class="o">.</span><span class="n">assume_shared_size</span><span class="p">(</span>
+    <span class="p">[</span><span class="n">adults</span><span class="p">,</span> <span class="n">children</span><span class="p">],</span> <span class="n">expected</span><span class="o">=</span><span class="p">[</span><span class="mi">30</span><span class="p">,</span> <span class="mi">10</span><span class="p">],</span>              <span class="c1"># means in a block of size 1</span>
+    <span class="n">sizes</span><span class="o">=</span><span class="p">([</span><span class="mf">0.25</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.3</span><span class="p">,</span> <span class="mf">0.4</span><span class="p">,</span> <span class="mf">0.3</span><span class="p">]),</span>              <span class="c1"># possible sizes, and how common they are</span>
+    <span class="n">counts</span><span class="o">=</span><span class="k">lambda</span> <span class="n">mean</span><span class="p">:</span> <span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">scipy</span><span class="o">.</span><span class="n">stats</span><span class="o">.</span><span class="n">poisson</span><span class="o">.</span><span class="n">pmf</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">mean</span><span class="p">)))</span>
+</code></pre></div>
+<p>For now, sizes and the distribution of counts have to be given; they are not learned.</p>
+
+
+<div class="doc doc-object doc-module">
+
+
+
+<h2 id="noisyvalue.assume" class="doc doc-heading">
+            <code>noisyvalue.assume</code>
+
+
+<a href="#noisyvalue.assume" class="headerlink" title="Permanent link">&para;</a></h2>
+
+    <div class="doc doc-contents first">
+
+        <p>Learning more about noisy values that already exist.</p>
+<p>An assumption is not attached to one <code>NoisyValue</code>.  It is a fact about the
+unknown true values underneath: a factor (see <code>factors.py</code>) that joins what is
+known about them, and every value built from them reflects it: after
+<code>assume_between(x, 0, 10)</code>, a value <code>x + 1</code> computed earlier lies in <code>[1, 11]</code>.
+The functions here return nothing for that reason.  Observations never change,
+and an assumption that cannot be made raises an error and changes nothing.</p>
+<p>Assumptions may come in any order.  Each puts the unknowns it mentions into a
+group (see <code>groups.py</code>) with its factor, and so do later ones about the same
+values, as long as one of the solvers (<code>solvers.py</code>) can combine them all.
+Without a prior (<code>assume_prior</code>, <code>assume_alike</code>), every true value is taken to
+be equally likely.  An unlinked set of
+values must really be independent: that is checked against the unknowns the
+values are built from, so it cannot notice a dependence the library was
+never told about, such as two separate reads of one Census cell.</p>
+<p>Because the effect reaches every holder of a value, including whoever called
+the function that made the assumption, use <code>copy</code> first to keep the state of
+knowledge from before.</p>
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.assume_between" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">assume_between</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">low</span><span class="o">=-</span><span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span> <span class="n">high</span><span class="o">=</span><span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.assume_between" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Assume that the true value of <code>value</code> lies in <code>[low, high]</code>.</p>
+<p>Both ends are included.  Assumptions accumulate: a second range narrows
+the first, and the order does not matter.  The observation is left alone,
+even if it lies outside the range.</p>
+<p><code>value</code> may be a linear function of one observed value, such as <code>x</code> or
+<code>2 * x + 1</code>.  With whole-number values it may also be a sum or difference
+of several: <code>assume_between(y - x, 0)</code> says that <code>y</code> is at least <code>x</code>.</p>
+<p>Raises <code>NotImplementedError</code> if <code>value</code> is not of that form, for example
+<code>x.exp()</code>, or a value whose noise scale is itself noisy, and
+<code>ValueError</code> if the range contradicts what is already known.</p>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">x</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">y</span> <span class="o">=</span> <span class="n">x</span> <span class="o">+</span> <span class="mi">1</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_between</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">draws</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">5000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">draws</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">int</span><span class="p">(</span><span class="n">draws</span><span class="o">.</span><span class="n">min</span><span class="p">()),</span> <span class="nb">int</span><span class="p">(</span><span class="n">draws</span><span class="o">.</span><span class="n">max</span><span class="p">())</span>
+<span class="go">(1, 11)</span>
+</code></pre></div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.assume_sum" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">assume_sum</span><span class="p">(</span><span class="n">total</span><span class="p">,</span> <span class="n">parts</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.assume_sum" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Assume that the true value of <code>total</code> is the sum of those of <code>parts</code>.</p>
+<p>Everything involved is updated: the parts inform the total, the total
+informs the parts, and from then on they add up in every draw.  <code>total</code> or
+any part may be a plain number, so <code>assume_sum(100, [a, b])</code> says that the
+sum is known exactly.  Totals may themselves be parts of other totals.</p>
+<p>With integer-valued noise, the sums must nest like a tree.  Row and column
+totals of one table do not, for example.  With <code>Gaussian</code> noise, sums may
+overlap in any way, but then the values cannot have ranges.  Mixtures of the
+two, and other continuous noise, are not supported (see <code>solvers.py</code>).
+Repeating an assumption is harmless.</p>
+<p>Sums of whole numbers with discrete Gaussian noise may overlap too, if no
+value has a range, but such values can only be computed approximately.  That
+takes permission where it is done, as in <code>sample_noisy_values(...,
+approximate=True)</code>.  They are then treated as continuous, so draws are not
+whole numbers, and <code>x == y</code> or <code>x &gt; 5</code> should not be relied on.</p>
+<p>To assume many sums, <code>assume_sums</code> is much faster than a loop.</p>
+<p>Raises <code>NotImplementedError</code> for values that do not qualify, and
+<code>ValueError</code> if the sum contradicts what is already known.</p>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">observe</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">n</span><span class="p">:</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">total</span> <span class="o">=</span> <span class="n">observe</span><span class="p">(</span><span class="mi">10</span><span class="p">),</span> <span class="n">observe</span><span class="p">(</span><span class="mi">20</span><span class="p">),</span> <span class="n">observe</span><span class="p">(</span><span class="mi">36</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_sum</span><span class="p">(</span><span class="n">total</span><span class="p">,</span> <span class="p">[</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">])</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">draws</span> <span class="o">=</span> <span class="p">[</span><span class="n">s</span><span class="o">.</span><span class="n">draws</span> <span class="k">for</span> <span class="n">s</span> <span class="ow">in</span> <span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">total</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">5000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)]</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">bool</span><span class="p">((</span><span class="n">draws</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">+</span> <span class="n">draws</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">draws</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">())</span>
+<span class="go">True</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="p">[</span><span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">d</span><span class="o">.</span><span class="n">mean</span><span class="p">()))</span> <span class="k">for</span> <span class="n">d</span> <span class="ow">in</span> <span class="n">draws</span><span class="p">]</span>
+<span class="go">[12, 22, 34]</span>
+</code></pre></div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.assume_sums" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">assume_sums</span><span class="p">(</span><span class="n">totals</span><span class="p">,</span> <span class="n">parts</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.assume_sums" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Assume many sums at once: each of <code>totals</code> is the sum of its <code>parts</code>.</p>
+<p><code>totals</code> gives one value for each key, and <code>parts</code> several values for each
+of the same keys.  Each may be a dict or a pandas <code>Series</code>, or yield pairs
+of a key and its value or values, as a pandas <code>groupby</code> of one column does:</p>
+<div class="highlight"><pre><span></span><code>assume_sums(counties.set_index(&quot;geoid&quot;)[&quot;value&quot;],
+            tracts.groupby(&quot;county&quot;)[&quot;value&quot;])
+</code></pre></div>
+<p>The result is that of calling <code>assume_sum</code> once per key, but everything is
+solved once at the end rather than after every sum.  For a hierarchy, such
+as a state, its counties and their tracts, make one call per level.</p>
+<p>Either every sum is assumed or, if any of them cannot be, none is, and the
+error names the key.  A key without a total or without parts is an error,
+but a part missing from an otherwise complete sum cannot be noticed.</p>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">observe</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">n</span><span class="p">:</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">d</span> <span class="o">=</span> <span class="n">observe</span><span class="p">(</span><span class="mi">10</span><span class="p">),</span> <span class="n">observe</span><span class="p">(</span><span class="mi">20</span><span class="p">),</span> <span class="n">observe</span><span class="p">(</span><span class="mi">30</span><span class="p">),</span> <span class="n">observe</span><span class="p">(</span><span class="mi">40</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_sums</span><span class="p">({</span><span class="s2">&quot;north&quot;</span><span class="p">:</span> <span class="mi">36</span><span class="p">,</span> <span class="s2">&quot;south&quot;</span><span class="p">:</span> <span class="mi">70</span><span class="p">},</span> <span class="p">{</span><span class="s2">&quot;north&quot;</span><span class="p">:</span> <span class="p">[</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">],</span> <span class="s2">&quot;south&quot;</span><span class="p">:</span> <span class="p">[</span><span class="n">c</span><span class="p">,</span> <span class="n">d</span><span class="p">]})</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">north</span><span class="p">,</span> <span class="n">south</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">a</span> <span class="o">+</span> <span class="n">b</span><span class="p">,</span> <span class="n">c</span> <span class="o">+</span> <span class="n">d</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">5000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">set</span><span class="p">(</span><span class="n">north</span><span class="o">.</span><span class="n">draws</span><span class="o">.</span><span class="n">tolist</span><span class="p">()),</span> <span class="nb">set</span><span class="p">(</span><span class="n">south</span><span class="o">.</span><span class="n">draws</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
+<span class="go">({36}, {70})</span>
+</code></pre></div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.assume_equal" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">assume_equal</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.assume_equal" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Assume that the true values of <code>a</code> and <code>b</code> are the same.</p>
+<p>Use this for two independent measurements of one thing: afterwards both
+have the posterior that combines them.  Either may be a plain number.  The
+requirements are those of <code>assume_sum</code>.</p>
+<p>This is not <code>a == b</code>, which asks how likely it is that they are equal.</p>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">a</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">70</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">b</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">76</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteLaplace</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_equal</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">a_draws</span><span class="p">,</span> <span class="n">b_draws</span> <span class="o">=</span> <span class="p">(</span><span class="n">s</span><span class="o">.</span><span class="n">draws</span> <span class="k">for</span> <span class="n">s</span> <span class="ow">in</span> <span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">5000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">))</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">bool</span><span class="p">((</span><span class="n">a_draws</span> <span class="o">==</span> <span class="n">b_draws</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">())</span>
+<span class="go">True</span>
+</code></pre></div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.assume_prior" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">assume_prior</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">prior</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.assume_prior" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Assume how common each true value of <code>value</code> is, before measurement.</p>
+<p><code>prior</code> is a pair of consecutive integers and their weights, such as a
+law's <code>tabulate</code> or <code>assume_alike</code>'s learning gives; values outside them
+are impossible.  Without a prior, every true value is equally likely.
+<code>value</code> must be an observed whole number with integer-valued noise, or
+such a value plus or minus a whole number.  A value takes one prior: a
+second is refused, since priors multiply and repeating one would count
+it twice.  A value drawn from a law, as by <code>NoisyInt.binomial</code>, has that
+law as its prior already.</p>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">x</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">9</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">100</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_prior</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">7</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">6</span><span class="p">,</span> <span class="mi">1</span> <span class="o">/</span> <span class="mi">6</span><span class="p">)))</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">2000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">draws</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>
+<span class="go">[1, 2, 3, 4, 5, 6]</span>
+</code></pre></div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.assume_alike" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">assume_alike</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">low</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">high</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bins</span><span class="o">=</span><span class="mi">25</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.assume_alike" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Assume that the true values are drawn from one distribution, and learn
+it from their measurements.</p>
+<p>The distribution that makes the measurements most probable together
+(<code>factors.learn_prior</code>) becomes each value's prior.  It is piecewise
+uniform, in about <code>bins</code> pieces from <code>low</code> up to <code>high</code> (default: as far
+as any measurement reaches).  Use it for many values of one kind, such
+as the census blocks of a state: a flat prior says that each block is as
+likely to hold ten thousand people as ten, and summed over many blocks
+that opinion outweighs the measurements.</p>
+<p>Learning looks at each value's own measurements and range only, not at
+sums, and its result is a point estimate whose own uncertainty is not
+carried forward.  The requirements on each value are those of
+<code>assume_prior</code>.  Either every value gets the prior or none does.</p>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">truth</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">choice</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">200</span><span class="p">],</span> <span class="n">size</span><span class="o">=</span><span class="mi">500</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">values</span> <span class="o">=</span> <span class="p">[</span><span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">t</span> <span class="o">+</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">30</span><span class="p">)),</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">30</span><span class="p">)</span>
+<span class="gp">... </span>          <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">truth</span><span class="p">]</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_alike</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">draws</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">values</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">n</span><span class="o">=</span><span class="mi">2000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">draws</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">int</span><span class="p">(</span><span class="n">truth</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">draws</span><span class="p">)))</span>
+<span class="go">(200, 205)</span>
+</code></pre></div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.assume_shared_size" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">assume_shared_size</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">expected</span><span class="p">,</span> <span class="n">sizes</span><span class="p">,</span> <span class="n">counts</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.assume_shared_size" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Assume that some counts grow together, in proportion to an unknown size.</p>
+<p>An example is the people of each age and race in a city block: whoever
+knows that there are many adults expects more children too.  Beforehand,
+the block is of each of <code>sizes</code> with the given weights.  Given its size, the counts
+are independent, and the mean of each is its <code>expected</code> value times the size.</p>
+<p>With few sizes, and sums that nest, this is solved exactly by trying each.
+Otherwise, sample with <code>approximate=True</code>.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>values</code>
+            </td>
+            <td>
+                  <code>noisy whole numbers, with the same requirements as in `assume_prior`.</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>This becomes the prior of each.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>expected</code>
+            </td>
+            <td>
+                  <code>for each value, a positive number: its mean at size 1.</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>sizes</code>
+            </td>
+            <td>
+                  <code>a pair of possible sizes, as positive numbers, and their weights.</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>counts</code>
+            </td>
+            <td>
+                  <code>a function that takes a mean and returns the distribution of a count with</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>that mean, as a pair of consecutive integers and their weights.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="kn">from</span><span class="w"> </span><span class="nn">scipy.stats</span><span class="w"> </span><span class="kn">import</span> <span class="n">poisson</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">adults</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">38</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">children</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">9</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">20</span><span class="p">)</span>    <span class="c1"># hardly known</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">k</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">200</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_shared_size</span><span class="p">([</span><span class="n">adults</span><span class="p">,</span> <span class="n">children</span><span class="p">],</span> <span class="n">expected</span><span class="o">=</span><span class="p">[</span><span class="mi">10</span><span class="p">,</span> <span class="mi">10</span><span class="p">],</span> <span class="n">sizes</span><span class="o">=</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">]),</span>
+<span class="gp">... </span>                      <span class="n">counts</span><span class="o">=</span><span class="k">lambda</span> <span class="n">mean</span><span class="p">:</span> <span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">poisson</span><span class="o">.</span><span class="n">pmf</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">mean</span><span class="p">)))</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">children</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">20000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">mean</span><span class="p">()))</span>
+<span class="go">37</span>
+</code></pre></div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.assume_flat" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">assume_flat</span><span class="p">(</span><span class="o">*</span><span class="n">values</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.assume_flat" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Choose a flat prior: every true value is equally likely beforehand.</p>
+<p>That is also what happens without a prior, but where several values have
+limits, combining them asks for a decision (<code>priors.py</code>), and this is one.
+It suits limits that matter little, or few values.  For many values that are
+small compared to their noise, <code>assume_alike</code> is usually better: flat
+priors from 0 up make the sum of such values far too high.</p>
+<p>It applies to every unknown the values are made from that has no other
+prior.  Whole columns may be given: <code>assume_flat(*frame["value"])</code>.</p>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">a</span><span class="p">,</span> <span class="n">b</span> <span class="o">=</span> <span class="p">(</span><span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_between</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_between</span><span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_flat</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">int</span><span class="p">(</span><span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">a</span> <span class="o">+</span> <span class="n">b</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">20000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">draws</span><span class="o">.</span><span class="n">min</span><span class="p">())</span>
+<span class="go">0</span>
+</code></pre></div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.copy" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">copy</span><span class="p">(</span><span class="o">*</span><span class="n">values</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.copy" class="headerlink" title="Permanent link">&para;</a></h3>
+          <div class="doc-overloads">
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">copy</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="n">_V</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_V</span>
+</code></pre></div><div class="doc-signature highlight"><pre><span></span><code><span class="nf">copy</span><span class="p">(</span><span class="o">*</span><span class="n">values</span><span class="p">:</span> <span class="n">_V</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">_V</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
+</code></pre></div>          </div>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Independent copies of noisy values, as currently known.</p>
+<p>The copies keep the observations, the distributions, and the correlations
+among themselves, but share no randomness with the originals, so later
+assumptions about one set do not affect the other.  For the same reason
+<code>x - copy(x)</code> is not zero.  Values that should stay correlated must be
+copied in one call.  Returns a single value for a single argument and a
+tuple otherwise.</p>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">noisyvalue</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nv</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">x</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">NoisyInt</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">nv</span><span class="o">.</span><span class="n">DiscreteGaussian</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">before</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">nv</span><span class="o">.</span><span class="n">assume_between</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">a</span><span class="p">,</span> <span class="n">b</span> <span class="o">=</span> <span class="n">nv</span><span class="o">.</span><span class="n">sample_noisy_values</span><span class="p">(</span><span class="n">before</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">5000</span><span class="p">,</span> <span class="n">rng</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="nb">bool</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">draws</span><span class="o">.</span><span class="n">min</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">),</span> <span class="nb">bool</span><span class="p">(</span><span class="n">b</span><span class="o">.</span><span class="n">draws</span><span class="o">.</span><span class="n">min</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span>
+<span class="go">(True, False)</span>
+</code></pre></div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="noisyvalue.assume.learn" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">learn</span><span class="p">(</span><span class="n">node</span><span class="p">,</span> <span class="n">make_factor</span><span class="p">)</span></code>
+
+<a href="#noisyvalue.assume.learn" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Add the factor that <code>make_factor</code> gives for the name of the unknown
+<code>node</code>.  Every value built from it reflects that.</p>
+
+
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

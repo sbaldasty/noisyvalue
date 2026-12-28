@@ -1,0 +1,1536 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://sbaldasty.github.io/noisyvalue/block-cells-design/">
+      
+      
+        <link rel="prev" href="../factors/">
+      
+      
+        <link rel="next" href="../wikimedia-errata/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Proposed block cells - noisyvalue</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#design-cells-tied-across-levels-with-block-sizes" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="noisyvalue" class="md-header__button md-logo" aria-label="noisyvalue" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            noisyvalue
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Proposed block cells
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/sbaldasty/noisyvalue" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="noisyvalue" class="md-nav__button md-logo" aria-label="noisyvalue" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    noisyvalue
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/sbaldasty/noisyvalue" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core types
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/assume/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Assumptions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/sample/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sampling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/contingency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contingency tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/array/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Arrays
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/visual/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visualization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/io/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/census/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Census
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/wikimedia/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Wikimedia
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/opendp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OpenDP
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/dataset/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dataset framework
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Design notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Design notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dataset-framework/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dataset framework
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../factors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Factors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Proposed block cells
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Proposed block cells
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#why" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The model
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The model">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#relation-to-draws" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Relation to draws
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#additions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Additions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-is-fixed-and-what-is-a-choice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is fixed, and what is a choice
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#solving" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Solving
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-is-approximate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is approximate
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-so-far" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Evidence so far
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decided" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decided
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#steps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Steps
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../wikimedia-errata/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Wikimedia errata
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../wikimedia-true-pageviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    True pageviews
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#why" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The model
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The model">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#relation-to-draws" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Relation to draws
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#additions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Additions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-is-fixed-and-what-is-a-choice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is fixed, and what is a choice
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#solving" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Solving
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-is-approximate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is approximate
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#evidence-so-far" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Evidence so far
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decided" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decided
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#steps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Steps
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="design-cells-tied-across-levels-with-block-sizes">Design: cells tied across levels, with block sizes<a class="headerlink" href="#design-cells-tied-across-levels-with-block-sizes" title="Permanent link">&para;</a></h1>
+<p>Status: steps 1 to 5 below are in the library. The rest is a proposal, and
+<code>example/prototypes/</code> has the experiment.</p>
+<h2 id="why">Why<a class="headerlink" href="#why" title="Permanent link">&para;</a></h2>
+<p><code>CombineLevels()</code> ties a block and its block group only through their total
+populations. It also leaves out that counts are at least 0. The factor for that exists
+(<code>Range</code>), and views that do not reconcile use it, but the solver for overlapping sums
+cannot handle it. A block has 252 cells of age, Hispanic origin and race, of
+which about 5 contain anyone, but noise in the empty ones still blurs its total.</p>
+<h2 id="the-model">The model<a class="headerlink" href="#the-model" title="Permanent link">&para;</a></h2>
+<p>For a block <code>b</code> in block group <code>g</code>, and a cell <code>c</code> such as "adult, not Hispanic, white":</p>
+<table>
+<thead>
+<tr>
+<th>Quantity</th>
+<th>Is</th>
+<th>In the library</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>x[b,c]</code></td>
+<td>unknown: people of cell <code>c</code> in block <code>b</code>, 0 or more</td>
+<td>yes, an unknown of the block's <code>Block</code></td>
+</tr>
+<tr>
+<td><code>x[g,c]</code></td>
+<td>unknown: the same for the block group</td>
+<td>yes, likewise</td>
+</tr>
+<tr>
+<td><code>s[b]</code></td>
+<td>unknown: size of block <code>b</code> compared with the average block of <code>g</code></td>
+<td>new, one for each block</td>
+</tr>
+<tr>
+<td><code>r[g,c]</code></td>
+<td>a plain number, not an unknown: estimated average of <code>x[b,c]</code> over the blocks of <code>g</code></td>
+<td>new</td>
+</tr>
+</tbody>
+</table>
+<p>The factors are</p>
+<ol>
+<li><strong>Measurements</strong> of cells and of sums of cells, at every level (exist: <code>Likelihood</code>).</li>
+<li><strong>Sums, cell by cell</strong>: <code>x[g,c] = sum of x[b,c]</code> over the blocks in <code>g</code>, for each of the
+   252 cells, and likewise up to tract and county (exist: <code>Linear</code>, stored by <code>Nested</code>).</li>
+<li><strong>A prior of sizes</strong> <code>p(s[b])</code> (exists: <code>Prior</code>).</li>
+<li><strong>A prior of each cell given the size</strong> <code>p(x[b,c] | s[b])</code>, the learned distribution of cells
+   whose expected count is <code>r[g,c] * s[b]</code> (new).</li>
+</ol>
+<p>The belief is still all factors multiplied together. Factor 4 is one function of two unknowns.
+Together, 3 and 4 are one ordinary prior of all the cells of a block, in which they are related.</p>
+<h3 id="relation-to-draws">Relation to draws<a class="headerlink" href="#relation-to-draws" title="Permanent link">&para;</a></h3>
+<p><code>NoisyInt.binomial(count, 0.3)</code> with a noisy <code>count</code> also has a parameter that is unknown. It is a
+<em>draw</em>: nothing is observed about it, so it says nothing about <code>count</code>. Here the cells <em>are</em>
+measured, so they do say something about <code>s[b]</code>, and through it about each other. That is why it
+has to be a factor, solved together with the rest.</p>
+<h2 id="additions">Additions<a class="headerlink" href="#additions" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong><code>Conditional(name, given, first, table)</code></strong> (done) in <code>factors.py</code>: the prior of one unknown given
+  another, with a row of probabilities for each value of that. <code>given</code> is a scalar unknown, so
+  unknowns stay scalar. The rate of a cell only decides which rows it gets.</li>
+<li><strong><code>assume_shared_size</code></strong> (done): the assumption, with sizes and distributions given.</li>
+<li><strong>Cell links in <code>Nested</code></strong> (done): a unit is tied to its parent by each of a list of numbers,
+  not just one. The total is the special case of one.</li>
+<li><strong><code>MixtureSolver</code></strong> (done), exact: tries every size. It takes sums that nest, and few sizes. One block
+  of 252 cells with its total takes 0.1 seconds.</li>
+<li><strong><code>PropagationSolver</code></strong> (done), approximate: for overlapping sums or many sizes, in ordinary groups. </li>
+<li><strong><code>NestedPropagationSolver</code></strong> (done), approximate: the same for <code>Nested</code> groups, in <code>propagation.py</code>.
+  The prior is stored once for all blocks (<code>SharedSize</code> in <code>blocks.py</code>), and each block only has the kind of
+  each cell.</li>
+<li><strong><code>CombineLevels(by=name)</code></strong> (done), in a view's <code>evidence</code>: the measurement whose numbers add up across levels,
+  for example <code>"votingage * hispanic * cenrace"</code>. Without <code>by</code>, the total.</li>
+<li><strong><code>SimilarAreas()</code></strong> (done), in a view's <code>assume</code>: factors 3 and 4, for the numbers that tie levels, learned
+  from everything the view reads (<code>learning.py</code>). <code>view.assumptions</code> then has the result, an
+  <code>AreaPrior</code>, and can be given to another view.</li>
+</ul>
+<h2 id="what-is-fixed-and-what-is-a-choice">What is fixed, and what is a choice<a class="headerlink" href="#what-is-fixed-and-what-is-a-choice" title="Permanent link">&para;</a></h2>
+<p>The framework should serve other data than the Census, so each decision belongs in one of these:</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Where it is said</th>
+<th>Examples</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Right for any data, so never an option</td>
+<td>nowhere</td>
+<td>each measurement is used once; what is known exactly holds; everything read is tied together, up to the largest area; how memory is saved</td>
+</tr>
+<tr>
+<td>A fact about the data</td>
+<td>the <code>Product</code> and its <code>Source</code></td>
+<td>which areas contain which; what was measured, with what noise; which cells must be empty; that numbers are counts, so at least 0</td>
+</tr>
+<tr>
+<td>A modelling choice, which changes the answer</td>
+<td>arguments of the view, or <code>assume_...</code></td>
+<td>which numbers tie levels; flat, given or learned priors; what a prior is learned from; which cells share a size; what the rate of a cell is taken from</td>
+</tr>
+<tr>
+<td>Accuracy against time</td>
+<td>where something is computed, as with <code>approximate=True</code></td>
+<td>how many sizes to average over; when to stop repeating</td>
+</tr>
+</tbody>
+</table>
+<p>Modelling choices for the Census, and what other data may want instead:</p>
+<table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Census</th>
+<th>Others</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Which numbers tie levels</td>
+<td>age × Hispanic origin × race</td>
+<td>any measurement, or only the total</td>
+</tr>
+<tr>
+<td>Priors learned from</td>
+<td>all blocks read, such as a state</td>
+<td>parts that differ, such as urban and rural; or priors given by hand</td>
+</tr>
+<tr>
+<td>Cells that share a size</td>
+<td>all cells of a block</td>
+<td>none, if cells do not grow together</td>
+</tr>
+<tr>
+<td>Rate of a cell</td>
+<td>its average in the block group</td>
+<td>the average of everything, where there are no levels</td>
+</tr>
+</tbody>
+</table>
+<p>None of the learned priors is to be applied silently: as elsewhere, a prior is chosen by the user.</p>
+<h2 id="solving">Solving<a class="headerlink" href="#solving" title="Permanent link">&para;</a></h2>
+<p>Expectation propagation, in rounds:</p>
+<ol>
+<li>Treat every prior as if it were a Gaussian, and solve the tree of areas exactly.</li>
+<li>For each block, take what everything but its prior says, multiply by the real prior averaged
+   over 11 sizes, and find the Gaussian with the same means and covariances.</li>
+<li>Learn <code>p(s)</code> and <code>p(x | expected count)</code> again from the results. Repeat until nothing moves,
+   about 20 rounds.</li>
+</ol>
+<h2 id="what-is-approximate">What is approximate<a class="headerlink" href="#what-is-approximate" title="Permanent link">&para;</a></h2>
+<ul>
+<li>The posterior of a block is summarized by a Gaussian.</li>
+<li>In step 2, cells of one block are taken as unrelated in what the measurements say of them.</li>
+<li><strong>The data are used twice.</strong> Rates and both priors are estimated from the measurements they are
+  then combined with ("empirical Bayes"), and their own uncertainty is ignored.</li>
+<li>People in group quarters are added into the 252 cells, not kept apart.</li>
+</ul>
+<h2 id="evidence-so-far">Evidence so far<a class="headerlink" href="#evidence-so-far" title="Permanent link">&para;</a></h2>
+<p>Noise simulated on published counts, after 24 rounds or more (Madison 1: 36). RMS errors in
+people, "today" being <code>CombineLevels()</code> on the same noise. Parts of districts are straight
+cuts through the parish along precinct lines.</p>
+<table>
+<thead>
+<tr>
+<th>Parish</th>
+<th>Draw</th>
+<th>Precinct, today</th>
+<th>Precinct, proposed</th>
+<th>Part, today</th>
+<th>Part, proposed</th>
+<th>Part, error / stated</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Livingston</td>
+<td>1</td>
+<td>83</td>
+<td>20</td>
+<td>148</td>
+<td>33</td>
+<td>0.98</td>
+</tr>
+<tr>
+<td>Livingston</td>
+<td>2</td>
+<td>87</td>
+<td>17</td>
+<td>176</td>
+<td>31</td>
+<td>0.95</td>
+</tr>
+<tr>
+<td>Livingston</td>
+<td>3</td>
+<td>72</td>
+<td>21</td>
+<td>112</td>
+<td>45</td>
+<td>1.28</td>
+</tr>
+<tr>
+<td>St. Bernard</td>
+<td>1</td>
+<td>103</td>
+<td>22</td>
+<td>123</td>
+<td>30</td>
+<td>0.91</td>
+</tr>
+<tr>
+<td>Madison</td>
+<td>1</td>
+<td>84</td>
+<td>10</td>
+<td>107</td>
+<td>16</td>
+<td>0.69</td>
+</tr>
+<tr>
+<td>Madison</td>
+<td>2</td>
+<td>82</td>
+<td>14</td>
+<td>162</td>
+<td>25</td>
+<td>1.14</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>95% intervals contained the truth for 94 to 97% of blocks and 91 to 100% of precincts.</li>
+<li>Without the shared size, errors were 1.3 to 1.6 times what was stated. After shuffling cells among
+  blocks, which makes them unrelated, the ratio was 0.99.</li>
+<li>With priors counted from the true cells, the worst run (Livingston 3) goes from 1.28 to 0.99. The
+  remaining overconfidence there comes from learning the priors.</li>
+<li><strong>Parish totals lean 2.5 to 6 people high</strong>; their stated error is about 2. The flat prior does not do
+  this. True priors remove a quarter to two thirds of it. The rest is unexplained.</li>
+</ul>
+<p>The truth in all of these is the published counts, which were themselves cleaned up.</p>
+<h2 id="decided">Decided<a class="headerlink" href="#decided" title="Permanent link">&para;</a></h2>
+<ol>
+<li>By default, priors are learned from everything the view reads, such as a state. That should reduce
+   the overconfidence. It is a choice, as above.</li>
+<li>Parishes are tied to the state, as everything read is. That may limit the lean.</li>
+<li>Memory: over 0.5 MB per block would be about 50 GB for Louisiana, so each round goes through it
+   parish by parish. No cells are left out for looking empty, which would be one more approximation.</li>
+</ol>
+<h2 id="steps">Steps<a class="headerlink" href="#steps" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Done: cell links in <code>Nested</code>, still Gaussian. They equal solving for everything at once on small
+   trees. On the real St. Bernard Parish, linking by age, Hispanic origin and race leaves totals as
+   they were, but the parish's non-Hispanic Black population, summed from blocks, is known to a
+   standard deviation of 6 instead of 130, and its voting-age population to 19 instead of 664. All of Louisiana takes about 2.5
+   minutes and 16 GB for 1,000 draws of block totals.</li>
+<li>Done: <code>CombineLevels</code> takes the name of a measurement.</li>
+<li>Done: <code>Conditional</code>, and both solvers for ordinary groups. The exact one equals enumeration. The
+   approximate one was checked against it on about 700 random cases (<code>factors.md</code>). It treats the cells
+   of a block as related in what the measurements say, given each size; the prototype did not, which made single cells
+   up to 40% too certain when there were few of them with a sharp total.</li>
+<li>Done: the approximate solver for <code>Nested</code> groups. On about 1,000 random small trees, means were
+   within 0.1 standard deviations of the exact or careful answer, and standard deviations typically
+   within 5%, at worst 26%. It refuses exact sums directly over blocks. On simulated St. Bernard parish, with
+   the priors that the prototype learned, errors are those of the prototype (district pieces 30 people,
+   0.97 of what is stated). Each block costs about 12 ms of computing per round and a parish takes about
+   10 rounds, so a state would take in the order of an hour. That has not been run.
+   Treating cells as independent given the size, as the prototype did, takes a third of the time, but
+   with few cells and a sharp total its standard deviations were up to 2.4 times too large.</li>
+<li>Done: learned priors, and the option in views. <code>learn_area_prior</code> learns the priors while the areas are
+   being solved for: each round, what is expected of each cell is taken from the current estimate of the area
+   around, and <code>p(s)</code> and <code>p(x | expected count)</code> from the current estimates of the cells. Then
+   it solves with those until nothing changes. Areas where people may live in group quarters
+   have finer cells than those that tie levels; the priors are of the latter.
+   Learning showed two faults in the solver of step 4, which are fixed. All blocks of a block group
+   made up for the same difference at once, and overshot; now they go one after the other. And when a block was
+   slowed down, it held on to an old estimate of those around it with the certainty of the new
+   one. On 670 random small trees, means are now within 0.05 standard deviations of the exact or
+   careful answer, and standard deviations within 12%.
+   Simulated noise on published counts, with priors learned from the one parish (<code>learned.py</code>):</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Parish</th>
+<th>Draw</th>
+<th>Blocks, error / stated</th>
+<th>Precincts</th>
+<th>District pieces</th>
+<th>Pieces, error / stated</th>
+<th>Parish total off by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Madison</td>
+<td>1</td>
+<td>4.1 / 4.0</td>
+<td>10 / 12</td>
+<td>15 / 21</td>
+<td>0.68</td>
+<td>1.8</td>
+</tr>
+<tr>
+<td>St. Bernard</td>
+<td>1</td>
+<td>7.0 / 6.8</td>
+<td>23 / 22</td>
+<td>38 / 30</td>
+<td>1.11</td>
+<td>2.5</td>
+</tr>
+<tr>
+<td>St. Bernard</td>
+<td>2</td>
+<td>7.1 / 6.8</td>
+<td>21 / 23</td>
+<td>27 / 31</td>
+<td>0.91</td>
+<td>0.3</td>
+</tr>
+<tr>
+<td>Livingston</td>
+<td>3</td>
+<td>7.0 / 6.1</td>
+<td>21 / 17</td>
+<td>44 / 33</td>
+<td>1.33</td>
+<td>3.3</td>
+</tr>
+</tbody>
+</table>
+<p>(Madison with a stricter stopping rule.) These are the prototype's errors, more or less, including the
+   overconfidence of Livingston 3. With other simulated noise (draw 1) Livingston has 0.95, so much of that was the draw. It takes 20 to 25
+   rounds, 3 to 7 minutes for each parish, so learning from a whole state at once would take many hours. Learning
+   from some parishes and giving the result to the rest should be enough.
+   Priors learned from other parishes work about as well. Two were learned, from Acadia and Lafourche, and from
+   Ascension, Morehouse, St. Charles and West Baton Rouge. In six simulations of four parishes not
+   among those, both gave errors of blocks, precincts and district pieces within about 15% of those of the parish's own
+   prior, and 93 to 96% of blocks were in their 95% intervals. Livingston 3 is still at 1.25. A parish then takes one to four
+   minutes.</p>
+<p><strong>Open: totals of parishes come out too high.</strong> With such a prior they were 4 to 8 people too high or low, 1.6 to
+   3.7 standard deviations, in all twelve runs. In the three looked at closely, measurements alone were off by
+   at most 1.4, and the prior added 5 to 6. With a parish's own prior it is less (1.1 to 2.1 in three runs).
+   Learned distributions for expected counts below about 0.1 have a mean of up to four times what is
+   expected. Forcing the mean to be right takes away about 40% of the shift; the rest is unexplained.
+6. The Louisiana notebook again.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": [], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
