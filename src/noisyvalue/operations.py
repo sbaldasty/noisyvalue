@@ -6,21 +6,32 @@ disagree, and the name is what a saved file records.  To add an operation,
 add it to `OPERATIONS`.
 """
 
+from __future__ import annotations
+
 import math
 import numbers
 import operator
+from collections.abc import Callable
 from functools import reduce
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+if TYPE_CHECKING:
+    from fractions import Fraction
 
-def _folded(fn):
+    # What `number` turns into a plain number.  Those are annotated as `float`,
+    # which for type checkers includes `int` and `bool`.
+    type Real = float | Fraction | np.integer
+
+
+def _folded(fn: Callable[[Any, Any], Any]) -> Callable[..., Any]:
     """`fn`, of two arguments, as a function of any number of them."""
     return lambda *args: reduce(fn, args)
 
 
 # "add", "and", "or", "minimum" and "maximum" take any number of arguments.
-OPERATIONS = {
+OPERATIONS: dict[str, Callable[..., Any]] = {
     "add": _folded(np.add),
     "subtract": np.subtract,
     "multiply": np.multiply,
@@ -49,7 +60,7 @@ OPERATIONS = {
 }
 
 # Between Python integers these are exact at any size, unlike NumPy's.
-_EXACT = {
+_EXACT: dict[str, Callable[..., Any]] = {
     "add": _folded(operator.add),
     "subtract": operator.sub,
     "multiply": operator.mul,
@@ -59,7 +70,7 @@ _EXACT = {
 }
 
 
-def number(x):
+def number(x: object) -> float:
     """`x` as a plain `bool`, `int` or `float`.  Raises `TypeError` for
     anything but a real number, noisy values included."""
     if isinstance(x, (bool, np.bool_)):
@@ -67,20 +78,20 @@ def number(x):
     if isinstance(x, numbers.Integral):
         return int(x)
     if isinstance(x, numbers.Rational) and x.denominator == 1:
-        return int(x)
+        return int(x)  # type: ignore
     if isinstance(x, numbers.Real):
         return float(x)
     raise TypeError(f"Expected a real number, got {x!r}")
 
 
-def compute(operation, *args):
+def compute(operation: str, *args: Any) -> Any:
     """The named operation on NumPy arrays or numbers.  Impossible results,
     such as the logarithm of -1, are NaN or infinite, without a warning."""
     with np.errstate(all="ignore"):
         return OPERATIONS[operation](*args)
 
 
-def compute_number(operation, *args):
+def compute_number(operation: str, *args: float) -> float:
     """The named operation on plain numbers, as a plain number: an `int` if
     all of them are and the result is whole."""
     whole = all(type(x) is int for x in args)

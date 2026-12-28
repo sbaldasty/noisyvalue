@@ -11,7 +11,11 @@ The last two go through the graph in one pass (`expressions.Evaluation`).  They
 never lead back to the first, as nothing is observed about a draw.
 """
 
+from __future__ import annotations
+
 from collections import Counter
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
@@ -39,7 +43,8 @@ class Plan:
     Raises `ValueError` if the values need a prior first (`priors.py`).
     """
 
-    def __init__(self, values, merge=True, approximate=False):
+    def __init__(self, values: Sequence[NoisyValue], merge: bool = True,
+                 approximate: bool = False) -> None:
         roots = [v._root for v in values]
         original = sources_of(roots)
         require_priors(roots, groups_of(original.unknowns.values()))
@@ -56,11 +61,11 @@ class Plan:
         self._evaluation = Evaluation(roots)
 
     @property
-    def dims(self):
+    def dims(self) -> int:
         """How many uniforms `at` takes."""
         return sum(solution.dims for solution in self.solutions)
 
-    def sample(self, rng, n):
+    def sample(self, rng: np.random.Generator, n: int) -> tuple[Any, ...]:
         """`n` joint draws of each value, as arrays or single numbers."""
         step = max(1, _AT_ONCE // max(1, len(self.unknowns)))
         if n <= step:
@@ -72,7 +77,7 @@ class Plan:
             parts.append([np.broadcast_to(x, (some,)) for x in results])
         return tuple(np.concatenate(x) for x in zip(*parts))
 
-    def at(self, u):
+    def at(self, u: np.ndarray) -> tuple[Any, ...]:
         """The values at uniforms `u` of shape `(dims, n)`.  It cannot be used
         if there are `draws`."""
         given = {}
@@ -82,7 +87,7 @@ class Plan:
             first += solution.dims
         return self._evaluation.run(given)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         groups, members = Counter(), Counter()
         for solution, group in zip(self.solutions, self._groups):
             groups[solution.solver] += 1
@@ -98,11 +103,11 @@ class Plan:
         return "\n".join(lines) or "nothing is uncertain"
 
 
-def _count(n, noun):
+def _count(n: int, noun: str) -> str:
     return f"{n} {noun}" + ("" if n == 1 else "s")
 
 
-def explain(*values, approximate=False):
+def explain(*values: NoisyValue, approximate: bool = False) -> Plan:
     """How noisy values would be computed together: a `Plan`, to be printed.
 
     It names the solver for each group of tied unknowns, and what comes after.

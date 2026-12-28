@@ -46,6 +46,7 @@ dev = [
   "pip>=23.0.1",
   "statsmodels>=0.14.6",
   "opendp[polars]>=0.13",
+  "pyright>=1.1.414",
 ]
 
 docs = [
@@ -60,6 +61,29 @@ docs = [
 testpaths = ["test", "src"]
 pythonpath = ["src"]
 addopts = "-q --doctest-modules"
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+# Of the annotated files, those that pass every check.  Untyped parts of SciPy and
+# NumPy keep the numerical ones out.
+strict = [
+  "src/noisyvalue/graph.py",
+  "src/noisyvalue/groups.py",
+  "src/noisyvalue/sources.py",
+]
+# The annotated files.  Add one once it is annotated and passes.
+include = [
+  "src/noisyvalue/operations.py",
+  "src/noisyvalue/graph.py",
+  "src/noisyvalue/laws.py",
+  "src/noisyvalue/factors.py",
+  "src/noisyvalue/groups.py",
+  "src/noisyvalue/sources.py",
+  "src/noisyvalue/blocks.py",
+  "src/noisyvalue/nested.py",
+  "src/noisyvalue/plan.py",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/noisyvalue"]

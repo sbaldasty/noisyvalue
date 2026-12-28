@@ -11,7 +11,10 @@ As with a `Block`, this is a way to store ordinary factors: those of the units,
 and one `Linear` per link for each unit that contains others.
 """
 
-from typing import NamedTuple
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
@@ -19,6 +22,12 @@ from .blocks import Block
 from .factors import Linear
 from .graph import Name, Unknown
 from .groups import Group
+
+if TYPE_CHECKING:
+    import numpy.typing as npt
+
+    from .factors import Factor, Likelihood, Suppressed
+    from .propagation import Propagation
 
 # The most unknowns to create one by one
 MAX_EXPANDED = 50_000
@@ -33,8 +42,8 @@ class Unit(NamedTuple):
     plain number `offsets[k]`, or only that number where the position is `KNOWN`.
     An ordinary group has a single unknown, at 0."""
     group: Group
-    positions: tuple
-    offsets: tuple
+    positions: tuple[int, ...]
+    offsets: tuple[float, ...]
 
 
 class Nested(Group):
@@ -49,7 +58,8 @@ class Nested(Group):
     priors = {}
     conditionals = {}
 
-    def __init__(self, units, parents, extra=None, base=None):
+    def __init__(self, units: Iterable[Unit], parents: npt.ArrayLike,
+                 extra: npt.ArrayLike | None = None, base: str | None = None) -> None:
         self.units = tuple(units)
         self.parents = np.asarray(parents, dtype=np.int64)
         self.links = len(self.units[0].positions)
@@ -60,9 +70,11 @@ class Nested(Group):
         self.extra = (np.zeros(shape) if extra is None
                       else np.asarray(extra, float).reshape(shape))
         self.tree = Tree(self.parents)
-        self.fit = None         # a finished `propagation.Propagation` of it, which takes long
+        # A finished `Propagation` of it, which takes long
+        self.fit: Propagation | None = None
         self.nodes = {}
-        self._unit_of = {}      # name -> number of the unit, for nodes created so far
+        # Number of the unit by name, for nodes created so far
+        self._unit_of: dict[str, int] = {}
         for number, unit in enumerate(self.units):
             for node in unit.group.nodes.values():
                 node.group = self
@@ -74,53 +86,54 @@ class Nested(Group):
         self.placeholder = Unknown(Name.fresh() if base is None else base)
         self.placeholder.group = self
 
-    def created(self, node, number):
+    def created(self, node: Unknown, number: int) -> None:
         """Take note of a node in a unit."""
         self.nodes[node.name] = node
         self._unit_of[node.name] = number
 
-    def locate(self, name):
+    def locate(self, name: str) -> tuple[int, int]:
         """The number of the unit that an unknown is in, and its position there."""
         number = self._unit_of[name]
         group = self.units[number].group
         return number, group.position(name) if isinstance(group, Block) else 0
 
     @property
-    def smallest(self):
+    def smallest(self) -> list[Unit]:
         """Units with no units inside that are not completely known: those to give priors."""
         inner = set(self.tree.inner.tolist())
         return [unit for i, unit in enumerate(self.units)
                 if i not in inner and any(p != KNOWN for p in unit.positions)]
 
     @property
-    def members(self):
+    def members(self) -> int:
         return sum(unit.group.members for unit in self.units)
 
     @property
-    def factors(self):
+    def factors(self) -> tuple[Factor, ...]:
         return self.expanded().factors
 
     @property
-    def dependent(self):
+    def dependent(self) -> bool:
         return any(unit.group.dependent for unit in self.units)
 
     @property
-    def linears(self):
+    def linears(self) -> dict[frozenset[tuple[str, int]], Linear]:  # type: ignore
         return self.expanded().linears
 
     @property
-    def measurements(self):
+    def measurements(  # type: ignore
+            self) -> dict[str, tuple[Likelihood | Suppressed, ...]]:
         return self.expanded().measurements
 
     @property
-    def lone(self):
+    def lone(self) -> bool:
         return False
 
-    def integer_valued(self, name):
+    def integer_valued(self, name: str) -> bool:
         group = self.units[self._unit_of[name]].group
         return group.integer_valued(name)
 
-    def expanded(self):
+    def expanded(self) -> Group:
         if self.members > MAX_EXPANDED:
             raise NotImplementedError(
                 f"These values are tied to {self.members:,} others across levels, too many "
@@ -144,10 +157,10 @@ class Nested(Group):
                     everything.add(Linear(terms, value, value))
         return everything
 
-    def editable(self):
+    def editable(self) -> Group:
         return self.expanded()
 
-    def copied(self, nodes):
+    def copied(self, nodes: Mapping[str, Unknown]) -> Nested:
         units = []
         for unit in self.units:
             group = unit.group
@@ -159,7 +172,7 @@ class Nested(Group):
 class Tree:
     """Which unit lies in which, from the number of each one's parent."""
 
-    def __init__(self, parents):
+    def __init__(self, parents: np.ndarray) -> None:
         self.parents = parents
         self.size = len(parents)
         if not np.all((parents >= -1) & (parents < self.size)) or np.sum(parents < 0) != 1:
@@ -177,9 +190,9 @@ class Tree:
         # The units at each depth, from the root's children on
         self.levels = np.split(order, np.cumsum(np.bincount(depth))[:-1])[1:]
 
-    def children(self):
+    def children(self) -> list[Sequence[int] | np.ndarray]:
         """For each unit, the numbers of those directly inside it."""
-        result = [()] * self.size
+        result: list[Sequence[int] | np.ndarray] = [()] * self.size
         order = np.argsort(self.parents, kind="stable")
         order = order[self.parents[order] >= 0]
         above, starts = np.unique(self.parents[order], return_index=True)
@@ -188,7 +201,7 @@ class Tree:
         return result
 
 
-def as_nested(units, parents, extra):
+def as_nested(units: Sequence[Unit], parents: npt.ArrayLike, extra: np.ndarray) -> list[Nested]:
     """One `Nested` for each unit that lies in no other, with all that lie in it.
     A unit all by itself keeps the group it has, and is not among those returned."""
     parents = np.asarray(parents, dtype=np.int64)

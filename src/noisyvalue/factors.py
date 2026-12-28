@@ -23,35 +23,46 @@ their factors, and `solvers.py` solves for them.  The first three involve a law
 (`laws.py`), at parameters that are plain numbers.
 """
 
+from __future__ import annotations
+
 import math
-from typing import NamedTuple
+from collections.abc import Iterable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
 from .laws import DiscreteGaussian, Gaussian
 from .operations import number
 
+if TYPE_CHECKING:
+    import numpy.typing as npt
+
+    from .laws import Law, Params, Size
+    from .operations import Real
+
 
 class Factor:
     """Base class.  `names` are the unknowns that a factor is about."""
 
+    name: str       # but a `Linear` has only `names`
+
     @property
-    def names(self):
+    def names(self) -> tuple[str, ...]:
         return (self.name,)
 
-    def renamed(self, names):
+    def renamed(self, names: Mapping[str, str]) -> Factor:
         """This factor about other unknowns, given as a dict by old name."""
         new = object.__new__(type(self))
         new.__dict__.update(self.__dict__, name=names[self.name])
         return new
 
-    def same(self, other):
+    def same(self, other: Factor) -> bool:
         """Whether two factors say the same."""
         return type(self) is type(other) and all(
             np.array_equal(a, b) if isinstance(a, np.ndarray) else a == b
             for a, b in zip(self._content(), other._content(), strict=True))
 
-    def _content(self):
+    def _content(self) -> Iterator[Any]:
         for value in self.__dict__.values():
             yield from value.as_dict().values() if hasattr(value, "as_dict") else (value,)
 
@@ -65,16 +76,19 @@ class LawFactor(Factor):
     raises `ValueError` if none are possible.
     """
 
-    def tabulate(self, low, high):
+    law: type[Law]
+    params: Any     # a `Params` record of the type that `law` names
+
+    def tabulate(self, low: float, high: float) -> tuple[int, np.ndarray]:
         raise NotImplementedError
 
-    def in_law(self, low, high):
+    def in_law(self, low: float, high: float) -> tuple[float, int, float, float]:
         """The unknown in terms of its law: `(shift, sign, low, high)`, such
         that it is `shift + sign * z` for a `z` drawn from the law restricted to
         that range."""
         raise NotImplementedError
 
-    def sample(self, rng, size, low, high):
+    def sample(self, rng: np.random.Generator, size: Size, low: float, high: float) -> np.ndarray:
         shift, sign, low, high = self.in_law(low, high)
         return shift + sign * self.law.sample(self.params, rng, size=size, low=low, high=high)
 
@@ -82,29 +96,29 @@ class LawFactor(Factor):
 class Prior(LawFactor):
     """The unknown is distributed as `law`."""
 
-    def __init__(self, name, law, params):
+    def __init__(self, name: str, law: type[Law], params: Params) -> None:
         self.name = name
         self.law = law
         self.params = params
 
-    def tabulate(self, low, high):
+    def tabulate(self, low: float, high: float) -> tuple[int, np.ndarray]:
         support, weights = self.law.tabulate(self.params, low, high)
         return int(support[0]), weights
 
-    def in_law(self, low, high):
+    def in_law(self, low: float, high: float) -> tuple[float, int, float, float]:
         return 0, 1, low, high
 
-    def quantile(self, u, low, high):
+    def quantile(self, u: npt.ArrayLike, low: float, high: float) -> np.ndarray | float:
         return self.law.quantile(self.params, u, low, high)
 
-    def moments(self, low, high):
+    def moments(self, low: float, high: float) -> tuple[float, float]:
         return self.law.moments(self.params, low, high)
 
     @property
-    def center(self):
+    def center(self) -> float:
         return self.params.loc
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Prior({self.name} ~ {self.law.describe(self.params)})"
 
 
@@ -117,24 +131,24 @@ class Conditional(Factor):
     this is not a `Draw`, whose value is never observed.
     """
 
-    def __init__(self, name, given, first, table):
+    def __init__(self, name: str, given: str, first: int, table: np.ndarray) -> None:
         self.name = name
         self.given = given
         self.first = int(first)
         self.table = table
 
     @property
-    def names(self):
+    def names(self) -> tuple[str, ...]:
         return self.name, self.given
 
     @property
-    def last(self):
+    def last(self) -> int:
         return self.first + self.table.shape[1] - 1
 
-    def renamed(self, names):
+    def renamed(self, names: Mapping[str, str]) -> Conditional:
         return Conditional(names[self.name], names[self.given], self.first, self.table)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (f"Conditional({self.name} in [{self.first}, {self.last}] | "
                 f"{self.given} in [0, {len(self.table) - 1}])")
 
@@ -145,10 +159,10 @@ class Flat(Factor):
     Being constant it changes no distribution.  It records the decision.
     """
 
-    def __init__(self, name):
+    def __init__(self, name: str) -> None:
         self.name = name
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Flat({self.name})"
 
 
@@ -156,31 +170,32 @@ class Likelihood(LawFactor):
     """The unknown was measured as `obs`, which is off by noise distributed as
     `law`: the likelihood of the true value `x` is that of noise `obs - x`."""
 
-    def __init__(self, name, obs, law, params):
+    def __init__(self, name: str, obs: Real, law: type[Law], params: Params) -> None:
         self.name = name
         self.obs = number(obs)
         self.law = law
         self.params = params
 
-    def tabulate(self, low, high):
+    def tabulate(self, low: float, high: float) -> tuple[int, np.ndarray]:
         support, weights = self.law.tabulate(self.params, self.obs - high, self.obs - low)
-        return self.obs - int(support[-1]), weights[::-1]
+        # `obs` is whole if the law can be tabulated
+        return self.obs - int(support[-1]), weights[::-1]  # type: ignore
 
-    def in_law(self, low, high):
+    def in_law(self, low: float, high: float) -> tuple[float, int, float, float]:
         return self.obs, -1, self.obs - high, self.obs - low
 
-    def quantile(self, u, low, high):
+    def quantile(self, u: npt.ArrayLike, low: float, high: float) -> np.ndarray | float:
         return self.obs - self.law.quantile(self.params, u, self.obs - high, self.obs - low)
 
-    def moments(self, low, high):
+    def moments(self, low: float, high: float) -> tuple[float, float]:
         mean, variance = self.law.moments(self.params, self.obs - high, self.obs - low)
         return self.obs - mean, variance
 
     @property
-    def center(self):
+    def center(self) -> float:
         return self.obs - self.params.loc
 
-    def combined(self, other):
+    def combined(self, other: Likelihood | Suppressed) -> Likelihood | None:
         """Two measurements of one unknown as a single one, or None if that is
         not a measurement with noise of the same law.  It is for Gaussian
         noise, on the integers too."""
@@ -192,7 +207,7 @@ class Likelihood(LawFactor):
         return Likelihood(self.name, self.obs, self.law, self.law.Params(
             loc=self.obs - center, scale=1 / math.sqrt(a + b)))
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Likelihood({self.obs} - {self.name} ~ {self.law.describe(self.params)})"
 
 
@@ -204,13 +219,13 @@ class Suppressed(LawFactor):
     a distribution.  `law` must have a `log_cdf`.
     """
 
-    def __init__(self, name, cutoff, law, params):
+    def __init__(self, name: str, cutoff: Real, law: type[Law], params: Params) -> None:
         self.name = name
         self.cutoff = number(cutoff)
         self.law = law
         self.params = params
 
-    def tabulate(self, low, high):
+    def tabulate(self, low: float, high: float) -> tuple[int, np.ndarray]:
         if not math.isfinite(low):
             raise ValueError("A suppressed value needs a lower bound")
         # Further above the cutoff, no noise the law gives is low enough
@@ -224,7 +239,7 @@ class Suppressed(LawFactor):
         weights = np.exp(log_weights - log_weights.max())
         return int(k[0]), weights / weights.sum()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Suppressed({self.name} + {self.law.describe(self.params)} <= {self.cutoff})"
 
 
@@ -232,12 +247,12 @@ class Range(Factor):
     """`low <= x <= high` for the unknown `x`.  The ends are plain numbers,
     possibly infinite."""
 
-    def __init__(self, name, low, high):
+    def __init__(self, name: str, low: Real, high: Real) -> None:
         self.name = name
         self.low = number(low)
         self.high = number(high)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Range({self.low} <= {self.name} <= {self.high})"
 
 
@@ -248,19 +263,19 @@ class Linear(Factor):
     plain numbers, possibly infinite, and equal for an exact sum.
     """
 
-    def __init__(self, terms, low, high):
+    def __init__(self, terms: Mapping[str, int], low: float, high: float) -> None:
         self.terms = dict(terms)
         self.low = low
         self.high = high
 
     @property
-    def names(self):
+    def names(self) -> tuple[str, ...]:
         return tuple(self.terms)
 
-    def renamed(self, names):
+    def renamed(self, names: Mapping[str, str]) -> Linear:
         return Linear({names[name]: sign for name, sign in self.terms.items()}, self.low, self.high)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         terms = " ".join(f"{'+' if s > 0 else '-'} {x}" for x, s in self.terms.items())
         return f"Linear({self.low} <= {terms.lstrip('+ ')} <= {self.high})"
 
@@ -271,7 +286,8 @@ class Pmf(NamedTuple):
     weights: np.ndarray
 
 
-def learn_prior(likelihoods, *, low=0, high=None, bins=25, iterations=2000):
+def learn_prior(likelihoods: Iterable[tuple[int, npt.ArrayLike]], *, low: int = 0,
+                high: int | None = None, bins: int = 25, iterations: int = 2000) -> Pmf:
     """One distribution that the true values behind `likelihoods` are drawn
     from, as a `Pmf`.
 

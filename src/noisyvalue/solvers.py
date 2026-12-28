@@ -30,11 +30,14 @@ there is one more to try:
 To support more cases, add a solver to `SOLVERS` or `APPROXIMATE_SOLVERS`.
 """
 
+from __future__ import annotations
+
 import functools
 import itertools
 import math
 import warnings
-from typing import NamedTuple
+from collections.abc import Hashable, Iterable, Sequence
+from typing import TYPE_CHECKING, ClassVar, NamedTuple, Self
 
 import numpy as np
 import scipy.linalg
@@ -50,21 +53,25 @@ from .laws import DiscreteGaussian, Gaussian
 from .nested import KNOWN, Nested
 from .messages import Contradiction, Table, belief, has_table
 
+if TYPE_CHECKING:
+    from .groups import Group
+
 
 class Solver:
     """A way to solve for some groups.  Never instantiated."""
 
-    name = None
-    conditional = False     # whether it is for groups with `Conditional`s, or for others
-    nested = False          # whether it is for `Nested` groups, or for others
+    name: ClassVar[str | None] = None
+    approximation: ClassVar[str]    # of approximate ones, what they do
+    conditional: ClassVar[bool] = False     # whether it is for groups with `Conditional`s, or for others
+    nested: ClassVar[bool] = False          # whether it is for `Nested` groups, or for others
 
     @classmethod
-    def refusal(cls, group):
+    def refusal(cls, group: Group) -> str | None:
         """Why this solver cannot handle `group`, or None if it can."""
         raise NotImplementedError
 
     @classmethod
-    def solve(cls, group, wanted):
+    def solve(cls, group: Group, wanted: list[str]) -> Solution:
         """The `Solution` for the members `wanted`, a nonempty list of names.
         Raises `Contradiction` if the factors cannot all hold."""
         raise NotImplementedError
@@ -83,26 +90,29 @@ class Solution:
     or None if that is not supported.
     """
 
-    solver = None
-    approximation = None
-    pattern = None
+    solver: str | None = None
+    approximation: str | None = None
+    pattern: Hashable | None = None
+    dims: int
+    moments: tuple[float, float]
 
-    def draw(self, rng, n):
+    def draw(self, rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
         """`n` joint draws, as a dict of float arrays by name."""
         return self.draw_alike([self], rng, n)
 
     @classmethod
-    def draw_alike(cls, solutions, rng, n):
+    def draw_alike(cls, solutions: Sequence[Self], rng: np.random.Generator,
+                   n: int) -> dict[str, np.ndarray]:
         """The draws of independent solutions with one `pattern`, together."""
         raise NotImplementedError
 
-    def transform(self, u):
+    def transform(self, u: np.ndarray) -> dict[str, np.ndarray]:
         """Values by name, for uniforms `u` of shape `(dims, n)`.  A quadrature
         grid over the unit cube serves as well as random numbers."""
         raise NotImplementedError
 
 
-def solve(group, wanted=None, approximate=False):
+def solve(group: Group, wanted: Iterable[str] | None = None, approximate: bool = False) -> Solution:
     """The posterior of the members `wanted`, by name (default all), from the
     first solver that accepts the group; approximate ones only with `approximate`.
 
@@ -125,7 +135,7 @@ def solve(group, wanted=None, approximate=False):
         "No solver can combine what is known about these values." + "".join(reasons))
 
 
-def _refusal(solver, group):
+def _refusal(solver: type[Solver], group: Group) -> str | None:
     """`solver.refusal(group)`, found once for all blocks of one layout."""
     if solver.nested != isinstance(group, Nested):
         return "it does not take " + (
@@ -147,7 +157,7 @@ def _refusal(solver, group):
 _AT_ONCE = 5_000_000
 
 
-def draw(solutions, rng, n):
+def draw(solutions: Iterable[Solution], rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
     """`n` joint draws of independent solutions, as a dict of arrays by name.
     Those that are alike are drawn in one NumPy call."""
     alike = {}

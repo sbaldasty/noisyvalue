@@ -22,27 +22,36 @@ Graphs may be very deep, as adding up thousands of values one at a time makes
 a chain of thousands of operations, so nothing here or there recurses.
 """
 
+from __future__ import annotations
+
 import math
+from collections.abc import Iterable, Mapping
 from itertools import count
+from typing import TYPE_CHECKING
 
 from .operations import OPERATIONS, compute_number, number
+
+if TYPE_CHECKING:
+    from .groups import Group
+    from .laws import Law, Params
+    from .operations import Real
 
 
 class Name:
     counter = count()
 
     @classmethod
-    def fresh(cls):
+    def fresh(cls) -> str:
         return f"id_{next(cls.counter)}"
 
 
 class Node:
     @property
-    def deps(self):
+    def deps(self) -> tuple[Node, ...]:
         """The nodes this one is defined in terms of."""
         return ()
 
-    def closure(self):
+    def closure(self) -> tuple[Node, ...]:
         """This node and all below it, each after those it depends on."""
         return walk(self)
 
@@ -50,7 +59,7 @@ class Node:
 class Constant(Node):
     """A plain number: a `bool`, `int` or `float`."""
 
-    def __init__(self, value):
+    def __init__(self, value: Real) -> None:
         self.value = number(value)
 
 
@@ -66,9 +75,10 @@ class Unknown(Node):
     it would have no distribution.
     """
 
-    def __init__(self, name=None):
+    def __init__(self, name: str | None = None) -> None:
         self.name = Name.fresh() if name is None else name
-        self.group = None
+        # None only until it is attached, which whatever creates it does at once
+        self.group: Group = None  # type: ignore
 
 
 class Draw(Node):
@@ -85,7 +95,8 @@ class Draw(Node):
     there is one way to say it (`groups.random_source` picks the right one).
     """
 
-    def __init__(self, law, /, *, low=-math.inf, high=math.inf, name=None, **params):
+    def __init__(self, law: type[Law], /, *, low: float = -math.inf, high: float = math.inf,
+                 name: str | None = None, **params: Node | Real) -> None:
         self.law = law
         self.params = plain_params(law, params)
         self.low, self.high = number(low), number(high)
@@ -94,14 +105,14 @@ class Draw(Node):
             raise ValueError("A Draw needs a parameter that is a node and not constant")
 
     @property
-    def deps(self):
+    def deps(self) -> tuple[Node, ...]:
         return nodes_among(self.params)
 
 
-def plain_params(law, params):
+def plain_params(law: type[Law], params: Mapping[str, Node | Real]) -> Params:
     """The `Params` record of `law` for the parameters given by name, each a
     plain number or a node that varies."""
-    def plain(value):
+    def plain(value: Node | Real) -> Node | float:
         if isinstance(value, Constant):
             return value.value
         return value if isinstance(value, Node) else number(value)
@@ -109,39 +120,40 @@ def plain_params(law, params):
     return law.Params(**params).map(plain)
 
 
-def nodes_among(params):
+def nodes_among(params: Params) -> tuple[Node, ...]:
     return tuple(p for p in params.as_dict().values() if isinstance(p, Node))
 
 
 class Operation(Node):
     """The operation named `name` on the nodes `args`."""
 
-    def __init__(self, name, args):
+    def __init__(self, name: str, args: Iterable[Node]) -> None:
         if name not in OPERATIONS:
             raise ValueError(f"Unknown operation: {name!r}")
         self.name = name
         self.args = tuple(args)
 
     @property
-    def deps(self):
+    def deps(self) -> tuple[Node, ...]:
         return self.args
 
 
-def operate(name, *args):
+def operate(name: str, *args: Node | Real) -> Node:
     """The node for an operation on nodes or plain numbers, computed right
     away if all of them are constant."""
-    args = [arg if isinstance(arg, Node) else Constant(arg) for arg in args]
-    if all(isinstance(arg, Constant) for arg in args):
-        return Constant(compute_number(name, *(arg.value for arg in args)))
-    return Operation(name, args)
+    nodes = [arg if isinstance(arg, Node) else Constant(arg) for arg in args]
+    constants = [node.value for node in nodes if isinstance(node, Constant)]
+    if len(constants) == len(nodes):
+        return Constant(compute_number(name, *constants))
+    return Operation(name, nodes)
 
 
-def walk(*roots):
+def walk(*roots: Node) -> tuple[Node, ...]:
     """The `roots` and every node below them, once each, in an order that
     puts each node after those it depends on."""
-    seen = set()
-    ordered = []
-    stack = [(root, False) for root in reversed(roots)]
+    seen: set[int] = set()
+    ordered: list[Node] = []
+    stack: list[tuple[Node, bool]] = [(root, False) for root in reversed(roots)]
     while stack:
         node, finished = stack.pop()
         if finished:
@@ -153,11 +165,11 @@ def walk(*roots):
     return tuple(ordered)
 
 
-def same_function(a, b):
+def same_function(a: Node | float, b: Node | float) -> bool:
     """Whether two nodes or plain numbers are written the same way in terms
     of the same unknowns and draws."""
-    compared = set()
-    stack = [(a, b)]
+    compared: set[tuple[int, int]] = set()
+    stack: list[tuple[Node | float, Node | float]] = [(a, b)]
     while stack:
         a, b = stack.pop()
         if a is b or (id(a), id(b)) in compared:
@@ -168,7 +180,7 @@ def same_function(a, b):
                 return False
             stack.extend(zip(a.args, b.args))
         elif isinstance(a, (Unknown, Draw)) and type(a) is type(b):
-            if a.name != b.name:
+            if a.name != b.name:  # type: ignore
                 return False
         elif isinstance(a, Constant) and isinstance(b, Constant):
             stack.append((a.value, b.value))

@@ -20,13 +20,22 @@ To add a law, subclass `Law` with a `Params` type and `_sample`, plus
 use it, also give it a `LawSerializer` (see `io.py`).
 """
 
+from __future__ import annotations
+
 import dataclasses
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import numpy as np
 import scipy.integrate
 import scipy.stats
+
+if TYPE_CHECKING:
+    import numpy.typing as npt
+
+    # The shape to draw, or None for that of the parameters
+    type Size = int | tuple[int, ...] | None
 
 
 # A parameter value: a plain number or a node inside the graph, a number or
@@ -34,11 +43,11 @@ import scipy.stats
 Param = Any
 
 
-def _float_arrays(*arrays):
+def _float_arrays(*arrays: npt.ArrayLike) -> tuple[np.ndarray, ...]:
     return np.broadcast_arrays(*(np.asarray(a, dtype=float) for a in arrays))
 
 
-def _normalized_pmf(log_pmf):
+def _normalized_pmf(log_pmf: np.ndarray) -> np.ndarray:
     """A pmf from unnormalized log masses, shifted first so the largest
     mass is exp(0) and nothing underflows to an all-zero table."""
     pmf = np.exp(log_pmf - log_pmf.max())
@@ -51,15 +60,15 @@ class Params:
     naming the parameters of one or more laws.  `eq=False` because fields may
     hold arrays, for which dataclass equality is meaningless."""
 
-    def as_dict(self):
+    def as_dict(self) -> dict[str, Param]:
         """The parameters by name, in field order."""
         return {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
 
-    def replace(self, **params):
+    def replace(self, **params: Param) -> Self:
         """A copy with some parameters replaced."""
         return dataclasses.replace(self, **params)
 
-    def map(self, fn):
+    def map(self, fn: Callable[[Param], Param]) -> Self:
         """A copy with `fn` applied to every parameter, in field order."""
         return self.replace(**{k: fn(v) for k, v in self.as_dict().items()})
 
@@ -104,11 +113,19 @@ class Law:
     finitely many, and `log_cdf(params, x)` with `grid_width(scale)`, for noise
     that decides what a release suppresses."""
 
-    Params = None
-    integer_valued = False
+    # The type of its records.  Methods here take them as `Any`, as each law
+    # names its own type.
+    Params: ClassVar[Any] = None
+    integer_valued: ClassVar[bool] = False
+
+    # The optional ones.  A law without one has no such attribute.
+    tabulate: ClassVar[Callable[..., tuple[np.ndarray, np.ndarray]]]
+    log_cdf: ClassVar[Callable[[Any, np.ndarray | float], np.ndarray]]
+    grid_width: ClassVar[Callable[[float], int]]
 
     @classmethod
-    def sample(cls, params, rng, size=None, low=-np.inf, high=np.inf):
+    def sample(cls, params: Any, rng: np.random.Generator, size: Size = None, low: float = -np.inf,
+               high: float = np.inf) -> np.ndarray:
         """Draw one value per element of the broadcast parameters, from the
         law restricted to `[low, high]`.
 
@@ -123,29 +140,31 @@ class Law:
         return cls._sample(params, float(low), float(high), rng)
 
     @classmethod
-    def _sample(cls, params, low, high, rng):
+    def _sample(cls, params: Any, low: float, high: float, rng: np.random.Generator) -> np.ndarray:
         """Draws at `params` (float arrays, broadcast) within the floats
         `low` and `high`, which may be infinite."""
         raise NotImplementedError
 
     @classmethod
-    def quantile(cls, params, u, low=-np.inf, high=np.inf):
+    def quantile(cls, params: Any, u: npt.ArrayLike, low: float = -np.inf,
+                 high: float = np.inf) -> np.ndarray | float:
         """Values at the quantiles `u` of the law restricted to `[low,
         high]`, which plotting uses."""
         raise NotImplementedError(f"{cls.__name__} has no quantile method, so it cannot be plotted")
 
     @classmethod
-    def moments(cls, params, low=-np.inf, high=np.inf):
+    def moments(cls, params: Any, low: float = -np.inf,
+                high: float = np.inf) -> tuple[float, float]:
         """The mean and variance, restricted to `[low, high]`."""
         raise NotImplementedError
 
     @classmethod
-    def support(cls, params):
+    def support(cls, params: Any) -> tuple[float, float]:
         """The smallest and largest possible value."""
         return -np.inf, np.inf
 
     @classmethod
-    def describe(cls, params):
+    def describe(cls, params: Params) -> str:
         """The law at these parameters, for error messages."""
         args = ", ".join(
             f"{k}={v}" if isinstance(v, (int, float)) else f"{k}=..."
@@ -159,7 +178,8 @@ class Gaussian(Law):
     Params = LocationScale
 
     @classmethod
-    def _sample(cls, params, low, high, rng):
+    def _sample(cls, params: LocationScale, low: float | np.ndarray, high: float | np.ndarray,
+                rng: np.random.Generator) -> np.ndarray:
         loc, scale, low, high = _float_arrays(params.loc, params.scale, low, high)
         valid = np.isfinite(loc) & (scale > 0) & (low <= high)
         unbounded = valid & np.isneginf(low) & np.isposinf(high)
@@ -177,14 +197,16 @@ class Gaussian(Law):
         return result
 
     @classmethod
-    def quantile(cls, params, u, low=-np.inf, high=np.inf):
+    def quantile(cls, params: LocationScale, u: npt.ArrayLike, low: float = -np.inf,
+                 high: float = np.inf) -> np.ndarray | float:
         params, low, high = params.map(float), float(low), float(high)
         a = -np.inf if low == -np.inf else (low - params.loc) / params.scale
         b = np.inf if high == np.inf else (high - params.loc) / params.scale
         return scipy.stats.truncnorm.ppf(u, a, b, loc=params.loc, scale=params.scale)
 
     @classmethod
-    def moments(cls, params, low=-np.inf, high=np.inf):
+    def moments(cls, params: LocationScale, low: float = -np.inf,
+                high: float = np.inf) -> tuple[float, float]:
         params = params.map(float)
         a, b = (low - params.loc) / params.scale, (high - params.loc) / params.scale
         mean, variance = scipy.stats.truncnorm.stats(
@@ -199,17 +221,18 @@ class Laplace(Law):
     Params = LocationScale
 
     @staticmethod
-    def _cdf(x, loc, scale):
+    def _cdf(x: Any, loc: Any, scale: Any) -> np.ndarray:
         z = (x - loc) / scale
         return np.where(z <= 0, 0.5 * np.exp(z), 1.0 - 0.5 * np.exp(-z))
 
     @staticmethod
-    def _ppf(u, loc, scale):
+    def _ppf(u: npt.ArrayLike, loc: Any, scale: Any) -> np.ndarray | float:
         u = np.asarray(u, dtype=float)
         return loc - scale * np.sign(u - 0.5) * np.log1p(-2.0 * np.abs(u - 0.5))
 
     @classmethod
-    def _sample(cls, params, low, high, rng):
+    def _sample(cls, params: LocationScale, low: float | np.ndarray, high: float | np.ndarray,
+                rng: np.random.Generator) -> np.ndarray:
         loc, scale, low, high = _float_arrays(params.loc, params.scale, low, high)
         valid = np.isfinite(loc) & (scale > 0) & (low <= high)
         safe_loc = np.where(valid, loc, 0.0)
@@ -223,7 +246,8 @@ class Laplace(Law):
         return np.where(valid, result, np.nan)
 
     @classmethod
-    def quantile(cls, params, u, low=-np.inf, high=np.inf):
+    def quantile(cls, params: LocationScale, u: npt.ArrayLike, low: float = -np.inf,
+                 high: float = np.inf) -> np.ndarray | float:
         params, low, high = params.map(float), float(low), float(high)
         lo_cdf = 0.0 if low == -np.inf else float(cls._cdf(low, params.loc, params.scale))
         hi_cdf = 1.0 if high == np.inf else float(cls._cdf(high, params.loc, params.scale))
@@ -232,14 +256,15 @@ class Laplace(Law):
         return cls._ppf(v, params.loc, params.scale)
 
     @classmethod
-    def moments(cls, params, low=-np.inf, high=np.inf):
+    def moments(cls, params: LocationScale, low: float = -np.inf,
+                high: float = np.inf) -> tuple[float, float]:
         params = params.map(float)
         a, b = (low - params.loc) / params.scale, (high - params.loc) / params.scale
         peak = min(max(0.0, a), b)
         # Nothing is left 60 scales from the likeliest point
         sides = (max(a, peak - 60), peak), (peak, min(b, peak + 60))
 
-        def integral(f):
+        def integral(f: Callable[[float], float]) -> float:
             return sum(scipy.integrate.quad(
                 lambda z: f(z) * np.exp(abs(peak) - abs(z)), *side, limit=200)[0]
                 for side in sides)
@@ -261,15 +286,15 @@ class TabulatedLattice(Law):
     integer_valued = True
 
     @classmethod
-    def _valid(cls, params, low, high):
+    def _valid(cls, params: Any, low: float, high: float) -> bool:
         raise NotImplementedError
 
     @classmethod
-    def _pmf(cls, params, low, high):
+    def _pmf(cls, params: Any, low: float, high: float) -> tuple[np.ndarray, np.ndarray]:
         raise NotImplementedError
 
     @classmethod
-    def _sample(cls, params, low, high, rng):
+    def _sample(cls, params: Any, low: float, high: float, rng: np.random.Generator) -> np.ndarray:
         """Each distinct parameter combination is tabulated once and all its
         draws are taken in one `rng.choice`; combinations failing `_valid`
         yield NaN.  So the cost scales with the number of distinct
@@ -283,7 +308,7 @@ class TabulatedLattice(Law):
         if rows.shape[0] == 0:
             return result.reshape(shape)
 
-        def draw(combo, idx, size):
+        def draw(combo: np.ndarray, idx: slice | np.ndarray, size: int) -> None:
             one = params.replace(**{n: float(x) for n, x in zip(names, combo)})
             if cls._valid(one, low, high):
                 k, p = cls._pmf(one, low, high)
@@ -302,14 +327,16 @@ class TabulatedLattice(Law):
         return result.reshape(shape)
 
     @classmethod
-    def tabulate(cls, params, low=-np.inf, high=np.inf):
+    def tabulate(cls, params: Any, low: float = -np.inf,
+                 high: float = np.inf) -> tuple[np.ndarray, np.ndarray]:
         params, low, high = params.map(float), float(low), float(high)
         if not cls._valid(params, low, high):
             raise ValueError(f"cannot tabulate {cls.describe(params)} in [{low}, {high}]")
         return cls._pmf(params, low, high)
 
     @classmethod
-    def quantile(cls, params, u, low=-np.inf, high=np.inf):
+    def quantile(cls, params: Any, u: npt.ArrayLike, low: float = -np.inf,
+                 high: float = np.inf) -> np.ndarray | float:
         k, pmf = cls.tabulate(params, low, high)
         pmf = pmf / pmf.sum()
         cdf = np.cumsum(pmf)
@@ -319,7 +346,8 @@ class TabulatedLattice(Law):
         return values if values.ndim else float(values)
 
     @classmethod
-    def moments(cls, params, low=-np.inf, high=np.inf):
+    def moments(cls, params: Any, low: float = -np.inf,
+                high: float = np.inf) -> tuple[float, float]:
         k, pmf = cls.tabulate(params, low, high)
         pmf = pmf / pmf.sum()
         mean = pmf @ k
@@ -332,11 +360,12 @@ class Binomial(TabulatedLattice):
     Params = Trials
 
     @classmethod
-    def support(cls, params):
+    def support(cls, params: Trials) -> tuple[float, float]:
         return 0, params.trials
 
     @classmethod
-    def _sample(cls, params, low, high, rng):
+    def _sample(cls, params: Trials, low: float, high: float,
+                rng: np.random.Generator) -> np.ndarray:
         if np.isfinite(low) or np.isfinite(high):
             return super()._sample(params, low, high, rng)
         n, p = _float_arrays(params.trials, params.prob)
@@ -348,13 +377,13 @@ class Binomial(TabulatedLattice):
         return np.where(valid, result, np.nan)
 
     @classmethod
-    def _valid(cls, params, low, high):
+    def _valid(cls, params: Trials, low: float, high: float) -> bool:
         n, p = params.trials, params.prob
         return bool(np.isfinite(n) and n >= 0 and 0 <= p <= 1
                     and max(np.ceil(low), 0) <= min(np.floor(high), n))
 
     @classmethod
-    def _pmf(cls, params, low, high):
+    def _pmf(cls, params: Trials, low: float, high: float) -> tuple[np.ndarray, np.ndarray]:
         n = int(params.trials)
         k = np.arange(max(0, np.ceil(low)), min(n, np.floor(high)) + 1).astype(np.int64)
         pmf = scipy.stats.binom.pmf(k, n, params.prob)
@@ -369,20 +398,20 @@ class LocationScaleLattice(TabulatedLattice):
     Params = LocationScale
 
     @classmethod
-    def grid_width(cls, scale):
+    def grid_width(cls, scale: float) -> int:
         raise NotImplementedError
 
     @classmethod
-    def log_density(cls, k, loc, scale):
+    def log_density(cls, k: np.ndarray, loc: np.ndarray | float, scale: float) -> np.ndarray:
         raise NotImplementedError
 
     @classmethod
-    def _valid(cls, params, low, high):
+    def _valid(cls, params: LocationScale, low: float, high: float) -> bool:
         return bool(np.isfinite(params.loc) and np.isfinite(params.scale)
                     and params.scale > 0 and np.ceil(low) <= np.floor(high))
 
     @classmethod
-    def _pmf(cls, params, low, high):
+    def _pmf(cls, params: LocationScale, low: float, high: float) -> tuple[np.ndarray, np.ndarray]:
         loc, scale = params.loc, params.scale
         width = cls.grid_width(scale)
         # Nudge center inside [low, high] to capture mass near the closer boundary
@@ -402,15 +431,15 @@ class LocationScaleLattice(TabulatedLattice):
 
 class DiscreteGaussian(LocationScaleLattice):
     @classmethod
-    def grid_width(cls, scale):
+    def grid_width(cls, scale: float) -> int:
         return int(np.ceil(max(50.0, 6.0 * abs(scale))))
 
     @classmethod
-    def log_density(cls, k, loc, scale):
+    def log_density(cls, k: np.ndarray, loc: np.ndarray | float, scale: float) -> np.ndarray:
         return -0.5 * ((k - loc) ** 2) / (scale ** 2)
 
     @classmethod
-    def log_cdf(cls, params, x):
+    def log_cdf(cls, params: LocationScale, x: np.ndarray | float) -> np.ndarray:
         k, pmf = cls.tabulate(params)
         below = np.concatenate([[0.0], np.cumsum(pmf)])
         with np.errstate(divide="ignore"):
@@ -419,17 +448,17 @@ class DiscreteGaussian(LocationScaleLattice):
 
 class DiscreteLaplace(LocationScaleLattice):
     @classmethod
-    def grid_width(cls, scale):
+    def grid_width(cls, scale: float) -> int:
         # Exponential tails are heavier than Gaussian's, so this needs a
         # bigger multiple of scale for comparable truncation error.
         return int(np.ceil(max(50.0, 30.0 * abs(scale))))
 
     @classmethod
-    def log_density(cls, k, loc, scale):
+    def log_density(cls, k: np.ndarray, loc: np.ndarray | float, scale: float) -> np.ndarray:
         return -np.abs(k - loc) / scale
 
     @classmethod
-    def log_cdf(cls, params, x):
+    def log_cdf(cls, params: LocationScale, x: np.ndarray | float) -> np.ndarray:
         # exact two-sided geometric CDF with p = exp(-1/scale):
         # F(x) = p^(-x) / (1+p) for x < 0, and 1 - p^(x+1) / (1+p) above
         x, scale = np.asarray(x, dtype=float) - params.loc, params.scale
@@ -448,16 +477,18 @@ class Tabulated(TabulatedLattice):
     Params = Weights
 
     @classmethod
-    def support(cls, params):
+    def support(cls, params: Weights) -> tuple[float, float]:
         return params.start, params.start + len(params.weights) - 1
 
     @classmethod
-    def sample(cls, params, rng, size=None, low=-np.inf, high=np.inf):
+    def sample(cls, params: Weights, rng: np.random.Generator, size: Size = None,
+               low: float = -np.inf, high: float = np.inf) -> np.ndarray:
         k, pmf = cls.tabulate(params, low, high)
         return rng.choice(k, size=size, p=pmf).astype(float)
 
     @classmethod
-    def tabulate(cls, params, low=-np.inf, high=np.inf):
+    def tabulate(cls, params: Weights, low: float = -np.inf,
+                 high: float = np.inf) -> tuple[np.ndarray, np.ndarray]:
         k = params.start + np.arange(len(params.weights))
         inside = (k >= low) & (k <= high)
         weights = params.weights[inside]

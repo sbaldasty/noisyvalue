@@ -19,9 +19,16 @@ uv run pytest test/test_core.py
 # Run a single test by name
 uv run pytest test/test_core.py::test_joint_sampling_preserves_shared_dependency
 
+# Check types (the files listed under [tool.pyright] in pyproject.toml)
+uv run pyright
+
 # Launch Jupyter for working with notebooks in example/
 uv run jupyter lab
 ```
+
+### Types
+
+The modules that define the vocabulary (`operations`, `graph`, `laws`, `factors`, `groups`, `sources`, `blocks`, `nested`, `plan`) are annotated and must pass `uv run pyright`; `solvers.py` has annotated interfaces only (`Solver`, `Solution`, `solve`, `draw`) and is not checked yet. After annotating another module, add it to `include` in `pyproject.toml`, and to `strict` if it passes that. Names only needed for types are imported under `if TYPE_CHECKING:`, which avoids import cycles. Silence a report with a bare `# type: ignore`, which other checkers understand too, unlike one with a code in brackets. `Real` (`operations.py`) is what `number` accepts, and `float` a plain number.
 
 ## Architecture
 
