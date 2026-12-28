@@ -86,6 +86,12 @@ include = [
   "src/noisyvalue/gaussian.py",
   "src/noisyvalue/messages.py",
   "src/noisyvalue/solvers.py",
+  "src/noisyvalue/util.py",
+  "src/noisyvalue/expressions.py",
+  "src/noisyvalue/core.py",
+  "src/noisyvalue/assume.py",
+  "src/noisyvalue/sample.py",
+  "test/typing_api.py",
 ]
 
 [tool.hatch.build.targets.wheel]

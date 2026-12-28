@@ -5,13 +5,22 @@
 - `describe`: a node as text
 """
 
+from __future__ import annotations
+
 import math
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from fractions import Fraction
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .graph import Constant, Draw, Node, Operation, Unknown, walk
 from .operations import compute
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    # What `exact` gives
+    type Exact = Fraction | float
 
 
 # ── evaluation ───────────────────────────────────────────────────────────────
@@ -24,14 +33,16 @@ class Evaluation:
     snapshot: later assumptions about its unknowns do not reach it.
     """
 
-    def __init__(self, roots):
+    def __init__(self, roots: Iterable[Node]) -> None:
         self._roots = tuple(roots)
-        self._steps = tuple((node, node.deps) for node in walk(*self._roots))
+        self._steps: tuple[tuple[Any, tuple[Node, ...]], ...] = tuple(
+            (node, node.deps) for node in walk(*self._roots))
         # How often each result is needed, so that it can be dropped after
         self._uses = Counter(id(dep) for _, deps in self._steps for dep in deps)
         self._uses.update(map(id, self._roots))
 
-    def run(self, draws, rng=None, n=None):
+    def run(self, draws: Mapping[str, np.ndarray], rng: np.random.Generator | None = None,
+            n: int | None = None) -> tuple[Any, ...]:
         """The value of each root, an array or, if constant, a number.
 
         `draws` maps the name of every unknown to an array.  A `Draw` node is
@@ -39,7 +50,7 @@ class Evaluation:
         """
         draws = dict(draws)
         uses = dict(self._uses)
-        values = {}
+        values: dict[int, Any] = {}
         for node, deps in self._steps:
             if isinstance(node, Constant):
                 value = node.value
@@ -68,18 +79,18 @@ class LinearForm(NamedTuple):
     The numbers are `Fraction`s, which are exact, unless floats went into
     them.  A slope may be 0, if one cancels out.
     """
-    offset: object
-    slopes: dict
+    offset: Exact
+    slopes: dict[str, Exact]
 
 
-def exact(x):
+def exact(x: float) -> Exact:
     """A plain number, with an `int` as a `Fraction` so that dividing by it
     is exact.  A float stays one: 0.1 is meant, not the nearest binary
     fraction."""
     return Fraction(x) if isinstance(x, int) else x
 
 
-def linear_args(node):
+def linear_args(node: Node) -> Sequence[tuple[Node, Exact]] | None:
     """The arguments that an operation is a linear function of, as pairs of
     an argument and its coefficient, or None if it is not linear."""
     if not isinstance(node, Operation):
@@ -101,11 +112,12 @@ def linear_args(node):
     return None
 
 
-def linear_form(root):
+def linear_form(root: Node) -> LinearForm | None:
     """`root` as a `LinearForm`, or None if it is not written as one: products
     are not expanded, nor is a nonlinear part that cancels noticed."""
-    weights = {id(root): Fraction(1)}
-    offset, slopes = Fraction(0), {}
+    weights: dict[int, Exact] = {id(root): Fraction(1)}
+    offset: Exact = Fraction(0)
+    slopes: dict[str, Exact] = {}
     # Each node is reached after everything that uses it
     for node in reversed(walk(root)):
         weight = weights.pop(id(node), None)
@@ -136,10 +148,10 @@ _INFIX = {
 }
 
 
-def describe(node, depth=4, most=6):
+def describe(node: Node, depth: int = 4, most: int = 6) -> str:
     """`node` as text, such as `(72 - id_0) * 2`.  Parts more than `depth`
     operations down, or beyond the first `most` arguments, become `...`."""
-    def text(node, depth, outermost=False):
+    def text(node: Any, depth: int, outermost: bool = False) -> str:
         if isinstance(node, Constant):
             return str(node.value)
         if isinstance(node, (Unknown, Draw)):

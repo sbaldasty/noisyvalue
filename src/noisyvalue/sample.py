@@ -1,11 +1,21 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 from . import util
 from .core import NoisyValue
 from .plan import Plan
 
+if TYPE_CHECKING:
+    import numpy.typing as npt
 
-def _cast_draws(arr, dtype):
+    from .util import Seed
+
+
+def _cast_draws(arr: npt.ArrayLike, dtype: type) -> np.ndarray:
     arr = np.asarray(arr)
     if np.issubdtype(dtype, np.integer) and np.isnan(arr).any():
         raise ValueError(
@@ -22,18 +32,20 @@ def _cast_draws(arr, dtype):
     return arr.astype(dtype)
 
 
-def noisy_value_sampler(*vals, approximate=False):
+def noisy_value_sampler(*vals: NoisyValue, approximate: bool = False) -> NoisyValueSampler:
     """Prepare a reusable joint sampler for one or more noisy values.
 
     The returned object caches the setup work and can be reused for
     repeated `sample` calls with different sample sizes or RNG seeds. It is a
     snapshot: assumptions made about the values afterwards (see
-    `noisyvalue.assume`) do not affect it, so prepare a new one to see them.  `approximate` is as in `sample_noisy_values`.
+    `noisyvalue.assume`) do not affect it, so prepare a new one to see them.
+    `approximate` is as in `sample_noisy_values`.
     """
     return NoisyValueSampler(util.as_nonempty_tuple(vals, NoisyValue), approximate)
 
 
-def sample_noisy_values(*vals, n=1000, rng=None, approximate=False):
+def sample_noisy_values(*vals: NoisyValue, n: int = 1000, rng: Seed = None,
+                        approximate: bool = False) -> tuple[SampleBatch, ...]:
     """Jointly sample one or more noisy values.
 
     Unknowns and draws that values share are sampled once per draw and reused,
@@ -51,11 +63,11 @@ def sample_noisy_values(*vals, n=1000, rng=None, approximate=False):
 class NoisyValueSampler:
     """Draws from the `plan` made for some values (see `plan.py`)."""
 
-    def __init__(self, vals, approximate=False):
+    def __init__(self, vals: Sequence[NoisyValue], approximate: bool = False) -> None:
         self._dtypes = tuple(type(v._obs) for v in vals)
         self.plan = Plan(vals, approximate=approximate)
 
-    def sample(self, n=1000, rng=None):
+    def sample(self, n: int = 1000, rng: Seed = None) -> tuple[SampleBatch, ...]:
         rng = util.generator(rng)
 
         if n <= 0:
@@ -67,15 +79,15 @@ class NoisyValueSampler:
 
 
 class SampleBatch:
-    def __init__(self, draws):
+    def __init__(self, draws: npt.ArrayLike) -> None:
         draws = np.asarray(draws)
         if draws.ndim != 1:
             raise ValueError(f"Expected 1D draws array, got shape {draws.shape}")
         self.draws = draws
 
-    def credible_interval(self, p=0.95):
+    def credible_interval(self, p: float = 0.95) -> np.ndarray:
         alpha = (1.0 - p) / 2.0
         return np.nanquantile(self.draws, [alpha, 1.0 - alpha], method="linear")
 
-    def mean(self):
+    def mean(self) -> np.floating:
         return np.mean(self.draws)

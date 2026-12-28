@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     # What `number` turns into a plain number.  Those are annotated as `float`,
     # which for type checkers includes `int` and `bool`.
-    type Real = float | Fraction | np.integer
+    type Real = float | Fraction | np.integer | np.floating
 
 
 def _folded(fn: Callable[[Any, Any], Any]) -> Callable[..., Any]:

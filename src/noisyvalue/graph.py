@@ -95,7 +95,7 @@ class Draw(Node):
     there is one way to say it (`groups.random_source` picks the right one).
     """
 
-    def __init__(self, law: type[Law], /, *, low: float = -math.inf, high: float = math.inf,
+    def __init__(self, law: type[Law], /, *, low: Real = -math.inf, high: Real = math.inf,
                  name: str | None = None, **params: Node | Real) -> None:
         self.law = law
         self.params = plain_params(law, params)

@@ -21,10 +21,13 @@ the function that made the assumption, use `copy` first to keep the state of
 knowledge from before.
 """
 
+from __future__ import annotations
+
 import copy as _copy
 import math
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, overload
 
 import numpy as np
 
@@ -40,6 +43,26 @@ from .operations import number
 from .solvers import solve
 from .sources import sources_of
 
+if TYPE_CHECKING:
+    import numpy.typing as npt
+
+    from .core import _V, Number
+    from .expressions import Exact
+    from .factors import Factor
+    from .graph import Node
+    from .operations import Real
+
+    # Consecutive integers and their weights
+    type _Weighted = tuple[npt.ArrayLike, npt.ArrayLike]
+    # A sum of noisy numbers, each with its sign
+    type _Signed = Sequence[tuple[int, NoisyNumber]]
+
+    class _HasItems(Protocol):
+        def items(self) -> Iterable[tuple[Any, Any]]: ...
+
+    # A dict, a `Series`, or pairs of a key and its value, as from a `groupby`
+    type _ByKey = _HasItems | Iterable[tuple[Any, Any]]
+
 
 _CONTRADICTION = (
     "This contradicts what is already known: it leaves no possible value with "
@@ -51,7 +74,7 @@ _SECOND_PRIOR = "This value already has a prior, and can have only one"
 _NO_KEY = object()
 
 
-def assume_between(value, low=-math.inf, high=math.inf):
+def assume_between(value: NoisyNumber, low: Real = -math.inf, high: Real = math.inf) -> None:
     """Assume that the true value of `value` lies in `[low, high]`.
 
     Both ends are included.  Assumptions accumulate: a second range narrows
@@ -63,7 +86,8 @@ def assume_between(value, low=-math.inf, high=math.inf):
     of several: `assume_between(y - x, 0)` says that `y` is at least `x`.
 
     Raises `NotImplementedError` if `value` is not of that form, for example
-    `x.exp()`, or a value whose noise scale is itself noisy, and `ValueError` if the range contradicts what is already known.
+    `x.exp()`, or a value whose noise scale is itself noisy, and
+    `ValueError` if the range contradicts what is already known.
 
     Examples
     --------
@@ -88,7 +112,7 @@ def assume_between(value, low=-math.inf, high=math.inf):
     plan.carry_out()
 
 
-def assume_sum(total, parts):
+def assume_sum(total: Number, parts: Iterable[Number]) -> None:
     """Assume that the true value of `total` is the sum of those of `parts`.
 
     Everything involved is updated: the parts inform the total, the total
@@ -128,7 +152,7 @@ def assume_sum(total, parts):
     _assume_zero([_sum_difference(total, parts)])
 
 
-def assume_sums(totals, parts):
+def assume_sums(totals: _ByKey, parts: _ByKey) -> None:
     """Assume many sums at once: each of `totals` is the sum of its `parts`.
 
     `totals` gives one value for each key, and `parts` several values for each
@@ -170,7 +194,7 @@ def assume_sums(totals, parts):
     _assume_zero(differences, keys=list(totals))
 
 
-def assume_equal(a, b):
+def assume_equal(a: Number, b: Number) -> None:
     """Assume that the true values of `a` and `b` are the same.
 
     Use this for two independent measurements of one thing: afterwards both
@@ -192,7 +216,7 @@ def assume_equal(a, b):
     _assume_zero([[(1, _as_number(a)), (-1, _as_number(b))]])
 
 
-def assume_prior(value, prior):
+def assume_prior(value: NoisyNumber, prior: _Weighted) -> None:
     """Assume how common each true value of `value` is, before measurement.
 
     `prior` is a pair of consecutive integers and their weights, such as a
@@ -221,7 +245,8 @@ def assume_prior(value, prior):
     plan.carry_out()
 
 
-def assume_alike(values, *, low=0, high=None, bins=25):
+def assume_alike(values: Iterable[NoisyNumber], *, low: int = 0, high: int | None = None,
+                 bins: int = 25) -> None:
     """Assume that the true values are drawn from one distribution, and learn
     it from their measurements.
 
@@ -262,6 +287,7 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     for form in forms:
         node, slope, offset = _prior_target(form)
         table = belief(node.group, node.name)
+        assert table is not None    # as every observed unknown has a law
         likelihoods.append(_mapped(table.start, table.weights, slope, offset))
     pmf = learn_prior(likelihoods, low=low, high=high, bins=bins)
     for form in forms:
@@ -269,7 +295,9 @@ def assume_alike(values, *, low=0, high=None, bins=25):
     plan.carry_out()
 
 
-def assume_shared_size(values, expected, sizes, counts):
+def assume_shared_size(values: Iterable[NoisyNumber], expected: Iterable[float],
+                       sizes: Iterable[npt.ArrayLike],
+                       counts: Callable[[float], _Weighted]) -> None:
     """Assume that some counts grow together, in proportion to an unknown size.
 
     An example is the people of each age and race in a city block: whoever
@@ -335,7 +363,7 @@ def assume_shared_size(values, expected, sizes, counts):
     plan.carry_out()
 
 
-def assume_flat(*values):
+def assume_flat(*values: NoisyValue) -> None:
     """Choose a flat prior: every true value is equally likely beforehand.
 
     That is also what happens without a prior, but where several values have
@@ -369,7 +397,11 @@ def assume_flat(*values):
         new.attach()
 
 
-def copy(*values):
+@overload
+def copy(value: _V, /) -> _V: ...  # type: ignore
+@overload
+def copy(*values: _V) -> tuple[_V, ...]: ...
+def copy(*values: NoisyValue) -> NoisyValue | tuple[NoisyValue, ...]:
     """Independent copies of noisy values, as currently known.
 
     The copies keep the observations, the distributions, and the correlations
@@ -397,7 +429,7 @@ def copy(*values):
     # By name rather than node, since nodes sharing a name are one quantity
     # and must stay so.
     names = {node.name: Name.fresh() for node in nodes if isinstance(node, (Unknown, Draw))}
-    copies = {}
+    copies: dict[int, Any] = {}
     for node in nodes:
         if isinstance(node, Operation):
             new = Operation(node.name, [copies[id(arg)] for arg in node.args])
@@ -418,7 +450,7 @@ def copy(*values):
     return result[0] if len(result) == 1 else result
 
 
-def _prior_table(prior):
+def _prior_table(prior: _Weighted) -> tuple[np.ndarray, np.ndarray]:
     try:
         values, weights = prior
     except (TypeError, ValueError):
@@ -433,7 +465,7 @@ def _prior_table(prior):
     return values.astype(np.int64), weights
 
 
-def _bound(x):
+def _bound(x: Any) -> Exact:
     if isinstance(x, NoisyValue):
         raise TypeError("The ends of a range must be plain numbers, not noisy values")
     try:
@@ -445,15 +477,15 @@ def _bound(x):
     return exact(x)
 
 
-def _ceil(x):
+def _ceil(x: Exact) -> Exact:
     return math.ceil(x) if math.isfinite(x) else x
 
 
-def _floor(x):
+def _floor(x: Exact) -> Exact:
     return math.floor(x) if math.isfinite(x) else x
 
 
-def _as_number(x):
+def _as_number(x: Any) -> NoisyNumber:
     if isinstance(x, NoisyNumber):
         return x
     if isinstance(x, NoisyValue):
@@ -467,7 +499,7 @@ def _as_number(x):
     return (NoisyInt if is_int_like(x) else NoisyFloat).lift(x)
 
 
-def _sum_difference(total, parts):
+def _sum_difference(total: Number, parts: Iterable[Number]) -> _Signed:
     """`total` minus the sum of `parts`, as signed values."""
     if isinstance(parts, (NoisyValue, str)):
         raise TypeError("The parts of a sum must be a collection of values")
@@ -477,7 +509,7 @@ def _sum_difference(total, parts):
     return [(1, _as_number(total)), *((-1, _as_number(p)) for p in parts)]
 
 
-def _by_key(values, name):
+def _by_key(values: Any, name: str) -> dict[Any, Any]:
     pairs = values.items() if hasattr(values, "items") else values
     result = {}
     for pair in pairs:
@@ -491,7 +523,7 @@ def _by_key(values, name):
 
 
 @contextmanager
-def _about(key):
+def _about(key: Any) -> Iterator[None]:
     """Name the key in any error about one of several assumptions."""
     try:
         yield
@@ -504,13 +536,15 @@ def _about(key):
 
 
 class _LinearForm(NamedTuple):
-    """`sum(slope * x) + offset`, over unknowns by name, whose nodes are in `nodes`.  The numbers are as in a `LinearForm`."""
-    slopes: dict
-    offset: object
-    nodes: dict
+    """`sum(slope * x) + offset`, over unknowns by name, whose nodes are in `nodes`.  The
+    numbers are as in a `LinearForm`."""
+    slopes: dict[str, Exact]
+    offset: Exact
+    nodes: dict[str, Unknown]
 
 
-def _linear_forms(differences, keys=None):
+def _linear_forms(differences: Sequence[_Signed],
+                  keys: Sequence[Any] | None = None) -> list[_LinearForm]:
     """Each list of `(sign, noisy number)` pairs as a `_LinearForm`.
 
     Raises `NotImplementedError` if one is not of this form.
@@ -519,8 +553,8 @@ def _linear_forms(differences, keys=None):
     unknowns = sources_of(roots.values()).unknowns
     forms = []
     for key, pairs in zip(keys or [_NO_KEY] * len(differences), differences):
-        slopes = {}
-        offsets = []
+        slopes: dict[str, Exact] = {}
+        offsets: list[Exact] = []
         with _about(key):
             for sign, value in pairs:
                 if any(isinstance(node, Draw) for node in value._root.closure()):
@@ -541,7 +575,7 @@ def _linear_forms(differences, keys=None):
     return forms
 
 
-def _assume_zero(differences, keys=None):
+def _assume_zero(differences: Sequence[_Signed], keys: Sequence[Any] | None = None) -> None:
     plan = _Plan()
     keys = keys or [_NO_KEY] * len(differences)
     for key, form in zip(keys, _linear_forms(differences, keys)):
@@ -561,19 +595,21 @@ class _Plan:
     at the end.
     """
 
-    def __init__(self):
-        self._groups = {}   # name -> new Group, for the unknowns involved
-        self._keys = {}     # terms of a sum -> the key it was added for
-        self._loops = set()  # terms of the sums that closed a loop
+    def __init__(self) -> None:
+        self._groups: dict[str, Group] = {}   # name -> new Group, for the unknowns involved
+        # Terms of a sum -> the key it was added for
+        self._keys: dict[Any, Any] = {}
+        # Terms of the sums that closed a loop
+        self._loops: set[frozenset[tuple[str, int]]] = set()
 
-    def add(self, form, low, high, key=_NO_KEY):
+    def add(self, form: _LinearForm, low: Exact, high: Exact, key: Any = _NO_KEY) -> None:
         """Plan for `low <= form <= high`."""
         if len(form.slopes) == 1:
             self._narrow(form, low, high)
         elif form.slopes:
             self._link(form, low, high, key)
 
-    def add_prior(self, form, values, weights):
+    def add_prior(self, form: _LinearForm, values: np.ndarray, weights: np.ndarray) -> None:
         """Plan for the prior `weights` of `values` on the true value `form`,
         an integer plus or minus one integer-valued unknown."""
         node, slope, offset = _prior_target(form)
@@ -584,7 +620,8 @@ class _Plan:
         start, weights = _mapped(int(values[0]), weights, slope, -slope * offset)
         group.add(Prior(node.name, Tabulated, Weights(start, weights)))
 
-    def add_shared(self, forms, weights, tables):
+    def add_shared(self, forms: Sequence[_LinearForm], weights: np.ndarray,
+                   tables: Sequence[tuple[int, np.ndarray]]) -> None:
         """Plan for a new unknown from 0 up with the prior `weights`, on which the
         priors of the values `forms` depend.  `tables` has for each a first value and
         the probabilities from there on, in a row for each value of the unknown."""
@@ -599,7 +636,7 @@ class _Plan:
             first, turned = _mapped(first, table.T, slope, -slope * offset)
             merged.add(Conditional(node.name, shared.name, first, turned.T))
 
-    def carry_out(self):
+    def carry_out(self) -> None:
         groups = list({id(g): g for g in self._groups.values()}.values())
         for group in groups:
             if group.only_law is None:
@@ -607,7 +644,7 @@ class _Plan:
         for group in groups:
             group.attach()
 
-    def _narrow(self, form, low, high):
+    def _narrow(self, form: _LinearForm, low: Exact, high: Exact) -> None:
         """Add a range on the only unknown of `form`."""
         ((name, slope),) = form.slopes.items()
         node = form.nodes[name]
@@ -620,7 +657,7 @@ class _Plan:
         if not _possible(group, name):
             raise ValueError(_CONTRADICTION)
 
-    def _link(self, form, low, high, key):
+    def _link(self, form: _LinearForm, low: Exact, high: Exact, key: Any) -> None:
         """Tie the unknowns of `form` into one group."""
         scale = min(abs(slope) for slope in form.slopes.values())
         terms = {name: slope / scale for name, slope in form.slopes.items()}
@@ -650,7 +687,7 @@ class _Plan:
             raise ValueError(_CONTRADICTION)
         self._keys[same] = key
 
-    def _merge(self, groups):
+    def _merge(self, groups: Iterable[Group]) -> Group:
         """Make one of some of the new groups."""
         groups = list({id(g): g for g in groups}.values())
         # Into the largest, so that building up a big group stays cheap
@@ -661,14 +698,14 @@ class _Plan:
                 self._groups.update(dict.fromkeys(group.nodes, merged))
         return merged
 
-    def _group_of(self, node):
+    def _group_of(self, node: Unknown) -> Group:
         """The new group of `node`, which starts as a copy of its current one."""
         if node.name not in self._groups:
             group = node.group.editable()
             self._groups.update(dict.fromkeys(group.nodes, group))
         return self._groups[node.name]
 
-    def _solve(self, group):
+    def _solve(self, group: Group) -> None:
         try:
             solve(group, group.askable, approximate=True)
         except NotImplementedError as error:
@@ -681,7 +718,7 @@ class _Plan:
                 raise ValueError(_CONTRADICTION) from None
 
 
-def learn(node, make_factor):
+def learn(node: Unknown, make_factor: Callable[[str], Factor]) -> None:
     """Add the factor that `make_factor` gives for the name of the unknown
     `node`.  Every value built from it reflects that."""
     group = node.group.editable()
@@ -694,7 +731,7 @@ def learn(node, make_factor):
     group.attach()
 
 
-def _prior_target(form):
+def _prior_target(form: _LinearForm) -> tuple[Unknown, int, int]:
     """The unknown `x` that a prior on `form` is about, with the slope of 1 or
     -1 and the integer offset of `form = slope * x + offset`."""
     if len(form.slopes) != 1:
@@ -714,7 +751,7 @@ def _prior_target(form):
     return node, int(slope), int(form.offset)
 
 
-def _mapped(start, weights, slope, offset):
+def _mapped(start: int, weights: np.ndarray, slope: int, offset: int) -> tuple[int, np.ndarray]:
     """The distribution of `slope * k + offset`, for a slope of 1 or -1, given
     that of `k`: weights of consecutive integers from `start`."""
     if slope > 0:
@@ -722,7 +759,7 @@ def _mapped(start, weights, slope, offset):
     return offset - (start + len(weights) - 1), weights[::-1]
 
 
-def _possible(group, name):
+def _possible(group: Group, name: str) -> bool:
     """Whether a member's own factors leave it any value that can be computed.
 
     That is exact for laws with a table.  For others, trial draws catch what

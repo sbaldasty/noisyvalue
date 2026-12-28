@@ -212,8 +212,8 @@ class Group:
 
 # ── new unknowns ─────────────────────────────────────────────────────────────
 
-def _new_unknown(name: str | None, make_factors: Callable[[str], Iterable[Factor]], low: float,
-                 high: float) -> Unknown:
+def _new_unknown(name: str | None, make_factors: Callable[[str], Iterable[Factor]], low: Real,
+                 high: Real) -> Unknown:
     """An unknown with the factors that `make_factors` gives for its name, and
     a range if either end is finite."""
     node = Unknown(name)
@@ -224,8 +224,8 @@ def _new_unknown(name: str | None, make_factors: Callable[[str], Iterable[Factor
     return node
 
 
-def observed(*measurements: tuple[Real, type[Law], Mapping[str, Real]], low: float = -math.inf,
-             high: float = math.inf, name: str | None = None) -> Unknown:
+def observed(*measurements: tuple[Real, type[Law], Mapping[str, Node | Real]],
+             low: Real = -math.inf, high: Real = math.inf, name: str | None = None) -> Unknown:
     """An unknown that was measured, once or more, with a flat prior on
     `[low, high]`.  Each measurement is a tuple of the noisy number, the law of
     its noise, and the parameters of that by name."""
@@ -234,16 +234,16 @@ def observed(*measurements: tuple[Real, type[Law], Mapping[str, Real]], low: flo
         for obs, law, params in measurements], low, high)
 
 
-def suppressed(cutoff: Real, law: type[Law], params: Mapping[str, Real], low: float,
-               high: float = math.inf, name: str | None = None) -> Unknown:
+def suppressed(cutoff: Real, law: type[Law], params: Mapping[str, Node | Real], low: Real,
+               high: Real = math.inf, name: str | None = None) -> Unknown:
     """An unknown whose measurement was withheld for being at most `cutoff`,
     with a flat prior on `[low, high]`."""
     return _new_unknown(name, lambda name: [
         Suppressed(name, cutoff, law, plain_params(law, params))], low, high)
 
 
-def random_source(law: type[Law], params: Mapping[str, Node | Real], low: float = -math.inf,
-                  high: float = math.inf) -> Unknown | Draw:
+def random_source(law: type[Law], params: Mapping[str, Node | Real], low: Real = -math.inf,
+                  high: Real = math.inf) -> Unknown | Draw:
     """A node distributed as `law` restricted to `[low, high]`: an unknown with
     that prior, or if any of the parameters varies, a `Draw`."""
     record = plain_params(law, params)
