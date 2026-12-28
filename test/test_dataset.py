@@ -23,8 +23,10 @@ from noisyvalue.dataset import (
     GeoLevel,
     GeographyUnavailable,
     Measurement,
+    NoiseFamily,
     Partition,
     Product,
+    Reconcile,
     Region,
     Source,
     Universe,
@@ -612,6 +614,21 @@ def test_a_measurement_with_no_released_query_must_be_fully_pinned():
         build_values(resolution, None, 0.0)
 
 
+def test_a_total_alone_does_not_pin_several_unmeasured_cells():
+    universe = _universe()
+    m = Measurement("m", universe, ("pairs", "*"))
+    total = ExactHistogram(marginal_coarsening(universe, {}), [[5]], source="total")
+    resolution = solve(m, None, 0.0, (total,))
+    assert [note["source"] for note in resolution.notes] == ["total"]
+    with pytest.raises(ValueError, match="every cell must be pinned"):
+        build_values(resolution, None, 0.0)
+
+    # but evidence that comes after it may
+    each = ExactHistogram(marginal_coarsening(universe, {"hhgq": (0, 0, 1, 1)}), [[2], [3]])
+    resolution = solve(m, None, 0.0, (total, each))
+    assert list(build_values(resolution, None, 0.0)[0]) == [2, 3]
+
+
 def test_solve_rejects_a_value_array_that_does_not_match_the_shape():
     universe = _universe()
     m = Measurement("m", universe, ("detailed", "*"))
@@ -721,3 +738,11 @@ def test_a_view_holds_only_the_cells_it_has_been_asked_for():
     assert view.cells == 1
     view.query("big")
     assert view.cells == 9
+
+
+def test_reconciling_needs_a_lattice_family():
+    universe = _universe()
+    m = Measurement("m", universe, ("detailed", "*"), native="m_dpq")
+    product = _view_product(_ListSource({"m": [1, 2, 3, 4]}), [m])
+    with pytest.raises(TypeError, match="needs a `LatticeFamily`"):
+        product.view("here", evidence=[Reconcile()], family=NoiseFamily())

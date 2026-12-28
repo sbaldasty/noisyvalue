@@ -15,23 +15,35 @@ areas as `TiedAreas` and adds factors to them.  Views need no change for it, but
 everything that can be written down can be solved, and the solvers refuse the rest.
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+
 import numpy as np
 
 from ..learning import AreaPrior, learn_area_prior
+
+if TYPE_CHECKING:
+    from ..nested import Nested
+    from .catalog import Geo, Measurement, Product
+    from .reconcile import Reconciler
+
+    _C = TypeVar("_C", bound="Component")
 
 
 class Component:
     """`needs` and `excludes` are the types of components that it cannot be without and
     not be with, each with the reason."""
 
-    needs = {}
-    excludes = {}
+    needs: ClassVar[Mapping[type[Component], str]] = {}
+    excludes: ClassVar[Mapping[type[Component], str]] = {}
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         shown = ", ".join(repr(v) if k is None else f"{k}={v!r}" for k, v in self._shown())
         return f"{type(self).__name__}({shown})"
 
-    def _shown(self):
+    def _shown(self) -> Iterable[tuple[str | None, Any]]:
         return ()
 
 
@@ -42,7 +54,7 @@ class DataUse(Component):
 class Assumption(Component):
     """Something believed about the areas that no measurement says.  Goes in `assume`."""
 
-    def apply(self, areas):
+    def apply(self, areas: TiedAreas) -> Assumption:
         """Add it to some `TiedAreas`, of which no values have been made yet.  Returns the
         assumption as it was applied, with whatever was learned."""
         return self
@@ -55,10 +67,11 @@ class TiedAreas:
     from smaller to larger areas, and `alone` has the areas with none around or inside.
     """
 
-    def __init__(self, groups, link, alone, notes):
+    def __init__(self, groups: Sequence[Nested], link: Measurement, alone: Sequence[Geo],
+                 notes: list[dict[str, Any]]) -> None:
         self.groups, self.link, self.alone, self._notes = groups, link, alone, notes
 
-    def note(self, geo, kind, detail):
+    def note(self, geo: Geo, kind: str, detail: str) -> None:
         """Report something that could not be done for an area, in `View.unused_evidence`."""
         self._notes.append({"geo": geo, "measurement": self.link.name, "kind": kind,
                             "source": "", "cells": self.link.cells, "detail": detail})
@@ -74,16 +87,16 @@ class Reconcile(DataUse):
     the release it uses totals and zeros, but no limits.
     """
 
-    def __init__(self, *names):
+    def __init__(self, *names: str) -> None:
         if not all(isinstance(name, str) for name in names):
             raise TypeError('Give the names of measurements, as in Reconcile("a", "b"), or '
                             "none for all")
         self.names = names
 
-    def _shown(self):
+    def _shown(self) -> Iterable[tuple[str | None, Any]]:
         return [(None, name) for name in self.names]
 
-    def measurements(self, product):
+    def measurements(self, product: Product) -> list[Measurement]:
         names = self.names or product.measurements()["measurement"]
         return [product.measurement(name) for name in names]
 
@@ -102,13 +115,13 @@ class CombineLevels(DataUse):
 
     needs = {Reconcile: "levels are tied through a measurement that is reconciled"}
 
-    def __init__(self, by=None):
+    def __init__(self, by: str | None = None) -> None:
         self.by = by
 
-    def _shown(self):
+    def _shown(self) -> Iterable[tuple[str | None, Any]]:
         return [] if self.by is None else [("by", self.by)]
 
-    def link(self, product, reconciler):
+    def link(self, product: Product, reconciler: Reconciler) -> Measurement:
         """The measurement whose numbers are to add up across levels."""
         # Those that count everyone, so that the total adds up too
         whole = [m for m in reconciler.measurements if np.all(reconciler.places[m.name] >= 0)]
@@ -156,15 +169,15 @@ class SimilarAreas(Assumption):
 
     needs = {CombineLevels: "it compares areas with the larger ones around them"}
 
-    def __init__(self, prior=None):
+    def __init__(self, prior: AreaPrior | None = None) -> None:
         if not (prior is None or isinstance(prior, AreaPrior)):
             raise TypeError("`prior` is an `AreaPrior`, or None to learn one")
         self.prior = prior
 
-    def _shown(self):
+    def _shown(self) -> Iterable[tuple[str | None, Any]]:
         return [] if self.prior is None else [("prior", self.prior)]
 
-    def apply(self, areas):
+    def apply(self, areas: TiedAreas) -> Assumption:
         for geo in areas.alone:
             areas.note(geo, "no area prior", "there is no larger area to compare it with")
         if not areas.groups:
@@ -174,10 +187,11 @@ class SimilarAreas(Assumption):
 
 # ── checking ─────────────────────────────────────────────────────────────────
 
-def compose(evidence=(), assume=None):
+def compose(evidence: Iterable[DataUse] | None = (), assume: Iterable[Assumption] | None = None
+            ) -> tuple[tuple[DataUse, ...], tuple[Assumption, ...]]:
     """Both lists as tuples, after checking that they can go together.  Without `assume`,
     counts are assumed to be at least 0 where that is possible."""
-    lists = []
+    lists: list[tuple[Any, ...]] = []
     for name, given, kind in (("evidence", evidence, DataUse), ("assume", assume, Assumption)):
         if given is None:
             given = ()
@@ -215,12 +229,12 @@ def compose(evidence=(), assume=None):
     return evidence, assumed
 
 
-def find(components, kind):
+def find(components: Iterable[Component], kind: type[_C]) -> _C | None:
     """The component of a kind, or None."""
     return next((one for one in components if isinstance(one, kind)), None)
 
 
-def _example(given):
+def _example(given: object) -> str:
     if isinstance(given, type):
         return f"{given.__name__}()"
     return repr(given) if isinstance(given, Component) else "Reconcile()"

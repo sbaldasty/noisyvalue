@@ -23,6 +23,10 @@ categories, and a sub-selection pins nothing about the categories it omits.
 `is_cover` is load-bearing, not decoration.
 """
 
+from __future__ import annotations
+
+from collections.abc import Hashable, Iterable
+
 
 class Partition:
     """Disjoint groups of atoms drawn from `range(size)`.
@@ -32,12 +36,13 @@ class Partition:
     Atom order inside a group is not, and is canonicalized.
     """
 
-    def __init__(self, groups, size, name=None):
+    def __init__(self, groups: Iterable[Iterable[int]], size: int,
+                 name: str | None = None) -> None:
         self.size = int(size)
         self.name = name
 
-        canonical = []
-        seen = {}
+        canonical: list[tuple[int, ...]] = []
+        seen: dict[int, int] = {}
         for position, group in enumerate(groups):
             atoms = tuple(sorted(set(int(a) for a in group)))
             for atom in atoms:
@@ -57,19 +62,21 @@ class Partition:
     # ── construction ────────────────────────────────────────────────────────
 
     @classmethod
-    def trivial(cls, size, name=None):
+    def trivial(cls, size: int, name: str | None = None) -> Partition:
         """One group holding every atom: the fully marginalized partition."""
         return cls((tuple(range(size)),), size, name)
 
     @classmethod
-    def discrete(cls, size, name=None):
+    def discrete(cls, size: int, name: str | None = None) -> Partition:
         """One group per atom: the finest partition."""
         return cls(tuple((i,) for i in range(size)), size, name)
 
     @classmethod
-    def from_labels(cls, labels, size, name=None):
+    def from_labels(cls, labels: Iterable[Hashable], size: int,
+                    name: str | None = None) -> Partition:
         """Group atoms by a label per atom, in first-appearance order."""
-        order, groups = [], {}
+        order: list[Hashable] = []
+        groups: dict[Hashable, list[int]] = {}
         for atom, label in enumerate(labels):
             if label not in groups:
                 groups[label] = []
@@ -78,34 +85,35 @@ class Partition:
         return cls(tuple(tuple(groups[label]) for label in order), size, name)
 
     @classmethod
-    def from_ranges(cls, ranges, size, name=None):
+    def from_ranges(cls, ranges: Iterable[tuple[int, int]], size: int,
+                    name: str | None = None) -> Partition:
         """One group per inclusive `(lo, hi)` pair."""
         return cls(tuple(tuple(range(lo, hi + 1)) for lo, hi in ranges), size, name)
 
     # ── basic queries ───────────────────────────────────────────────────────
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.groups)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         label = "" if self.name is None else f" {self.name!r}"
         kind = "partition" if self.is_cover else "partial cover"
         return f"<{kind}{label}: {len(self.groups)} groups of {self.size} atoms>"
 
     @property
-    def covered(self):
+    def covered(self) -> frozenset[int]:
         return frozenset(self._block_of)
 
     @property
-    def is_cover(self):
+    def is_cover(self) -> bool:
         """True when every atom lands in some group."""
         return len(self._block_of) == self.size
 
-    def block_of(self, atom):
+    def block_of(self, atom: int) -> int | None:
         """Position of the group holding `atom`, or None if uncovered."""
         return self._block_of.get(int(atom))
 
-    def refines(self, other):
+    def refines(self, other: Partition) -> bool:
         """True when every group of self sits inside one group of `other`."""
         if self.size != other.size:
             raise ValueError("partitions over different atom sets")
@@ -117,7 +125,7 @@ class Partition:
 
     # ── lattice ─────────────────────────────────────────────────────────────
 
-    def join(self, other):
+    def join(self, other: Partition) -> tuple[JoinBlock, ...]:
         """Finest common coarsening, as a tuple of `JoinBlock`s.
 
         Positions of the two partitions are merged whenever they share an
@@ -132,15 +140,16 @@ class Partition:
         if self.size != other.size:
             raise ValueError("partitions over different atom sets")
 
-        parent = {}
+        # A position is given with its side, "a" or "b"
+        parent: dict[tuple[str, int], tuple[str, int]] = {}
 
-        def find(x):
+        def find(x: tuple[str, int]) -> tuple[str, int]:
             while parent[x] != x:
                 parent[x] = parent[parent[x]]
                 x = parent[x]
             return x
 
-        def union(x, y):
+        def union(x: tuple[str, int], y: tuple[str, int]) -> None:
             rx, ry = find(x), find(y)
             if rx != ry:
                 parent[ry] = rx
@@ -149,13 +158,13 @@ class Partition:
             for position in range(len(part.groups)):
                 parent[(side, position)] = (side, position)
         for atom in self.covered & other.covered:
-            union(("a", self.block_of(atom)), ("b", other.block_of(atom)))
+            union(("a", self._block_of[atom]), ("b", other._block_of[atom]))
 
-        members = {}
+        members: dict[tuple[str, int], list[tuple[str, int]]] = {}
         for key in parent:
             members.setdefault(find(key), []).append(key)
 
-        blocks = []
+        blocks: list[JoinBlock] = []
         for group in members.values():
             a_positions = tuple(sorted(p for side, p in group if side == "a"))
             b_positions = tuple(sorted(p for side, p in group if side == "b"))
@@ -166,11 +175,11 @@ class Partition:
         blocks.sort(key=lambda b: (b.a_positions or (len(self.groups),), b.b_positions))
         return tuple(blocks)
 
-    def meet(self, other):
+    def meet(self, other: Partition) -> Partition:
         """Coarsest common refinement: the nonempty pairwise intersections."""
         if self.size != other.size:
             raise ValueError("partitions over different atom sets")
-        groups = []
+        groups: list[tuple[int, ...]] = []
         for mine in self.groups:
             for theirs in other.groups:
                 overlap = tuple(a for a in mine if a in set(theirs))
@@ -181,12 +190,12 @@ class Partition:
 
     # ── translation helpers ─────────────────────────────────────────────────
 
-    def touching(self, atoms):
+    def touching(self, atoms: Iterable[int]) -> tuple[int, ...]:
         """Positions of groups that intersect `atoms`."""
         atoms = frozenset(atoms)
         return tuple(p for p, g in enumerate(self.groups) if atoms & frozenset(g))
 
-    def contained_in(self, atoms):
+    def contained_in(self, atoms: Iterable[int]) -> tuple[int, ...]:
         """Positions of groups that sit entirely inside `atoms`."""
         atoms = frozenset(atoms)
         return tuple(p for p, g in enumerate(self.groups) if frozenset(g) <= atoms)
@@ -201,20 +210,21 @@ class JoinBlock:
     bound when the quantities are nonnegative.
     """
 
-    def __init__(self, a_positions, b_positions, a_atoms, b_atoms):
+    def __init__(self, a_positions: tuple[int, ...], b_positions: tuple[int, ...],
+                 a_atoms: frozenset[int], b_atoms: frozenset[int]) -> None:
         self.a_positions = a_positions
         self.b_positions = b_positions
         self.a_atoms = a_atoms
         self.b_atoms = b_atoms
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (f"<JoinBlock a={self.a_positions} b={self.b_positions} "
                 f"{'exact' if self.exact else 'inexact'}>")
 
     @property
-    def exact(self):
+    def exact(self) -> bool:
         return self.a_atoms == self.b_atoms
 
     @property
-    def contained(self):
+    def contained(self) -> bool:
         return self.a_atoms <= self.b_atoms

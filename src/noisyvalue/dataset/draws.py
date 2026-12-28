@@ -8,12 +8,19 @@ only a way to add up its rows.  Unlike with `View.aggregate`, no `NoisyValue`s a
 made for the districts.
 """
 
+from __future__ import annotations
+
 import os
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 import scipy.sparse
+
+if TYPE_CHECKING:
+    import numpy.typing as npt
 
 # About how many numbers to work out at a time, in each thread
 _AT_ONCE = 5_000_000
@@ -34,7 +41,7 @@ class Draws:
     of `areas` must be in the index; others are taken to be empty.
     """
 
-    def __init__(self, areas, values):
+    def __init__(self, areas: Iterable[Any], values: npt.ArrayLike) -> None:
         self.areas = pd.Index(areas)
         self.values = np.asarray(values, dtype=float)
         if self.values.ndim != 2 or len(self.values) != len(self.areas):
@@ -42,10 +49,10 @@ class Draws:
         if not self.areas.is_unique:
             raise ValueError("Each area can have only one row of draws")
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<Draws of {len(self.areas):,} areas, {self.values.shape[1]:,} each>"
 
-    def totals(self, plan):
+    def totals(self, plan: pd.DataFrame | pd.Series) -> pd.DataFrame:
         """The draws of each district of one plan: a frame with a row for each."""
         plan, position = self._checked(plan)
         if plan.shape[1] != 1:
@@ -54,7 +61,7 @@ class Draws:
         sums = self._sums(codes[:, None], position, len(labels))[0]
         return pd.DataFrame(sums, index=pd.Index(labels, name=plan.columns[0]))
 
-    def max_deviation(self, plans):
+    def max_deviation(self, plans: pd.DataFrame | pd.Series) -> np.ndarray:
         """How far the worst district of each plan is from the ideal population, as a
         fraction of it: an array with a row for each plan and a column for each draw.
 
@@ -68,7 +75,7 @@ class Draws:
             return result
         step = max(1, _AT_ONCE // max(1, n * plans.iloc[:, 0].nunique()))
 
-        def judge(start):
+        def judge(start: int) -> None:
             some = plans.iloc[:, start:start + step]
             codes = np.column_stack([pd.factorize(some.iloc[:, i])[0]
                                      for i in range(some.shape[1])])
@@ -89,7 +96,7 @@ class Draws:
                 pass    # raises what `judge` raised
         return result
 
-    def _checked(self, plans):
+    def _checked(self, plans: pd.DataFrame | pd.Series) -> tuple[pd.DataFrame, np.ndarray]:
         """The plans as a frame, and the row in it of each area."""
         plans = plans.to_frame() if isinstance(plans, pd.Series) else plans
         if not isinstance(plans, pd.DataFrame):
@@ -105,7 +112,7 @@ class Draws:
                 "a missing label to leave them out")
         return plans, position
 
-    def _sums(self, codes, position, districts):
+    def _sums(self, codes: np.ndarray, position: np.ndarray, districts: int) -> np.ndarray:
         """The sums of the areas by district, of shape (plans, `districts`, draws).
         `codes` has the number of the district, or -1, for each row and plan."""
         codes = codes[position].T

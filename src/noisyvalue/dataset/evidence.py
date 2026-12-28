@@ -17,20 +17,29 @@ that tractable: both a region and a coarsening are products over axes, so
 containment and overlap factor axis by axis and never touch a base cell.
 """
 
+from __future__ import annotations
+
 import itertools
+from collections.abc import Hashable, Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .partition import Partition
+from .partition import JoinBlock, Partition
+
+if TYPE_CHECKING:
+    import numpy.typing as npt
+
+    from .catalog import Binning, Universe
 
 
-def _flat_indices(positions, shape):
+def _flat_indices(positions: Iterable[Sequence[int]], shape: tuple[int, ...]) -> np.ndarray:
     grids = np.meshgrid(*(np.asarray(p, dtype=np.intp) for p in positions),
                         indexing="ij")
     return np.ravel_multi_index(tuple(g.ravel() for g in grids), shape)
 
 
-def _contract(values, matrices):
+def _contract(values: npt.ArrayLike, matrices: Iterable[np.ndarray]) -> np.ndarray:
     """Sum `values` over each axis against a selection matrix.
 
     `matrices[a]` has shape (query positions, coarse positions) and marks
@@ -51,16 +60,16 @@ class Region:
     level of this axis".
     """
 
-    def __init__(self, selectors, source=""):
+    def __init__(self, selectors: Iterable[Iterable[int] | None], source: str = "") -> None:
         self.selectors = tuple(
             None if s is None else frozenset(int(x) for x in s) for s in selectors)
         self.source = source
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         shown = ",".join("*" if s is None else f"{len(s)}" for s in self.selectors)
         return f"<Region {shown}>"
 
-    def covers_axis(self, axis_index, atoms):
+    def covers_axis(self, axis_index: int, atoms: Iterable[int]) -> bool:
         selector = self.selectors[axis_index]
         return selector is None or frozenset(atoms) <= selector
 
@@ -68,24 +77,24 @@ class Region:
 class Evidence:
     """Base class; `source` names the native row this came from, for reports."""
 
-    def __init__(self, source=""):
+    def __init__(self, source: str = "") -> None:
         self.source = source
 
-    def describe(self):
+    def describe(self) -> str:
         return self.source or type(self).__name__
 
 
 class ZeroRegion(Evidence):
     """Every base cell in `region` is exactly zero."""
 
-    def __init__(self, region, source=""):
+    def __init__(self, region: Region, source: str = "") -> None:
         super().__init__(source or region.source)
         self.region = region
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<ZeroRegion {self.source!r} {self.region}>"
 
-    def pinned(self, binnings):
+    def pinned(self, binnings: Sequence[Binning]) -> np.ndarray:
         """Boolean array over a measurement's cells: which are wholly inside.
 
         A measurement cell is the sum of the base cells in its region, so it
@@ -110,15 +119,15 @@ class _Coarsened(Evidence):
     and the corresponding value axis has length 1.
     """
 
-    def __init__(self, coarsening, source=""):
+    def __init__(self, coarsening: Iterable[Partition], source: str = "") -> None:
         super().__init__(source)
         self.coarsening = tuple(coarsening)
 
     @property
-    def coarse_shape(self):
+    def coarse_shape(self) -> tuple[int, ...]:
         return tuple(len(p) for p in self.coarsening)
 
-    def _check(self, values, what):
+    def _check(self, values: npt.ArrayLike, what: str) -> np.ndarray:
         values = np.asarray(values)
         if values.shape != self.coarse_shape:
             raise ValueError(
@@ -126,7 +135,7 @@ class _Coarsened(Evidence):
                 f"{values.shape}, expected {self.coarse_shape}")
         return values
 
-    def _joins(self, binnings):
+    def _joins(self, binnings: Sequence[Binning]) -> list[tuple[JoinBlock, ...]]:
         if len(binnings) != len(self.coarsening):
             raise ValueError("measurement and evidence disagree on axis count")
         return [b.partition.join(c) for b, c in zip(binnings, self.coarsening)]
@@ -143,14 +152,15 @@ class ExactHistogram(_Coarsened):
     the block total survives as an upper bound instead.
     """
 
-    def __init__(self, coarsening, values, source=""):
+    def __init__(self, coarsening: Iterable[Partition], values: npt.ArrayLike,
+                 source: str = "") -> None:
         super().__init__(coarsening, source)
         self.values = self._check(values, "values").astype(np.int64)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<ExactHistogram {self.source!r} {self.coarse_shape}>"
 
-    def blocks(self, binnings, shape):
+    def blocks(self, binnings: Sequence[Binning], shape: tuple[int, ...]) -> Iterator[Block]:
         """Yield `Block`s of a measurement's cells with a known block total."""
         joins = self._joins(binnings)
         for combination in itertools.product(*joins):
@@ -178,17 +188,20 @@ class BoundedHistogram(_Coarsened):
     the cell is the whole category.
     """
 
-    def __init__(self, coarsening, lo=None, hi=None, source=""):
+    def __init__(self, coarsening: Iterable[Partition], lo: npt.ArrayLike | None = None,
+                 hi: npt.ArrayLike | None = None, source: str = "") -> None:
         super().__init__(coarsening, source)
         self.lo = None if lo is None else self._check(lo, "lo").astype(np.int64)
         self.hi = None if hi is None else self._check(hi, "hi").astype(np.int64)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<BoundedHistogram {self.source!r} {self.coarse_shape}>"
 
-    def bounds(self, binnings):
+    def bounds(self, binnings: Sequence[Binning]) -> tuple[np.ndarray, np.ndarray]:
         """Per-cell (lo, hi) arrays over a measurement's cells; NaN where mute."""
-        touching, contained, complete = [], [], []
+        touching: list[np.ndarray] = []
+        contained: list[np.ndarray] = []
+        complete: list[np.ndarray] = []
         for axis, binning in enumerate(binnings):
             coarse = self.coarsening[axis]
             groups = binning.partition.groups
@@ -225,19 +238,21 @@ class BoundedHistogram(_Coarsened):
 class Block:
     """A set of measurement cells whose total the evidence speaks to."""
 
-    def __init__(self, cells, total, exact, contained, source=""):
+    def __init__(self, cells: np.ndarray, total: int | None, exact: bool, contained: bool,
+                 source: str = "") -> None:
         self.cells = cells
         self.total = total
         self.exact = exact
         self.contained = contained
         self.source = source
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         kind = "exact" if self.exact else ("bound" if self.contained else "mute")
         return f"<Block {len(self.cells)} cells, {kind} total {self.total}>"
 
 
-def marginal_coarsening(universe, resolved):
+def marginal_coarsening(universe: Universe, resolved: Mapping[str, Partition | Iterable[Hashable]]
+                        ) -> tuple[Partition, ...]:
     """Coarsening partitions for a universe, given only the axes it resolves.
 
     `resolved` maps axis name to either a `Partition` or a per-atom label
@@ -245,7 +260,7 @@ def marginal_coarsening(universe, resolved):
     extension declares a constraint's shape without spelling out the axes the
     constraint says nothing about.
     """
-    out = []
+    out: list[Partition] = []
     for axis in universe.axes:
         spec = resolved.get(axis.name)
         if spec is None:

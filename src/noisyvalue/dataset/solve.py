@@ -23,7 +23,11 @@ the class), and then the total is kept as an upper bound on each cell.  Such a
 weakening is reported (`View.unused_evidence`), never silent.
 """
 
+from __future__ import annotations
+
 import math
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 
@@ -35,10 +39,18 @@ from ..laws import DiscreteGaussian, DiscreteLaplace
 from ..messages import belief
 from .evidence import BoundedHistogram, ExactHistogram, ZeroRegion
 
+if TYPE_CHECKING:
+    import numpy.typing as npt
+
+    from ..laws import LocationScaleLattice
+    from ..operations import Real
+    from .catalog import Binning, Measurement, Values
+    from .evidence import Block, Evidence
+
 
 # ── node constructions ───────────────────────────────────────────────────────
 
-def exact_count(pinned):
+def exact_count(pinned: Real) -> NoisyInt:
     """A `NoisyInt` with no uncertainty left: evidence pins the true count.
 
     The measurement it replaces is dropped rather than kept as the observed
@@ -53,7 +65,8 @@ class NoiseFamily:
 
     name = "unknown"
 
-    def cell(self, obs, variance, lo=None, hi=None, name=None):
+    def cell(self, obs: Real, variance: float, lo: Real | None = None, hi: Real | None = None,
+             name: str | None = None) -> NoisyInt:
         """Posterior for one measured cell, truncated to `[lo, hi]`.
 
         `name`, when given, names the unknown true value.  The
@@ -65,14 +78,16 @@ class NoiseFamily:
         """
         raise NotImplementedError
 
-    def pair(self, obs_a, obs_b, variance, total, lo, hi):
+    def pair(self, obs_a: int, obs_b: int, variance: float, total: int, lo: np.ndarray,
+             hi: np.ndarray) -> tuple[NoisyInt, NoisyInt] | None:
         """Two cells conditioned on their exact sum, or None if no closed form.
 
         `lo` and `hi` hold the bounds of each cell, possibly infinite.
         """
         return None
 
-    def expected_total(self, obs, variance, lo, hi, tilt):
+    def expected_total(self, obs: npt.ArrayLike, variance: float, lo: np.ndarray, hi: np.ndarray,
+                       tilt: float) -> float | None:
         """The mean sum of independent cells, each with its posterior on
         `[lo, hi]` reweighted by `exp(tilt * true value)`.
 
@@ -91,7 +106,7 @@ class LatticeFamily(NoiseFamily):
     parameter, and how far outside the centre a bound is provably inert.
     """
 
-    law_cls = None
+    law_cls: ClassVar[type[LocationScaleLattice]]
 
     # A bound this far outside the posterior's centre is not merely unlikely
     # to bind, it is *provably* inert: the law's `_pmf` only ever puts
@@ -101,14 +116,15 @@ class LatticeFamily(NoiseFamily):
     # matters because evidence is applied generically -- a query that marginalizes an axis away picks up
     # the sum of every category bound on it, a real but useless number a
     # per-dataset rule would simply not have bothered to compute.
-    INERT_SCALES = None
-    INERT_FLOOR = 60.0
+    INERT_SCALES: ClassVar[float]
+    INERT_FLOOR: ClassVar[float] = 60.0
 
-    def scale_from_variance(self, variance):
+    def scale_from_variance(self, variance: float) -> float:
         """The law's scale parameter for a noise law of this variance."""
         raise NotImplementedError
 
-    def cell(self, obs, variance, lo=None, hi=None, name=None):
+    def cell(self, obs: Real, variance: float, lo: Real | None = None, hi: Real | None = None,
+             name: str | None = None) -> NoisyInt:
         obs = int(obs)
         scale = self.scale_from_variance(float(variance))
         if lo is not None and hi is not None and lo == hi:
@@ -119,7 +135,8 @@ class LatticeFamily(NoiseFamily):
             low=-math.inf if lo is None else int(lo),
             high=math.inf if hi is None else int(hi), name=name))
 
-    def _drop_inert(self, obs, scale, lo, hi):
+    def _drop_inert(self, obs: int, scale: float, lo: Real | None,
+                    hi: Real | None) -> tuple[Real | None, Real | None]:
         """Discard bounds that lie outside the sampled support entirely."""
         centre = obs
         if lo is not None:
@@ -133,7 +150,8 @@ class LatticeFamily(NoiseFamily):
             hi = None
         return lo, hi
 
-    def expected_total(self, obs, variance, lo, hi, tilt):
+    def expected_total(self, obs: npt.ArrayLike, variance: float, lo: np.ndarray, hi: np.ndarray,
+                       tilt: float) -> float | None:
         scale = self.scale_from_variance(float(variance))
         obs, lo, hi = (np.asarray(a, dtype=float)[:, None] for a in (obs, lo, hi))
         width = self.law_cls.grid_width(scale)
@@ -143,7 +161,8 @@ class LatticeFamily(NoiseFamily):
         pmf = np.exp(log_pmf - log_pmf.max(axis=1, keepdims=True))
         return float(np.sum((pmf * true).sum(axis=1) / pmf.sum(axis=1)))
 
-    def suppressed(self, threshold, variance, lo=0, hi=None, name=None):
+    def suppressed(self, threshold: Real, variance: float, lo: Real = 0, hi: Real | None = None,
+                   name: str | None = None) -> NoisyInt:
         """Flat-prior posterior for a cell whose noisy count stayed *below*
         `threshold` -- the information carried by a row's absence from a
         release that publishes only noisy counts at or above it.
@@ -159,6 +178,7 @@ class LatticeFamily(NoiseFamily):
             int(threshold) - 1, self.law_cls, dict(loc=0, scale=scale),
             low=int(lo), high=math.inf if hi is None else int(hi), name=name)
         table = belief(node.group, node.name)
+        assert table is not None    # it has a law
         median = table.start + np.searchsorted(np.cumsum(table.weights), 0.5)
         return NoisyInt(int(median), node)
 
@@ -171,10 +191,11 @@ class DiscreteGaussianFamily(LatticeFamily):
     # the law's grid spans 6 sd either side, so 8 is safely beyond it
     INERT_SCALES = 8.0
 
-    def scale_from_variance(self, variance):
+    def scale_from_variance(self, variance: float) -> float:
         return math.sqrt(float(variance))
 
-    def pair(self, obs_a, obs_b, variance, total, lo, hi):
+    def pair(self, obs_a: int, obs_b: int, variance: float, total: int, lo: np.ndarray,
+             hi: np.ndarray) -> tuple[NoisyInt, NoisyInt] | None:
         """Two cells with a known exact sum, as one unknown measured twice.
 
         As b = total - a, the measurement obs_b = b + noise is also one of a,
@@ -216,12 +237,12 @@ class DiscreteLaplaceFamily(LatticeFamily):
     INERT_SCALES = 32.0
 
     @staticmethod
-    def variance_from_scale(scale):
+    def variance_from_scale(scale: float) -> float:
         """Sampling variance of two-sided geometric noise with this scale."""
         p = math.exp(-1.0 / float(scale))
         return 2.0 * p / (1.0 - p) ** 2
 
-    def scale_from_variance(self, variance):
+    def scale_from_variance(self, variance: float) -> float:
         # invert 2p/(1-p)^2 = v for p in (0, 1), then scale = -1/log(p)
         v = float(variance)
         p = (v + 1.0 - math.sqrt(2.0 * v + 1.0)) / v
@@ -235,7 +256,8 @@ class BlockStrategy:
 
     name = "abstract"
 
-    def build(self, family, obs, variance, total, lo, hi, nonnegative):
+    def build(self, family: NoiseFamily, obs: Sequence[int], variance: float, total: int,
+              lo: np.ndarray, hi: np.ndarray, nonnegative: bool) -> dict[int, NoisyInt] | None:
         """Return {position within the block: NoisyInt}, or None to weaken.
 
         Every cell must be included, and must respect its `lo` and `hi`, which
@@ -249,7 +271,8 @@ class BoundOnly(BlockStrategy):
 
     name = "bound only"
 
-    def build(self, family, obs, variance, total, lo, hi, nonnegative):
+    def build(self, family: NoiseFamily, obs: Sequence[int], variance: float, total: int,
+              lo: np.ndarray, hi: np.ndarray, nonnegative: bool) -> dict[int, NoisyInt] | None:
         return None
 
 
@@ -276,11 +299,12 @@ class ExactTotal(BlockStrategy):
 
     name = "exact total"
 
-    def __init__(self, max_pull=1.0, small=8):
+    def __init__(self, max_pull: float = 1.0, small: int = 8) -> None:
         self.max_pull = max_pull
         self.small = small
 
-    def build(self, family, obs, variance, total, lo, hi, nonnegative):
+    def build(self, family: NoiseFamily, obs: Sequence[int], variance: float, total: int,
+              lo: np.ndarray, hi: np.ndarray, nonnegative: bool) -> dict[int, NoisyInt] | None:
         hi = np.minimum(hi, total) if nonnegative else hi
         if np.any(lo > hi) or not np.sum(lo) <= total <= np.sum(hi):
             return None
@@ -299,16 +323,17 @@ class ExactTotal(BlockStrategy):
             return None
         return dict(enumerate(cells))
 
-    def _pulls_gently(self, family, obs, variance, total, lo, hi):
+    def _pulls_gently(self, family: NoiseFamily, obs: Sequence[int], variance: float, total: int,
+                      lo: np.ndarray, hi: np.ndarray) -> bool:
         if self.max_pull == math.inf:
             return True
         # A tilt of t shifts a measurement by t * variance
         tilt = self.max_pull / math.sqrt(variance)
-        ends = [family.expected_total(obs, variance, lo, hi, t) for t in (-tilt, tilt)]
-        return None not in ends and ends[0] <= total <= ends[1]
+        least, most = (family.expected_total(obs, variance, lo, hi, t) for t in (-tilt, tilt))
+        return least is not None and most is not None and least <= total <= most
 
 
-def _finite(bound):
+def _finite(bound: float) -> int | None:
     """A bound as `NoiseFamily.cell` takes it, None for an infinite one."""
     return int(bound) if math.isfinite(bound) else None
 
@@ -324,22 +349,23 @@ class Resolution:
     at full strength.
     """
 
-    def __init__(self, shape, nonnegative):
+    def __init__(self, shape: Iterable[int], nonnegative: bool) -> None:
         self.shape = tuple(shape)
         self.nonnegative = nonnegative
         self.exact = np.full(self.shape, np.nan)
         self.lo = np.full(self.shape, 0.0 if nonnegative else -np.inf)
         self.hi = np.full(self.shape, np.inf)
-        self.prebuilt = {}
-        self.notes = []
+        self.prebuilt: dict[int, NoisyInt] = {}
+        self.notes: list[dict[str, Any]] = []
 
-    def note(self, kind, source, cells, detail=""):
+    def note(self, kind: str, source: str, cells: int | np.integer, detail: str = "") -> None:
         self.notes.append({
             "kind": kind, "source": source, "cells": int(cells), "detail": detail})
 
 
-def solve(measurement, values, variance, evidence=(), *, nonnegative=True,
-          family=None, strategy=None):
+def solve(measurement: Measurement, values: Values | None, variance: float,
+          evidence: Sequence[Evidence] = (), *, nonnegative: bool = True,
+          family: NoiseFamily | None = None, strategy: BlockStrategy | None = None) -> Resolution:
     """Reconcile one measured array with the evidence bearing on it."""
     family = family or DiscreteGaussianFamily()
     strategy = strategy or ExactTotal()
@@ -368,7 +394,8 @@ def solve(measurement, values, variance, evidence=(), *, nonnegative=True,
     return resolution
 
 
-def _apply_bounds(resolution, item, binnings):
+def _apply_bounds(resolution: Resolution, item: BoundedHistogram,
+                  binnings: Sequence[Binning]) -> None:
     lo, hi = item.bounds(binnings)
     known_lo, known_hi = ~np.isnan(lo), ~np.isnan(hi)
     resolution.lo[known_lo] = np.maximum(resolution.lo[known_lo], lo[known_lo])
@@ -379,12 +406,14 @@ def _apply_bounds(resolution, item, binnings):
                         "the coarsening does not account for every cell covered")
 
 
-def _apply_zeros(resolution, item, binnings):
+def _apply_zeros(resolution: Resolution, item: ZeroRegion, binnings: Sequence[Binning]) -> None:
     mask = item.pinned(binnings)
     resolution.exact[mask] = 0.0
 
 
-def _apply_totals(resolution, item, binnings, values, variance, family, strategy):
+def _apply_totals(resolution: Resolution, item: ExactHistogram, binnings: Sequence[Binning],
+                  values: Values | None, variance: float, family: NoiseFamily,
+                  strategy: BlockStrategy) -> None:
     exact = resolution.exact.reshape(-1)
     lo = resolution.lo.reshape(-1)
     hi = resolution.hi.reshape(-1)
@@ -422,11 +451,15 @@ def _apply_totals(resolution, item, binnings, values, variance, family, strategy
             exact[free] = 0.0
         elif free.size == 1:
             exact[free[0]] = remaining
+        elif values is None:
+            # Other evidence may still pin these; if not, `build_values` complains
+            _weaken(resolution, block, free, hi, remaining,
+                    "the cells have no measurement to divide the total by")
         else:
             obs = [int(values[cell]) for cell in free]
             built = None
             if free.size == 2:
-                pair = family.pair(*obs, variance, remaining, lo[free], hi[free])
+                pair = family.pair(obs[0], obs[1], variance, remaining, lo[free], hi[free])
                 built = None if pair is None else dict(enumerate(pair))
             if built is None:
                 built = strategy.build(
@@ -441,7 +474,8 @@ def _apply_totals(resolution, item, binnings, values, variance, family, strategy
                     tied.add(int(free[offset]))
 
 
-def _weaken(resolution, block, free, hi, remaining, detail):
+def _weaken(resolution: Resolution, block: Block, free: np.ndarray, hi: np.ndarray,
+            remaining: int, detail: str) -> None:
     """Record a total we could not impose, keeping it as a bound if we can."""
     if resolution.nonnegative and block.contained:
         hi[free] = np.minimum(hi[free], remaining)
@@ -453,7 +487,8 @@ def _weaken(resolution, block, free, hi, remaining, detail):
 
 # ── materialization ──────────────────────────────────────────────────────────
 
-def build_values(resolution, values, variance, family=None):
+def build_values(resolution: Resolution, values: Values | None, variance: float,
+                 family: NoiseFamily | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Realize a resolution as parallel observation and node-root arrays."""
     family = family or DiscreteGaussianFamily()
     exact = resolution.exact.reshape(-1)

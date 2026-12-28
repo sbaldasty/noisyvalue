@@ -33,9 +33,13 @@ measurement as in a view of the larger areas, so do not combine the two as if th
 were separate ones.
 """
 
+from __future__ import annotations
+
 import math
 import warnings
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -48,14 +52,25 @@ from .catalog import MeasurementRow
 from .components import AtLeastZero, CombineLevels, Reconcile, TiedAreas, compose, find
 from .draws import Draws
 from .reconcile import Reconciler
-from .solve import DiscreteGaussianFamily, build_values, solve
+from .solve import DiscreteGaussianFamily, LatticeFamily, build_values, solve
+
+if TYPE_CHECKING:
+    from ..graph import Node
+    from ..util import Seed
+    from .catalog import Geo, Measurement, Product, Universe
+    from .components import Assumption, DataUse
+    from .evidence import Evidence
+    from .reconcile import Area
+    from .solve import BlockStrategy, NoiseFamily
 
 MATERIALIZE_WARN_CELLS = 2_000_000
 
 
 class View:
-    def __init__(self, product, geography, *, evidence=(), assume=None,
-                 apply_constraints=True, family=None, strategy=None, **selection):
+    def __init__(self, product: Product, geography: str, *, evidence: Iterable[DataUse] | None = (),
+                 assume: Iterable[Assumption] | None = None, apply_constraints: bool = True,
+                 family: NoiseFamily | None = None, strategy: BlockStrategy | None = None,
+                 **selection: Any) -> None:
         self.product = product
         self.plan = product.plan(geography)
         self.selection = dict(selection)
@@ -64,47 +79,54 @@ class View:
         self.apply_constraints = apply_constraints
         self.family = family or DiscreteGaussianFamily()
         self.strategy = strategy
-        self._reconciler = self._link = None
+        self._reconciler: Reconciler | None = None
+        self._link: Measurement | None = None
         reconcile = find(self.evidence, Reconcile)
         if reconcile is not None:
+            if not isinstance(self.family, LatticeFamily):
+                raise TypeError(f"`Reconcile` needs a `LatticeFamily` of noise, which "
+                                f"{type(self.family).__name__} is not")
             self._reconciler = Reconciler(reconcile.measurements(product), self.family)
-        self._reconciled = {}     # geo key -> reconcile.Area
-        self._left_out = []       # areas without any measurement
+        self._reconciled: dict[Geo, Area] = {}
+        self._left_out: list[Geo] = []      # areas without any measurement
         levels = find(self.evidence, CombineLevels)
         if levels is not None:
+            assert self._reconciler is not None     # `compose` checked that
             # The measurement that ties levels together
             self._link = levels.link(product, self._reconciler)
 
         product.source.check_selection(self.plan.read_level, self.selection)
 
         self._keys = _CellKeys(product.universe)
-        self._cells = {}          # geo key -> {cell key: (obs, root)}
-        self._rows = {}           # measurement name -> list of MeasurementRow
-        self._frames = {}         # measurement name -> built DataFrame
-        self._evidence = None
-        self._notes = []
+        # geo key -> {cell key: (obs, root)}
+        self._cells: dict[Geo, dict[int, tuple[int, Node]]] = {}
+        # By measurement name
+        self._rows: dict[str, list[MeasurementRow]] = {}
+        self._frames: dict[str, pd.DataFrame] = {}
+        self._evidence: Mapping[Geo, Sequence[Evidence]] | None = None
+        self._notes: list[dict[str, Any]] = []
         # Areas measured only as a larger area that is the same one:
         # geo key -> (level, geo key) of that
-        self.stand_ins = {}
+        self.stand_ins: dict[Geo, tuple[str, Geo]] = {}
         self._overlaps = 0
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (f"<View of {self.product.name} at {self.plan.level.name!r}: "
                 f"{len(self._frames)} measurements, {self.cells:,} cells held>")
 
     @property
-    def cells(self):
+    def cells(self) -> int:
         """Latent cells this view currently holds a node for."""
         return (sum(len(cells) for cells in self._cells.values())
                 + sum(area.nodes for area in self._reconciled.values()))
 
     # ── reading ─────────────────────────────────────────────────────────────
 
-    def query(self, name):
+    def query(self, name: str) -> pd.DataFrame:
         """Resolve one measurement over the view's areas as a tidy frame."""
         return self.queries([name])
 
-    def queries(self, names):
+    def queries(self, names: str | Iterable[str]) -> pd.DataFrame:
         """Resolve several measurements in one pass over the source."""
         if isinstance(names, str):
             names = [names]
@@ -120,7 +142,7 @@ class View:
                     f"{sorted(others)} to `Reconcile`, or open another view")
             self._fetch(together)
             if not self._reconciled:
-                self._reconcile()
+                self._reconcile(self._reconciler)
         elif missing:
             self._fetch(missing)
         if missing:
@@ -131,11 +153,11 @@ class View:
         out = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
         return out.copy()
 
-    def _fetch(self, measurements):
+    def _fetch(self, measurements: Sequence[Measurement]) -> None:
         wanted = [m for m in measurements
                   if m.native is not None and m.name not in self._rows]
         if wanted:
-            fetched = {m.name: [] for m in wanted}
+            fetched: dict[str, list[MeasurementRow]] = {m.name: [] for m in wanted}
             for row in self.product.source.read_measurements(
                     self.plan.read_level, self.selection, wanted):
                 fetched[row.measurement].append(row)
@@ -149,13 +171,16 @@ class View:
             self._evidence = {}
         self._find_stand_ins(wanted)
 
-    def _find_stand_ins(self, measurements):
+    def _evidence_of(self, geo: Geo) -> Sequence[Evidence]:
+        return (self._evidence or {}).get(geo, ()) if self.apply_constraints else ()
+
+    def _find_stand_ins(self, measurements: Sequence[Measurement]) -> None:
         """Measurements for the areas that have none of their own, from the
         smallest measured area that contains them and no other area."""
         source, level = self.product.source, self.plan.read_level
         known = list(source.areas(level, self.selection))
         # (geo key, measurement name) of what is missing
-        missing = set()
+        missing: set[tuple[Geo, str]] = set()
         for m in measurements:
             measured = {row.geo for row in self._rows[m.name]}
             missing.update((geo, m.name) for geo in known if geo not in measured)
@@ -165,7 +190,7 @@ class View:
         around = {geo: list(source.containing(level, geo)) for geo in known}
         inside = Counter(area for areas in around.values() for area in areas)
         # The larger areas to try, by level, with the area each may stand in for
-        candidates = {}
+        candidates: dict[str, dict[Geo, Geo]] = {}
         for geo in sorted({geo for geo, _ in missing}):
             for larger, key in around[geo]:
                 if inside[larger, key] > 1:
@@ -194,9 +219,8 @@ class View:
 
     # ── resolution ──────────────────────────────────────────────────────────
 
-    def _reconcile(self):
+    def _reconcile(self, reconciler: Reconciler) -> None:
         """Resolve every area for all reconciled measurements together."""
-        reconciler = self._reconciler
         by_geo = _by_geo(row for m in reconciler.measurements for row in self._rows[m.name])
         finest = reconciler.finest
         absent = [geo for geo, rows in by_geo.items() if finest.name not in rows]
@@ -205,17 +229,16 @@ class View:
                 f"{finest.name!r} was not released for {len(absent)} of the areas, such "
                 f"as {absent[0]!r}, and the other measurements cannot do without it")
         for geo, rows in by_geo.items():
-            evidence = self._evidence.get(geo, ()) if self.apply_constraints else ()
-            area = self._reconciled[geo] = reconciler.solve(rows, evidence)
+            area = self._reconciled[geo] = reconciler.solve(rows, self._evidence_of(geo))
             for note in area.notes:
                 self._notes.append({"geo": geo, "measurement": finest.name, **note})
         # The areas have what is needed of these
         self._rows.clear()
         if self._link is not None:
-            self._combine_levels()
+            self._combine_levels(reconciler, self._link)
 
-    def _combine_levels(self):
-        """Tie the areas to all larger ones, through the numbers of `_link`."""
+    def _combine_levels(self, reconciler: Reconciler, link: Measurement) -> None:
+        """Tie the areas to all larger ones, through the numbers of `link`."""
         if self._left_out:
             raise ValueError(
                 f"Areas such as {self._left_out[0]!r} have no measurement, so the others do not "
@@ -227,15 +250,15 @@ class View:
         for level in source.whole_levels(self.plan.read_level, selection):
             evidence = source.read_evidence(level, selection) if self.apply_constraints else {}
             rows = _by_geo(source.read_measurements(
-                level, selection, self._reconciler.measurements))
+                level, selection, reconciler.measurements))
             for geo, own in rows.items():
                 if (level, geo) not in areas:
-                    areas[level, geo] = self._reconciler.solve(own, evidence.get(geo, ()))
+                    areas[level, geo] = reconciler.solve(own, evidence.get(geo, ()))
 
-        units = {place: area.unit(self._link) for place, area in areas.items()}
+        units = {place: area.unit(link) for place, area in areas.items()}
         number = {place: i for i, place in enumerate(
             place for place, unit in units.items() if isinstance(unit, Unit))}
-        extra = np.zeros((len(number), self._link.cells))
+        extra = np.zeros((len(number), link.cells))
         parents = np.full(len(number), -1)
         for place, unit in units.items():
             around = next((p for p in source.containing(*place) if p in number), None)
@@ -243,21 +266,22 @@ class View:
                 parents[number[place]] = -1 if around is None else number[around]
             elif around is not None:
                 extra[number[around]] += unit
-        groups = as_nested([units[place] for place in number], parents, extra)
-        tied = TiedAreas(groups, self._link, [
+        groups = as_nested(
+            [unit for unit in units.values() if isinstance(unit, Unit)], parents, extra)
+        tied = TiedAreas(groups, link, [
             geo for (_, geo), i in number.items() if parents[i] < 0 and i not in parents],
             self._notes)
         self.assumptions = tuple(one.apply(tied) for one in self.assumptions)
 
     @staticmethod
-    def _warn_size(total_cells):
+    def _warn_size(total_cells: int) -> None:
         if total_cells > MATERIALIZE_WARN_CELLS:
             warnings.warn(
                 f"materializing {total_cells:,} noisy values; consider "
                 "narrowing the geography, selection, or measurement list.",
                 stacklevel=5)
 
-    def _resolve(self, measurement):
+    def _resolve(self, measurement: Measurement) -> pd.DataFrame:
         if self._reconciler is not None:
             self._warn_size(len(self._reconciled) * measurement.cells)
             blocks = [area.measurement(measurement) for area in self._reconciled.values()]
@@ -265,8 +289,8 @@ class View:
                          for area in self._reconciled.values()]
             return self._frame(measurement, list(self._reconciled), variances,
                                [obs for obs, _ in blocks], [roots for _, roots in blocks])
-        rows = self._rows[measurement.name]
-        geos = [row.geo for row in rows]
+        rows: Sequence[MeasurementRow | None] = self._rows[measurement.name]
+        geos = [row.geo for row in self._rows[measurement.name]]
         if not rows:
             # No released query here.  Either the product never had one (the
             # housing-unit total is invariant, so it was never noised) or the
@@ -274,7 +298,7 @@ class View:
             # everywhere but nationally, where it is an invariant instead).
             # Both are the same thing to the solver: resolve from evidence
             # alone, and complain if that leaves a cell free.
-            geos = sorted(self._evidence)
+            geos = sorted(self._evidence or ())
             rows = [None] * len(geos)
             if not geos:
                 warnings.warn(
@@ -297,20 +321,20 @@ class View:
         return self._frame(measurement, geos, [0.0 if r is None else r.variance for r in rows],
                            obs_blocks, root_blocks)
 
-    def _resolve_area(self, measurement, geo, row, keys):
+    def _resolve_area(self, measurement: Measurement, geo: Geo, row: MeasurementRow | None,
+                      keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         owned = self._cells.setdefault(geo, {})
-        held = [owned.get(int(k)) for k in keys]
-        if all(cell is not None for cell in held):
+        held = [owned[int(k)] for k in keys if int(k) in owned]
+        if len(held) == len(keys):
             # every cell of this measurement is already resolved in this view
             return (np.array([c[0] for c in held], dtype="int64"),
                     np.array([c[1] for c in held], dtype=object))
 
         values = None if row is None else row.values
         variance = 0.0 if row is None else row.variance
-        evidence = self._evidence.get(geo, ()) if self.apply_constraints else ()
 
         resolution = solve(
-            measurement, values, variance, evidence,
+            measurement, values, variance, self._evidence_of(geo),
             nonnegative=self.nonnegative, family=self.family,
             strategy=self.strategy)
         obs, roots = build_values(resolution, values, variance, self.family)
@@ -327,7 +351,8 @@ class View:
 
     # ── frame assembly ──────────────────────────────────────────────────────
 
-    def _frame(self, measurement, geos, variances, obs_blocks, root_blocks):
+    def _frame(self, measurement: Measurement, geos: Sequence[Geo], variances: Sequence[float],
+               obs_blocks: Sequence[np.ndarray], root_blocks: Sequence[np.ndarray]) -> pd.DataFrame:
         axes = self.product.universe.axis_names
         n_cells = measurement.cells
         labels = _label_columns(measurement)
@@ -350,7 +375,8 @@ class View:
             frame = self._aggregate(frame, axes, geo_column, n_cells)
         return frame
 
-    def _aggregate(self, frame, axes, geo_column, n_cells):
+    def _aggregate(self, frame: pd.DataFrame, axes: Sequence[str], geo_column: np.ndarray,
+                   n_cells: int) -> pd.DataFrame:
         """Sum finer-level rows up to the requested partition.
 
         This is the meet of two incomparable geographic partitions, computed
@@ -363,25 +389,28 @@ class View:
         branch, say) is left missing rather than picked arbitrarily.
         """
         frame = frame.copy()
-        frame["geoid"] = [self.plan.key(g) for g in geo_column]
+        key = self.plan.key
+        assert key is not None      # `GeoLevel` checked that
+        frame["geoid"] = [key(g) for g in geo_column]
         flags = [c for c in ("aian",) if c in frame.columns]
         group_cols = ["geoid", "measurement", *axes]
 
         out, groups = _summed(frame, group_cols)
-        out["variance"] = [float(frame["variance"].array[rows].sum()) for rows in groups]
+        variances: Any = frame["variance"].array
+        out["variance"] = [float(variances[rows].sum()) for rows in groups]
         for column in flags:
             found = [pd.unique(frame[column].array[rows].dropna()) for rows in groups]
             out[column] = [f[0] if len(f) == 1 else pd.NA for f in found]
         out["geoid"] = out["geoid"].astype("string")
         for column in flags:
-            out[column] = pd.array(out[column], dtype="boolean")
+            out[column] = pd.array(out[column], dtype="boolean")  # type: ignore
         out["geocode"] = pd.array([pd.NA] * len(out), dtype="string")
-        return out[["geoid", "geocode", *flags, "measurement", *axes,
+        return out[["geoid", "geocode", *flags, "measurement", *axes,  # type: ignore
                     "value", "variance"]]
 
     # ── derived values ──────────────────────────────────────────────────────
 
-    def rollup(self, name, **binnings):
+    def rollup(self, name: str, **binnings: str) -> pd.DataFrame:
         """Coarsen a resolved measurement by summing the cells it already holds.
 
         Unlike two separately measured queries, this *is* jointly consistent
@@ -408,16 +437,18 @@ class View:
             relabel = {
                 source.labels[position]: target.labels[target.partition.block_of(group[0])]
                 for position, group in enumerate(source.partition.groups)}
-            coarse[axis.name] = coarse[axis.name].map(relabel)
+            coarse[axis.name] = coarse[axis.name].map(relabel)  # type: ignore
 
         group_cols = [c for c in coarse.columns
                       if c not in ("value", "variance", "measurement")]
         out, groups = _summed(coarse, group_cols)
         out["measurement"] = f"{measurement.name} rolled up"
-        out["variance"] = [float(coarse["variance"].array[rows].sum()) for rows in groups]
-        return out[[*group_cols, "measurement", "value", "variance"]]
+        variances: Any = coarse["variance"].array
+        out["variance"] = [float(variances[rows].sum()) for rows in groups]
+        return out[[*group_cols, "measurement", "value", "variance"]]  # type: ignore
 
-    def aggregate(self, name, assignment, into=None):
+    def aggregate(self, name: str, assignment: Mapping[Any, Any] | pd.Series,
+                  into: str | None = None) -> pd.DataFrame:
         """Sum a measurement over areas put together in any way, such as blocks
         into legislative districts.
 
@@ -435,28 +466,31 @@ class View:
         """
         assignment = pd.Series(assignment)
         if not assignment.index.is_unique:
-            twice = assignment.index[assignment.index.duplicated()][0]
+            twice = assignment.index[assignment.index.duplicated()][0]  # type: ignore
             raise ValueError(f"The assignment has more than one label for {twice!r}")
-        into = into or assignment.name or "area"
+        column: Any = into or assignment.name or "area"
         frame = self.query(name)
-        if into in frame.columns:
-            raise ValueError(f"The result has a column {into!r} already; choose another `into`")
-        if frame["geoid"].isna().any():
+        if column in frame.columns:
+            raise ValueError(f"The result has a column {column!r} already; choose another `into`")
+        geoids: Any = frame["geoid"]
+        if geoids.isna().any():
             raise ValueError(
                 f"Areas at {self.plan.level.name!r} have no standard geoid to assign them by; "
                 "open a view of smaller areas")
-        position = assignment.index.get_indexer(frame["geoid"].astype(object))
+        position = assignment.index.get_indexer(geoids.astype(object))
         if np.any(position < 0):
-            lost = frame["geoid"][position < 0].unique()
+            lost = geoids[position < 0].unique()
             raise ValueError(
                 f"The assignment lacks {len(lost):,} of the view's areas, such as "
                 f"{lost[0]!r}; give them a missing label to leave them out")
-        frame[into] = assignment.array[position]
-        frame = frame[frame[into].notna()].sort_values(into, kind="stable")
-        columns = [into, "measurement", *self.product.universe.axis_names]
+        frame[column] = assignment.array[position]
+        frame = frame[frame[column].notna()].sort_values(  # type: ignore
+            column, kind="stable")
+        columns = [column, "measurement", *self.product.universe.axis_names]
         return _summed(frame, columns)[0]
 
-    def draw(self, name, n=1000, rng=None, units=None, approximate=False):
+    def draw(self, name: str, n: int = 1000, rng: Seed = None,
+             units: Mapping[Any, Any] | pd.Series | None = None, approximate: bool = False) -> Draws:
         """Draw the areas together, to judge many plans by (see `draws.Draws`).
 
         `name` is a measurement of a single number, such as the total.  `units` puts
@@ -476,7 +510,7 @@ class View:
 
     # ── reporting ───────────────────────────────────────────────────────────
 
-    def unused_evidence(self):
+    def unused_evidence(self) -> pd.DataFrame:
         """Everything the view knew but could not impose at full strength.
 
         One row per (measurement, evidence source, kind), with the number of
@@ -500,17 +534,17 @@ class View:
             ["measurement", "kind", "source", "detail"], dropna=False, sort=False)
         out = grouped.agg(areas=("geo", "nunique"), cells=("cells", "sum"))
         out = out.reset_index()
-        return out[["measurement", "kind", "source", "areas", "cells", "detail"]]
+        return out[["measurement", "kind", "source", "areas", "cells", "detail"]]  # type: ignore
 
 
-def _by_geo(rows):
-    found = {}
+def _by_geo(rows: Iterable[MeasurementRow]) -> dict[Geo, dict[str, MeasurementRow]]:
+    found: dict[Geo, dict[str, MeasurementRow]] = {}
     for row in rows:
         found.setdefault(row.geo, {})[row.measurement] = row
     return found
 
 
-def _summed(frame, columns):
+def _summed(frame: pd.DataFrame, columns: list[str]) -> tuple[pd.DataFrame, list[np.ndarray]]:
     """The noisy values of a frame summed over the rows that agree in `columns`.
 
     Returns a frame of those columns and `value`, in order of first appearance,
@@ -520,7 +554,7 @@ def _summed(frame, columns):
     number = frame.groupby(columns, sort=False, dropna=False).ngroup().to_numpy()
     order = np.argsort(number, kind="stable")
     groups = np.split(order, np.flatnonzero(np.diff(number[order])) + 1) if len(order) else []
-    values = frame["value"].array
+    values: Any = frame["value"].array
     obs = np.array([values._obs[rows].sum() for rows in groups], dtype="int64")
     roots = np.empty(len(groups), dtype=object)
     for i, rows in enumerate(groups):
@@ -532,10 +566,10 @@ def _summed(frame, columns):
     return out, groups
 
 
-def _label_columns(measurement):
+def _label_columns(measurement: Measurement) -> list[np.ndarray]:
     """Per-axis label arrays laid out in the measurement's cell order."""
     shape = measurement.shape
-    columns = []
+    columns: list[np.ndarray] = []
     for a, labels in enumerate(measurement.labels):
         reps = math.prod(shape[a + 1:])
         tiles = math.prod(shape[:a])
@@ -557,12 +591,12 @@ class _CellKeys:
     become one array-backed node without changing anything above.
     """
 
-    def __init__(self, universe):
-        self._ids = []
-        self._strides = []
+    def __init__(self, universe: Universe) -> None:
+        self._ids: list[dict[tuple[int, ...], int]] = []
+        self._strides: list[int] = []
         stride = 1
         for axis in universe.axes:
-            table = {}
+            table: dict[tuple[int, ...], int] = {}
             for name in axis.binnings:
                 for group in axis.binning(name).partition.groups:
                     table.setdefault(group, len(table))
@@ -571,7 +605,7 @@ class _CellKeys:
             stride *= max(len(table), 1)
         self._size = stride
 
-    def for_measurement(self, measurement):
+    def for_measurement(self, measurement: Measurement) -> np.ndarray:
         """Cell keys for every position of a measurement, in cell order."""
         shape = measurement.shape
         key = np.zeros(shape, dtype=np.int64)

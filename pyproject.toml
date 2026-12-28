@@ -71,6 +71,8 @@ strict = [
   "src/noisyvalue/graph.py",
   "src/noisyvalue/groups.py",
   "src/noisyvalue/sources.py",
+  "src/noisyvalue/dataset/partition.py",
+  "src/noisyvalue/dataset/evidence.py",
 ]
 # The annotated files.  Add one once it is annotated and passes.
 include = [
@@ -91,6 +93,14 @@ include = [
   "src/noisyvalue/core.py",
   "src/noisyvalue/assume.py",
   "src/noisyvalue/sample.py",
+  "src/noisyvalue/dataset/partition.py",
+  "src/noisyvalue/dataset/catalog.py",
+  "src/noisyvalue/dataset/evidence.py",
+  "src/noisyvalue/dataset/solve.py",
+  "src/noisyvalue/dataset/components.py",
+  "src/noisyvalue/dataset/draws.py",
+  "src/noisyvalue/dataset/reconcile.py",
+  "src/noisyvalue/dataset/view.py",
   "test/typing_api.py",
 ]
 
