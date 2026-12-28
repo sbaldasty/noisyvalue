@@ -305,6 +305,9 @@ def assume_shared_size(values: Iterable[NoisyNumber], expected: Iterable[float],
     the block is of each of `sizes` with the given weights.  Given its size, the counts
     are independent, and the mean of each is its `expected` value times the size.
 
+    With few sizes, and sums that nest, this is solved exactly by trying each.
+    Otherwise, sample with `approximate=True`.
+
     Parameters
     ----------
     values : noisy whole numbers, with the same requirements as in `assume_prior`.
@@ -313,9 +316,6 @@ def assume_shared_size(values: Iterable[NoisyNumber], expected: Iterable[float],
     sizes : a pair of possible sizes, as positive numbers, and their weights.
     counts : a function that takes a mean and returns the distribution of a count with
         that mean, as a pair of consecutive integers and their weights.
-
-    With few sizes, and sums that nest, this is solved exactly by trying each.
-    Otherwise, sample with `approximate=True`.
 
     Examples
     --------

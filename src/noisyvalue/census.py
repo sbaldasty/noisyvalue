@@ -1064,6 +1064,14 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
     Open a view directly (`census.pl94_2020.view(...)`) when several reads
     need to share latent cells.
 
+    Returns a pandas DataFrame with one row per cell: `geoid` (standard
+    census GEOID where derivable, otherwise <NA>), `geocode` (raw spine
+    code, or <NA> when `real_block_groups=True` since a summed row no longer
+    corresponds to one spine geography), `aian` (True/False for AIAN-branch
+    spine geographies, or <NA> when a summed row straddles both branches),
+    `query`, one label column per histogram axis, `value` (`NoisyInt`),
+    and `variance` (the NMF measurement variance).
+
     Parameters
     ----------
     geography : one of "us", "state", "county", "tract", "block group",
@@ -1092,14 +1100,6 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
         block groups instead of the DAS spine's "optimized" ones -- far more
         expensive than any direct level, since it reads every block in the
         requested area.
-
-    Returns a pandas DataFrame with one row per cell: `geoid` (standard
-    census GEOID where derivable, otherwise <NA>), `geocode` (raw spine
-    code, or <NA> when `real_block_groups=True` since a summed row no longer
-    corresponds to one spine geography), `aian` (True/False for AIAN-branch
-    spine geographies, or <NA> when a summed row straddles both branches),
-    `query`, one label column per histogram axis, `value` (`NoisyInt`),
-    and `variance` (the NMF measurement variance).
     """
     product = pl94_2020 if _normalize_table(table) == "person" else pl94_2020_units
     geography = str(geography).strip().lower()
@@ -1140,6 +1140,10 @@ def get_dhc(geography, queries, state=None, county=None, *, root=None,
     cells -- for example `sex*hispanic` and `sex*age_38_groups` against the
     same area, which share the invariants `pl94_con` pins.
 
+    Returns a pandas DataFrame shaped like `get_pl94`'s: `geoid`, `geocode`,
+    `aian`, `query`, one label column per histogram axis (`relgq`, `sex`,
+    `age`, `hispanic`, `cenrace`), `value` (`NoisyInt`), and `variance`.
+
     Parameters
     ----------
     geography : "us", "state", or "county".  County requires `state`.
@@ -1160,10 +1164,6 @@ def get_dhc(geography, queries, state=None, county=None, *, root=None,
         rules, and the per-facility-type GQ bounds.  Cells the PL94 table
         pins are returned as point masses, and cells it ties together in
         pairs are built jointly, so they always sum to the invariant.
-
-    Returns a pandas DataFrame shaped like `get_pl94`'s: `geoid`, `geocode`,
-    `aian`, `query`, one label column per histogram axis (`relgq`, `sex`,
-    `age`, `hispanic`, `cenrace`), `value` (`NoisyInt`), and `variance`.
     """
     selection = {}
     if state is not None:
