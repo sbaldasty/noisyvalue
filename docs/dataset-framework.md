@@ -353,19 +353,29 @@ keep.
   geoid. The sums are of the view's own unknowns, so several plans can be sampled
   together. `example/data_access/la_senate_districts.ipynb` does this for a state.
   Splitting one area between two is not supported.
-- **Combining levels.** `view(..., reconcile="all", combine_levels=...)` adds the
+- **What a view is made of.** A view takes two lists of components (`components.py`).
+  `evidence` is about using more of the release: `Reconcile`, `CombineLevels`. Those are facts, if
+  the release is as documented, and leaving one out only costs precision. `assume` is about what
+  is believed besides: `AtLeastZero` (with flat priors; the default without `Reconcile`),
+  `SimilarAreas`. Those can be wrong. `view.assumptions` lists them all, with what was
+  learned. Each component says which others it `needs` or `excludes`. A new assumption
+  about areas is a subclass of `Assumption` whose `apply` adds factors to the `TiedAreas` it is
+  given; the view does not change for it. Whether the result can be solved is up to the solvers, as ever.
+  `apply_constraints`, `family` and `strategy` are still plain arguments: exact facts are on unless
+  turned off to compare, and the others are details of the noise and of how totals are handled.
+- **Combining levels.** `evidence=[Reconcile(), CombineLevels(...)]` adds the
   measurements of all larger areas within the selection, each used once (`nested.py`; a
   `Source` says what contains what with `containing`, and which levels are read
-  completely with `whole_levels`). `True` ties areas by their totals. The name of a
-  reconciled measurement ties them by each of its numbers, so that sums of those over many
+  completely with `whole_levels`). Areas are tied by their totals. With `by`, the name
+  of a reconciled measurement, they are tied by each of its numbers, so that sums of those over many
   areas are precise too. In St. Bernard Parish, `"votingage * hispanic * cenrace"` takes the
   standard deviation of the voting-age population, summed from blocks, from 664 to 19. Each view
   is still independent of others: do not tie a view of blocks to one of block groups
   with `assume_sums`, since they contain the same measurements.
-- **Priors of areas.** `view(..., combine_levels=..., area_prior="learned")` assumes that the
+- **Priors of areas.** `assume=[SimilarAreas()]`, with `CombineLevels`, assumes that the
   numbers which tie levels are counts, each around its average in the area around times the
   size of its own area, and learns from everything the view reads how much sizes and counts
-  vary (`learning.py`). It is never applied unless asked for. `view.area_prior` can be given to
+  vary (`learning.py`). It is never applied unless asked for. `assume=view.assumptions` gives the result to
   another view, for example to learn from a few counties. See `block-cells-design.md`.
 - **Many plans.** `view.draw(name, n=..., units=...)` draws the areas as one array
   (`draws.Draws`), and `max_deviation(plans)` judges each plan by the same draws. That is
@@ -383,7 +393,7 @@ keep.
 
 Every cell of every measurement, for PL94 person (36,442 cells across
 Vermont's counties), PL94 units, and DHC person (252,083 cells for one
-county), under `nonnegative` and `apply_constraints` both on and off: the
+county), under `AtLeastZero` (then `nonnegative`) and `apply_constraints` both on and off: the
 observation, the expression shape, and the exact posterior pmf all agree.
 One cell of 288,525 differs, by a total-variation distance of 2e-56, from an
 inert bound sitting exactly on the sampler's grid boundary.
@@ -401,11 +411,11 @@ Two deliberate behavioural differences:
 
 - **The vectorized node type.** Reconciled measurements are stored as arrays
   (`blocks.py`), with a `Node` only for the cells that are asked for. Without
-  `reconcile` there is still one `Node` per cell, so the memory ceiling in "Open
+  `Reconcile` there is still one `Node` per cell, so the memory ceiling in "Open
   problems" stands there. `_CellKeys` computes keys for a
   whole measurement as an array specifically so a block of cells can become
   one array-backed node later without touching `View`.
-- **Reconciliation with limits.** `view(..., reconcile="all")`, or a list of
+- **Reconciliation with limits.** `Reconcile()`, or with the names of some
   measurements, takes overlapping measurements together: the cells of the finest
   are the unknowns, and every number of the others is a noisy measurement of a sum
   of them (`reconcile.py`). Without it, each cell is resolved from the exact

@@ -19,7 +19,9 @@ import pytest
 from noisyvalue import assume_flat, census
 from noisyvalue.core import NoisyInt
 from noisyvalue.sample import sample_noisy_values
-from noisyvalue.dataset import BoundOnly, GeographyUnavailable
+from noisyvalue.blocks import SharedSize
+from noisyvalue.dataset import Assumption, BoundOnly, CombineLevels, GeographyUnavailable
+from noisyvalue.dataset import Reconcile, SimilarAreas
 from conftest import random_nodes
 from noisyvalue.laws import DiscreteGaussian
 
@@ -204,7 +206,7 @@ def test_hhgq_lower_bounds_apply_only_to_whole_category_totals(pl94_root):
 
 def test_hhgq_lower_bounds_do_not_reach_a_sliced_category(pl94_root):
     # nonnegativity off, so the only floor that could appear is the constraint's
-    view = _view(census.pl94_2020, pl94_root, nonnegative=False)
+    view = _view(census.pl94_2020, pl94_root, assume=[])
 
     whole = view.query("hhgq")
     node = _only_noise(whole[whole["hhgq"] == "correctional"]["value"].array[0])
@@ -219,7 +221,7 @@ def test_hhgq_lower_bounds_do_not_reach_a_sliced_category(pl94_root):
 
 
 def test_nonnegativity_can_be_declined(pl94_root):
-    df = _view(census.pl94_2020, pl94_root, nonnegative=False,
+    df = _view(census.pl94_2020, pl94_root, assume=[],
                apply_constraints=False).query("hhgq")
     military = df[df["hhgq"] == "military"]["value"].array[0]
     assert sample_noisy_values(military, n=2000, rng=3)[0].draws.min() < 0
@@ -409,7 +411,7 @@ def spine_root(tmp_path):
 
 @pytest.mark.filterwarnings("error")
 @pytest.mark.parametrize("options", [
-    {}, {"nonnegative": False, "apply_constraints": False}, {"reconcile": ["total"]}])
+    {}, {"assume": [], "apply_constraints": False}, {"evidence": [Reconcile("total")]}])
 def test_only_children_are_measured_as_their_parent(spine_root, options):
     root, blocks, group, tract = spine_root
     view = _view(census.pl94_2020, root, "block", **options)
@@ -425,7 +427,7 @@ def test_only_children_are_measured_as_their_parent(spine_root, options):
 
 def test_levels_combined_use_each_measurement_once(spine_root):
     root, blocks, _, _ = spine_root
-    view = _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels=True)
+    view = _view(census.pl94_2020, root, "block", evidence=[Reconcile("total"), CombineLevels()])
     values = view.query("total").set_index("geocode")["value"]
     names = ["A01x", "A01y", "A02x", "B01x"]
     # A01x, A01y, A01, A02, A, B, the county and the state, all with variance 100
@@ -454,8 +456,8 @@ def _add_voting_age(root):
 def test_levels_combined_by_each_number_of_a_measurement(spine_root):
     root, blocks, _, _ = spine_root
     _add_voting_age(root)
-    view = _view(census.pl94_2020, root, "block", reconcile=["votingage", "total"],
-                 combine_levels="votingage")
+    view = _view(census.pl94_2020, root, "block", evidence=[
+        Reconcile("votingage", "total"), CombineLevels(by="votingage")])
     values = view.query("votingage").set_index("geocode")["value"]
     nodes = [v for name in ("A01x", "A01y", "A02x", "B01x") for v in values[blocks[name]]]
     # As above, for both ages, and each area's total too
@@ -476,36 +478,62 @@ def test_levels_combined_by_each_number_of_a_measurement(spine_root):
 def test_a_view_can_learn_a_prior_of_its_areas(spine_root):
     root, blocks, _, _ = spine_root
     _add_voting_age(root)
-    options = dict(reconcile=["votingage", "total"], combine_levels="votingage")
-    plain = _view(census.pl94_2020, root, "block", **options)
-    view = _view(census.pl94_2020, root, "block", area_prior="learned", **options)
+    evidence = [Reconcile("votingage", "total"), CombineLevels(by="votingage")]
+    plain = _view(census.pl94_2020, root, "block", evidence=evidence)
+    assert plain.assumptions == ()
+    view = _view(census.pl94_2020, root, "block", evidence=evidence, assume=[SimilarAreas()])
     small = [v.query("total").set_index("geocode")["value"][blocks["A01x"]] for v in (plain, view)]
     before, after = (b.draws for v in small for b in sample_noisy_values(
         v, n=20_000, rng=0, approximate=True))
     assert after.std() < before.std()
-    assert view.area_prior.weights.sum() == pytest.approx(1)
-    again = _view(census.pl94_2020, root, "block", area_prior=view.area_prior, **options)
+    [learned] = view.assumptions
+    assert learned.prior.weights.sum() == pytest.approx(1)
+    again = _view(census.pl94_2020, root, "block", evidence=evidence, assume=view.assumptions)
     value = again.query("total").set_index("geocode")["value"][blocks["A01x"]]
     draws = sample_noisy_values(value, n=20_000, rng=0, approximate=True)[0].draws
     assert draws.mean() == pytest.approx(after.mean(), abs=0.5)
+    assert again.assumptions[0].prior is learned.prior
 
-    with pytest.raises(ValueError, match="needs `combine_levels`"):
-        _view(census.pl94_2020, root, "block", reconcile="all", area_prior="learned")
-    with pytest.raises(ValueError, match='is "learned"'):
-        _view(census.pl94_2020, root, "block", area_prior="flat", **options)
+
+def test_other_assumptions_about_areas_can_be_made(spine_root):
+    root, blocks, _, _ = spine_root
+    _add_voting_age(root)
+
+    class FewPeople(Assumption):
+        """The more people of one age, the less probable, by a third for each 2."""
+        needs = {CombineLevels: "it is about numbers that tie levels"}
+
+        def apply(self, areas):
+            table = np.exp(-np.arange(300) / 5)
+            shared = SharedSize([1], 0, (table / table.sum())[None, :, None])
+            for group in areas.groups:
+                for unit in group.smallest:
+                    kinds = np.full(unit.group.layout.size, -1)
+                    kinds[list(unit.positions)] = 0
+                    unit.group.give_prior(shared, kinds)
+            return self
+
+    evidence = [Reconcile("votingage", "total"), CombineLevels(by="votingage")]
+    without, few = (np.mean([b.draws for b in sample_noisy_values(
+        *_view(census.pl94_2020, root, "block", evidence=evidence, assume=assume)
+        .query("votingage")["value"], n=2000, rng=0, approximate=True)])
+        for assume in ([], [FewPeople()]))
+    assert 0 < few < without - 0.2     # not by much, as larger areas are measured well
 
 
 def test_levels_are_combined_by_a_reconciled_measurement_of_everyone(spine_root):
     root, _, _, _ = spine_root
     with pytest.raises(ValueError, match="Possible are: 'total'"):
-        _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels="votingage")
-    with pytest.raises(ValueError, match="Possible are: none"):
-        _view(census.pl94_2020, root, "block", combine_levels="total")
+        _view(census.pl94_2020, root, "block", evidence=[
+            Reconcile("total"), CombineLevels(by="votingage")])
+    with pytest.raises(ValueError, match="total of each area"):
+        _view(census.pl94_2020, root, "block", evidence=[
+            Reconcile("votingage"), CombineLevels()])
 
 
 def test_blocks_add_up_to_any_areas(spine_root):
     root, blocks, _, _ = spine_root
-    view = _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels=True)
+    view = _view(census.pl94_2020, root, "block", evidence=[Reconcile("total"), CombineLevels()])
     frame = view.query("total").set_index("geocode")
     geoid = {name: frame["geoid"][code] for name, code in blocks.items()}
     plan = pd.Series({geoid["A01y"]: "2", geoid["B01x"]: "1", geoid["A01x"]: "1",
@@ -549,11 +577,9 @@ def test_aggregating_keeps_the_cells_apart(pl94_root):
 
 def test_combining_levels_needs_all_blocks_and_the_total(spine_root):
     root, blocks, _, _ = spine_root
-    with pytest.raises(ValueError, match="total of each area"):
-        _view(census.pl94_2020, root, "block", combine_levels=True)
     path = f"{root}/US_Person_PL_PROD/Block.parquet/DPQuery/State=50/p.parquet"
     pl.read_parquet(path).filter(pl.col("geocode") != blocks["A01y"]).write_parquet(path)
-    view = _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels=True)
+    view = _view(census.pl94_2020, root, "block", evidence=[Reconcile("total"), CombineLevels()])
     with pytest.warns(UserWarning, match="left out"), pytest.raises(
             ValueError, match="cannot be combined"):
         view.query("total")

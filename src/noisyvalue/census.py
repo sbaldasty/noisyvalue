@@ -1042,8 +1042,7 @@ def read(product, geography, queries, **kwargs):
     independent.  Open a view when that matters, which is most of the time.
     """
     options = {k: kwargs.pop(k) for k in
-               ("nonnegative", "apply_constraints", "family", "strategy", "reconcile",
-                "combine_levels", "area_prior")
+               ("evidence", "assume", "apply_constraints", "family", "strategy")
                if k in kwargs}
     view = product.view(geography, **options, **kwargs)
     return view.query(queries) if isinstance(queries, str) else view.queries(queries)
@@ -1057,8 +1056,7 @@ def _normalize_table(table):
 
 
 def get_pl94(geography, queries, state=None, county=None, *, table="person", root=None,
-             nonnegative=None, apply_constraints=True, real_block_groups=False,
-             reconcile=None, combine_levels=False, area_prior=None):
+             evidence=(), assume=None, apply_constraints=True, real_block_groups=False):
     """Read PL94 NMF measurements through a throwaway view, tidily.
 
     A thin wrapper over `pl94_2020.view(...)` / `pl94_2020_units.view(...)`:
@@ -1081,24 +1079,14 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
     table : "person" or "unit".
     root : directory containing the `*_PL_PROD` parquet datasets; defaults to
         `DEFAULT_PL94_ROOT`.
-    nonnegative : truncate every posterior at zero (true counts cannot be
-        negative).  The default is True, but False with `reconcile`.
+    evidence : list of ways to use more of the release: `Reconcile(...)`, which takes
+        several measurements together, and `CombineLevels(...)`, which adds those of
+        larger areas.  See `dataset.components`.  Sample the values with
+        `approximate=True`.
+    assume : list of what to assume besides.  The default is `[AtLeastZero()]`, or nothing
+        with `Reconcile`.  `SimilarAreas()` learns how blocks vary.
     apply_constraints : condition posteriors on the NMF constraint rows
         (exact totals, structural zeros, hhgq bounds).
-    reconcile : "all", or a list of measurements that includes `queries`.  All of
-        them then inform each other, which tightens especially the coarse
-        ones, and they add up in every draw.  Sample the values with
-        `approximate=True`.  Of the constraint rows, only exact totals and
-        limits of 0 are used.
-    combine_levels : with `reconcile`, also use the measurements of all larger
-        areas within the selection, as areas add up to the one around them.
-        True ties them by their totals.  The name of a reconciled measurement,
-        such as "hispanic * cenrace", ties them by each of its numbers, which
-        makes sums over areas precise for those too, but takes longer.
-    area_prior : with `combine_levels`, "learned" assumes that the numbers which tie
-        levels are counts that vary around their average in the area around, as much
-        as they do in everything that is read.  Small areas become far more precise.
-        It takes several minutes for a county.
     real_block_groups : only valid with `geography="block group"`.  Reads at
         the block level and sums block measurements up to real tabulation
         block groups instead of the DAS spine's "optimized" ones -- far more
@@ -1135,14 +1123,13 @@ def get_pl94(geography, queries, state=None, county=None, *, table="person", roo
         selection["county"] = county
     if root is not None:
         selection["root"] = root
-    view = product.view(geography, nonnegative=nonnegative,
-                        apply_constraints=apply_constraints, reconcile=reconcile,
-                        combine_levels=combine_levels, area_prior=area_prior, **selection)
+    view = product.view(geography, evidence=evidence, assume=assume,
+                        apply_constraints=apply_constraints, **selection)
     return view.queries(queries).rename(columns={"measurement": "query"})
 
 
 def get_dhc(geography, queries, state=None, county=None, *, root=None,
-            nonnegative=True, apply_constraints=True):
+            assume=None, apply_constraints=True):
     """Read DHC person NMF measurements through a throwaway view, tidily.
 
     This is the product that resolves sex and single-year age; PL94 has
@@ -1166,8 +1153,8 @@ def get_dhc(geography, queries, state=None, county=None, *, root=None,
         prunes the files that are read.
     root : directory holding the `*_DHCP_PROD` parquet datasets, as laid down
         by `fetch_dhc`; defaults to `DEFAULT_DHC_ROOT`.
-    nonnegative : truncate every posterior at zero (true counts cannot be
-        negative).
+    assume : list of what to assume besides the data (`dataset.components`).  The
+        default is `[AtLeastZero()]`; with `[]`, posteriors may be below 0.
     apply_constraints : condition posteriors on the NMF constraint rows --
         the exact PL94 table for the geography (`pl94_con`), the relgq age
         rules, and the per-facility-type GQ bounds.  Cells the PL94 table
@@ -1185,7 +1172,7 @@ def get_dhc(geography, queries, state=None, county=None, *, root=None,
         selection["county"] = county
     if root is not None:
         selection["root"] = root
-    view = dhc_2020.view(geography, nonnegative=nonnegative,
+    view = dhc_2020.view(geography, assume=assume,
                          apply_constraints=apply_constraints, **selection)
     return view.queries(queries).rename(columns={"measurement": "query"})
 
@@ -1231,7 +1218,7 @@ def dhc_queries():
 # back to "detailed": reconstructing them means summing ~5,000 detailed
 # cells marginalized over relgq/hispanic/cenrace, and empirically that sum's
 # posterior comes out nowhere near its own observed value (off by
-# thousands, in either direction depending on `nonnegative`) -- most of
+# thousands, in either direction depending on `AtLeastZero`) -- most of
 # those cells fall in PL94 constraint blocks of many nearly empty cells, where
 # the block total is kept only as an upper bound (see `dataset.ExactTotal`) and
 # each cell is otherwise modeled independently, so summing thousands of them doesn't average out the way a

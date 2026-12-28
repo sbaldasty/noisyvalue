@@ -86,6 +86,13 @@ class Nested(Group):
         return number, group.position(name) if isinstance(group, Block) else 0
 
     @property
+    def smallest(self):
+        """Units with no units inside that are not completely known: those to give priors."""
+        inner = set(self.tree.inner.tolist())
+        return [unit for i, unit in enumerate(self.units)
+                if i not in inner and any(p != KNOWN for p in unit.positions)]
+
+    @property
     def members(self):
         return sum(unit.group.members for unit in self.units)
 

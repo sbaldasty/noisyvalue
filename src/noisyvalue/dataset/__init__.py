@@ -19,6 +19,8 @@ The layers, and where each lives:
   dataset-agnostic vocabulary: structural zeros, exact totals of a coarsening,
   bounded totals of a coarsening.
 - `solve` -- the noise family, the block ladder, and the node constructions.
+- `components` -- what a view is made of: which measurements it uses (`Reconcile`,
+  `CombineLevels`) and what it assumes (`AtLeastZero`, `SimilarAreas`).
 - `view` -- a set of areas whose latent cells are resolved once and shared, so
   two reads of one unknown stop disagreeing.
 - `draws` -- draws of many areas as an array, for judging many plans at once.
@@ -32,6 +34,8 @@ incomparable with the spine, and the name of its noise family.  See
 
 from .catalog import Axis, Binning, GeoLevel, GeographyUnavailable
 from .catalog import Measurement, MeasurementRow, Product, Source, Universe
+from .components import Assumption, AtLeastZero, CombineLevels, Reconcile
+from .components import SimilarAreas, TiedAreas
 from .draws import Draws
 from .evidence import BoundedHistogram, Evidence, ExactHistogram, Region
 from .evidence import ZeroRegion, marginal_coarsening
@@ -54,4 +58,5 @@ __all__ = [x.__name__ for x in [
     NoiseFamily, DiscreteGaussianFamily, DiscreteLaplaceFamily,
     BlockStrategy, BoundOnly, ExactTotal, solve, exact_count,
     # views
-    View, Draws]]
+    View, Draws, Reconcile, CombineLevels,
+    Assumption, AtLeastZero, SimilarAreas, TiedAreas]]

@@ -3,6 +3,7 @@ import pytest
 
 from noisyvalue import explain, sample_noisy_values
 from noisyvalue.core import NoisyInt
+from noisyvalue.dataset import AtLeastZero, Reconcile
 from noisyvalue.dataset import (
     Axis, BoundedHistogram, DiscreteGaussianFamily, ExactHistogram, Measurement, MeasurementRow,
     Region, Universe, ZeroRegion, marginal_coarsening)
@@ -167,7 +168,7 @@ def test_what_is_known_exactly_links_as_plain_numbers():
 def test_a_view_can_reconcile_its_measurements(pl94_root):
     from noisyvalue import census
     names = ["total", "hhgq", "detailed"]
-    view = census.pl94_2020.view("county", state="VT", county=1, root=pl94_root, reconcile=names)
+    view = census.pl94_2020.view("county", state="VT", county=1, root=pl94_root, evidence=[Reconcile(*names)])
     total, hhgq = (view.query(n)["value"].array for n in names[:2])
     assert [int(v) for v in hhgq][:2] == [4000, 3]
     draws = _draws([total[0], *hhgq], n=50)
@@ -175,7 +176,7 @@ def test_a_view_can_reconcile_its_measurements(pl94_root):
     assert "limits not imposed" in set(view.unused_evidence()["kind"])
     with pytest.raises(ValueError, match="reconciles .* only"):
         view.query("hispanic")
-    frame = census.get_pl94("county", "total", "VT", 1, root=pl94_root, reconcile=names)
+    frame = census.get_pl94("county", "total", "VT", 1, root=pl94_root, evidence=[Reconcile(*names)])
     assert len(frame) == 1
     assert census.pl94_2020.view("county", state="VT", county=3, root=pl94_root).query(
         "hhgq").empty
@@ -183,5 +184,6 @@ def test_a_view_can_reconcile_its_measurements(pl94_root):
 
 def test_reconciling_and_limits_exclude_each_other(pl94_root):
     from noisyvalue import census
-    with pytest.raises(ValueError, match="cannot be held to be nonnegative"):
-        census.pl94_2020.view("county", state="VT", reconcile="all", nonnegative=True)
+    with pytest.raises(ValueError, match="cannot go with Reconcile"):
+        census.pl94_2020.view("county", state="VT", evidence=[Reconcile()],
+                              assume=[AtLeastZero()])

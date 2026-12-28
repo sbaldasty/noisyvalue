@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from noisyvalue import census, sample_noisy_values
-from noisyvalue.dataset import Draws, draws as module
+from noisyvalue.dataset import CombineLevels, Draws, Reconcile, draws as module
 from test_census import _view, spine_root  # noqa: F401 -- a fixture
 
 AREAS = [f"p{i}" for i in range(12)]
@@ -70,7 +70,7 @@ def test_plans_must_cover_the_areas_once():
 
 def test_a_view_draws_units_jointly(spine_root):  # noqa: F811
     root, blocks, _, _ = spine_root
-    view = _view(census.pl94_2020, root, "block", reconcile=["total"], combine_levels=True)
+    view = _view(census.pl94_2020, root, "block", evidence=[Reconcile("total"), CombineLevels()])
     frame = view.query("total").set_index("geocode")
     geoid = {name: frame["geoid"][code] for name, code in blocks.items()}
     units = {geoid["A01x"]: "u", geoid["A01y"]: "u", geoid["A02x"]: "v", geoid["B01x"]: "w"}

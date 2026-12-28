@@ -173,12 +173,8 @@ def learn_area_prior(groups, prior=None):
     """
     from .solvers import fit_areas      # which needs this module's results
 
-    areas = []      # for each group, its smallest areas that can have a prior
-    for group in groups:
-        inner = set(group.tree.inner.tolist())
-        areas.append([(i, unit) for i, unit in enumerate(group.units)
-                      if i not in inner and any(p != KNOWN for p in unit.positions)])
-    blocks = [unit.group for some in areas for _, unit in some]
+    units = [unit for group in groups for unit in group.smallest]
+    blocks = [unit.group for unit in units]
     if not blocks:
         raise ValueError("There are no areas within others to learn a prior from")
     if not all(isinstance(block, Block) for block in blocks):
@@ -189,18 +185,28 @@ def learn_area_prior(groups, prior=None):
 
     learn = prior is None
     if learn:
-        high = 20 + max(float(np.max((block.layout.centers(block.obs) + 8 * np.sqrt(
-            block.layout.variance))[[p for p in unit.positions if p != KNOWN]]))
-            for some in areas for _, unit in some for block in [unit.group])
+        high = 20 + _highest(units, 8)
         if high > MAX_COUNT:
             raise NotImplementedError(
                 f"counts of up to {high:,.0f} are too large to learn a prior for (at most "
                 f"{MAX_COUNT:,})")
         prior = AreaPrior.guess(high)
+    elif _highest(units, 3) >= prior.edges[-1]:
+        # It says that larger counts are impossible
+        raise ValueError(
+            f"This prior is for counts below {prior.edges[-1]:,}, but some here may be as large "
+            f"as {_highest(units, 3):,.0f}. Learn one from areas that have such counts too")
     learner = Learner(prior, learn)
-    for block, unit in zip(blocks, (unit for some in areas for _, unit in some)):
+    for block, unit in zip(blocks, units):
         kinds = np.full(block.layout.size, -1)
         kinds[[p for p in unit.positions if p != KNOWN]] = 0    # found below
         block.give_prior(learner.shared, kinds)
     fit_areas(groups, learner)
     return prior
+
+
+def _highest(units, deviations):
+    """How large a count with a prior may be, by its own measurements."""
+    return max(float(np.max((block.layout.centers(block.obs) + deviations * np.sqrt(
+        block.layout.variance))[[p for p in unit.positions if p != KNOWN]]))
+        for unit in units for block in [unit.group])

@@ -5,7 +5,7 @@ Status: steps 1 to 5 below are in the library. The rest is a proposal, and
 
 ## Why
 
-Today `combine_levels=True` ties a block and its block group only through their total
+`CombineLevels()` ties a block and its block group only through their total
 populations. It also leaves out that counts are at least 0. The factor for that exists
 (`Range`), and views that do not reconcile use it, but the solver for overlapping sums
 cannot handle it. A block has 252 cells of age, Hispanic origin and race, of
@@ -55,11 +55,11 @@ has to be a factor, solved together with the rest.
 - **`NestedPropagationSolver`** (done), approximate: the same for `Nested` groups, in `propagation.py`.
   The prior is stored once for all blocks (`SharedSize` in `blocks.py`), and each block only has the kind of
   each cell.
-- **`view(..., combine_levels=name)`** (done): the measurement whose numbers add up across levels,
-  for example `"votingage * hispanic * cenrace"`. `True` still means the total.
-- **`view(..., area_prior="learned")`** (done): factors 3 and 4, for the numbers that tie levels, learned
-  from everything the view reads (`learning.py`). `view.area_prior` then has the result, an
-  `AreaPrior`, which can be given to another view instead of `"learned"`.
+- **`CombineLevels(by=name)`** (done), in a view's `evidence`: the measurement whose numbers add up across levels,
+  for example `"votingage * hispanic * cenrace"`. Without `by`, the total.
+- **`SimilarAreas()`** (done), in a view's `assume`: factors 3 and 4, for the numbers that tie levels, learned
+  from everything the view reads (`learning.py`). `view.assumptions` then has the result, an
+  `AreaPrior`, and can be given to another view.
 
 ## What is fixed, and what is a choice
 
@@ -104,7 +104,7 @@ Expectation propagation, in rounds:
 ## Evidence so far
 
 Noise simulated on published counts, after 24 rounds or more (Madison 1: 36). RMS errors in
-people, "today" being `combine_levels=True` on the same noise. Parts of districts are straight
+people, "today" being `CombineLevels()` on the same noise. Parts of districts are straight
 cuts through the parish along precinct lines.
 
 | Parish | Draw | Precinct, today | Precinct, proposed | Part, today | Part, proposed | Part, error / stated |
@@ -141,7 +141,7 @@ The truth in all of these is the published counts, which were themselves cleaned
    they were, but the parish's non-Hispanic Black population, summed from blocks, is known to a
    standard deviation of 6 instead of 130, and its voting-age population to 19 instead of 664. All of Louisiana takes about 2.5
    minutes and 16 GB for 1,000 draws of block totals.
-2. Done: `combine_levels` takes the name of a measurement.
+2. Done: `CombineLevels` takes the name of a measurement.
 3. Done: `Conditional`, and both solvers for ordinary groups. The exact one equals enumeration. The
    approximate one was checked against it on about 700 random cases (`factors.md`). It treats the cells
    of a block as related in what the measurements say, given each size; the prototype did not, which made single cells
@@ -174,7 +174,18 @@ The truth in all of these is the published counts, which were themselves cleaned
    | Livingston | 3 | 7.0 / 6.1 | 21 / 17 | 44 / 33 | 1.33 | 3.3 |
 
    (Madison with a stricter stopping rule.) These are the prototype's errors, more or less, including the
-   overconfidence of Livingston 3. Learning from more than one parish has not been tried. It takes 20 to 25
+   overconfidence of Livingston 3. With other simulated noise (draw 1) Livingston has 0.95, so much of that was the draw. It takes 20 to 25
    rounds, 3 to 7 minutes for each parish, so learning from a whole state at once would take many hours. Learning
    from some parishes and giving the result to the rest should be enough.
+   Priors learned from other parishes work about as well. Two were learned, from Acadia and Lafourche, and from
+   Ascension, Morehouse, St. Charles and West Baton Rouge. In six simulations of four parishes not
+   among those, both gave errors of blocks, precincts and district pieces within about 15% of those of the parish's own
+   prior, and 93 to 96% of blocks were in their 95% intervals. Livingston 3 is still at 1.25. A parish then takes one to four
+   minutes.
+
+   **Open: totals of parishes come out too high.** With such a prior they were 4 to 8 people too high or low, 1.6 to
+   3.7 standard deviations, in all twelve runs. In the three looked at closely, measurements alone were off by
+   at most 1.4, and the prior added 5 to 6. With a parish's own prior it is less (1.1 to 2.1 in three runs).
+   Learned distributions for expected counts below about 0.1 have a mean of up to four times what is
+   expected. Forcing the mean to be right takes away about 40% of the shift; the rest is unexplained.
 6. The Louisiana notebook again.

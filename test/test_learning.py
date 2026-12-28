@@ -151,3 +151,10 @@ def test_refusals():
               for _ in range(3)]
     with pytest.raises(NotImplementedError, match="at least two measurements"):
         learn_area_prior([Nested(single, [-1, 0, 0])])
+
+
+def test_a_prior_is_not_used_for_larger_counts_than_it_covers():
+    group, _ = _areas()
+    with pytest.raises(ValueError, match="counts below 30"):
+        learn_area_prior([group], AreaPrior([1 / 11] * 11, [0, 1, 30], np.full((12, 2), 0.5)))
+    assert not group.dependent

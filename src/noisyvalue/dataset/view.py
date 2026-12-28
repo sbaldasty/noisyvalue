@@ -18,31 +18,19 @@ histogram, but each cell is resolved from the declared exact evidence plus one
 chosen measurement -- the first that names it -- and everything that implies
 was discarded is reported by `unused_evidence()` rather than dropped quietly.
 
-With `reconcile`, a list of measurement names or "all", those measurements are
-taken together (`reconcile.py`): each informs the others, and they add up in
-every draw.  Such values can only be sampled with `approximate=True` if their
-sums overlap, and they have no limits, not even at 0.
+To use more of the release, or assume more, give a view `evidence` and `assume`, two
+lists of components (`components.py`):
+
+    view = product.view("block", evidence=[Reconcile(), CombineLevels()], assume=[])
+
+`Reconcile` takes overlapping measurements together, and `CombineLevels` adds those of
+every larger area.  `view.assumptions` lists all that is assumed, with what was learned.
 
 A release may leave out an area that is the only one within a larger area, as the
 two are the same.  Its measurements are then those of the larger area, which the
 view finds by itself.  `stand_ins` tells which.  Those numbers are the *same*
 measurement as in a view of the larger areas, so do not combine the two as if they
 were separate ones.
-
-`combine_levels` adds the measurements of every larger area within the selection:
-the blocks of a tract add up to it, and so on.  Larger areas are measured about as
-precisely as single blocks or more so, which makes sums of many blocks far more
-precise.  `combine_levels=True` ties areas together by their totals only, and other
-numbers just gain from knowing the total better.  The name of a measurement, such as
-"hispanic * cenrace", ties areas by each of its numbers, which makes sums of any of
-them precise.  It must be one of the reconciled measurements.  The more numbers it has,
-the longer this takes: work grows with their cube, and memory with their square.
-
-`area_prior` adds what the smallest areas have in common: that the numbers which tie levels are
-counts, and are probably about as large as elsewhere in the area around, more or less.
-How much more or less is "learned" from everything that the view reads, or given, as the
-`area_prior` of another view.  It makes small areas far more precise, but it is an
-assumption, and it takes long: each area is solved for again and again.
 """
 
 import math
@@ -53,11 +41,11 @@ import numpy as np
 import pandas as pd
 
 from ..graph import operate
-from ..learning import AreaPrior, learn_area_prior
 from ..nested import Unit, as_nested
 from ..pandas import NoisyIntArray
 from ..sample import sample_noisy_values
 from .catalog import MeasurementRow
+from .components import AtLeastZero, CombineLevels, Reconcile, TiedAreas, compose, find
 from .draws import Draws
 from .reconcile import Reconciler
 from .solve import DiscreteGaussianFamily, build_values, solve
@@ -66,43 +54,26 @@ MATERIALIZE_WARN_CELLS = 2_000_000
 
 
 class View:
-    def __init__(self, product, geography, *, nonnegative=None,
-                 apply_constraints=True, family=None, strategy=None,
-                 reconcile=None, combine_levels=False, area_prior=None,
-                 **selection):
+    def __init__(self, product, geography, *, evidence=(), assume=None,
+                 apply_constraints=True, family=None, strategy=None, **selection):
         self.product = product
         self.plan = product.plan(geography)
         self.selection = dict(selection)
-        if reconcile is not None and nonnegative:
-            raise ValueError(
-                "Reconciled measurements cannot be held to be nonnegative; "
-                "leave out `nonnegative` or `reconcile`")
-        self.nonnegative = reconcile is None if nonnegative is None else nonnegative
+        self.evidence, self.assumptions = compose(evidence, assume)
+        self.nonnegative = find(self.assumptions, AtLeastZero) is not None
         self.apply_constraints = apply_constraints
         self.family = family or DiscreteGaussianFamily()
         self.strategy = strategy
-        self._reconciler = None
+        self._reconciler = self._link = None
+        reconcile = find(self.evidence, Reconcile)
         if reconcile is not None:
-            names = (list(product.measurements()["measurement"])
-                     if isinstance(reconcile, str) and reconcile == "all"
-                     else [reconcile] if isinstance(reconcile, str) else reconcile)
-            self._reconciler = Reconciler(
-                [product.measurement(name) for name in names], self.family)
+            self._reconciler = Reconciler(reconcile.measurements(product), self.family)
         self._reconciled = {}     # geo key -> reconcile.Area
         self._left_out = []       # areas without any measurement
-        self._link = None         # the measurement that ties levels together
-        if combine_levels:
-            self._link = self._linking(combine_levels)
-        if area_prior is not None:
-            if not (isinstance(area_prior, AreaPrior) or
-                    isinstance(area_prior, str) and area_prior == "learned"):
-                raise ValueError('`area_prior` is "learned", or the `area_prior` of another view')
-            if self._link is None:
-                raise ValueError(
-                    "`area_prior` compares areas with the larger ones around them, so it needs "
-                    "`combine_levels`")
-        # An `AreaPrior`, once it is known
-        self.area_prior = area_prior
+        levels = find(self.evidence, CombineLevels)
+        if levels is not None:
+            # The measurement that ties levels together
+            self._link = levels.link(product, self._reconciler)
 
         product.source.check_selection(self.plan.read_level, self.selection)
 
@@ -116,27 +87,6 @@ class View:
         # geo key -> (level, geo key) of that
         self.stand_ins = {}
         self._overlaps = 0
-
-    def _linking(self, combine_levels):
-        """The measurement whose numbers are to add up across levels."""
-        # Those that count everyone, so that the total adds up too
-        whole = [m for m in getattr(self._reconciler, "measurements", ())
-                 if np.all(self._reconciler.places[m.name] >= 0)]
-        if isinstance(combine_levels, str):
-            link = self.product.measurement(combine_levels)
-            if any(m.name == link.name for m in whole):
-                return link
-            raise ValueError(
-                f"Levels can only be combined through a measurement that `reconcile` includes "
-                f"and that leaves nobody out, and {link.name!r} is not one. Possible are: "
-                f"{', '.join(repr(m.name) for m in whole) or 'none'}")
-        for m in whole:
-            if m.cells == 1:
-                return m
-        raise ValueError(
-            "`combine_levels=True` ties areas by the total of each area, so it needs a "
-            "`reconcile` that includes the measurement of it. To tie them by the numbers of "
-            "another measurement, give its name")
 
     def __repr__(self):
         return (f"<View of {self.product.name} at {self.plan.level.name!r}: "
@@ -167,7 +117,7 @@ class View:
             if others:
                 raise ValueError(
                     f"This view reconciles {[m.name for m in together]} only; add "
-                    f"{sorted(others)} to `reconcile`, or open another view")
+                    f"{sorted(others)} to `Reconcile`, or open another view")
             self._fetch(together)
             if not self._reconciled:
                 self._reconcile()
@@ -294,16 +244,10 @@ class View:
             elif around is not None:
                 extra[number[around]] += unit
         groups = as_nested([units[place] for place in number], parents, extra)
-        if self.area_prior is None:
-            return
-        alone = [place for place, i in number.items() if parents[i] < 0 and i not in parents]
-        for _, geo in alone:
-            self._notes.append({
-                "geo": geo, "measurement": self._link.name, "kind": "no area prior", "source": "",
-                "cells": self._link.cells, "detail": "there is no larger area to compare it with"})
-        if groups:
-            given = self.area_prior if isinstance(self.area_prior, AreaPrior) else None
-            self.area_prior = learn_area_prior(groups, given)
+        tied = TiedAreas(groups, self._link, [
+            geo for (_, geo), i in number.items() if parents[i] < 0 and i not in parents],
+            self._notes)
+        self.assumptions = tuple(one.apply(tied) for one in self.assumptions)
 
     @staticmethod
     def _warn_size(total_cells):
@@ -487,7 +431,7 @@ class View:
         labels are in the column `into`, by default the name of the Series, or else
         "area".  All sums use the unknowns of this view, so sums from several calls,
         as for several plans, can be sampled together.  For precise sums over many
-        areas, open the view with `combine_levels`.
+        areas, open the view with `CombineLevels`.
         """
         assignment = pd.Series(assignment)
         if not assignment.index.is_unique:

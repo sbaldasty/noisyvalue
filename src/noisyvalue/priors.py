@@ -78,4 +78,4 @@ def _refuse(examples):
         "- assume_prior(value, prior) sets one\n"
         "- assume_shared_size(values, ...) sets one for counts that grow together\n"
         "- assume_flat(*values) keeps flat priors, on purpose\n"
-        "Or leave the limits out, for example with nonnegative=False.")
+        "Or leave the limits out, for example with assume=[] in a view.")
